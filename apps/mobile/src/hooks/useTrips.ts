@@ -46,6 +46,7 @@ export function useMyTrips(filters?: {
           ...filters,
           page: pageParam,
           limit: 10,
+          includeStats: pageParam === 1 ? 'true' : 'false',
         });
         if (response.data?.trips) {
           await tripRepository
@@ -115,7 +116,10 @@ export function useLatestTrip() {
     queryKey: queryKeys.trips.latest,
     queryFn: async () => {
       try {
-        const response = await tripsApi.getMyTrips({ limit: 1 });
+        const response = await tripsApi.getMyTrips({
+          limit: 1,
+          includeStats: 'false',
+        });
         return response.data?.trips?.[0] || null;
       } catch {
         const localTrips = await tripRepository.getLocalTrips();

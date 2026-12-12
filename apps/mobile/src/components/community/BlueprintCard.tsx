@@ -39,6 +39,9 @@ export function BlueprintCard({
   }));
 
   const partnerCount = useMemo(() => {
+    if (typeof blueprint.partnerCount === 'number') {
+      return blueprint.partnerCount;
+    }
     let count = 0;
     for (const day of blueprint.days || []) {
       for (const stop of day.stops || []) {
@@ -46,14 +49,17 @@ export function BlueprintCard({
       }
     }
     return count;
-  }, [blueprint.days]);
+  }, [blueprint.days, blueprint.partnerCount]);
 
   const stopCount = useMemo(() => {
+    if (typeof blueprint.stopCount === 'number') {
+      return blueprint.stopCount;
+    }
     return (blueprint.days || []).reduce(
       (sum, d) => sum + (d.stops?.length || 0),
       0,
     );
-  }, [blueprint.days]);
+  }, [blueprint.days, blueprint.stopCount]);
 
   const perPersonMajor = (blueprint.estimatedPerPersonMinor || 0) / 100;
   const formattedPerPerson = formatCurrency(
