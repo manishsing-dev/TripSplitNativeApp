@@ -19,7 +19,12 @@ import Animated, { FadeInDown, FadeInUp } from 'react-native-reanimated';
 
 import { useQueryClient } from '@tanstack/react-query';
 import GlobalLoader from '../../../components/common/GlobalLoader';
-import { useDashboard } from '../../../hooks/useDashboard';
+import {
+  useDashboardActions,
+  useDashboardAnalytics,
+  useDashboardBalances,
+  useDashboardTrips,
+} from '../../../hooks/useDashboard';
 import { dashboardApi } from '../../../services/api/dashboard.api';
 import { queryKeys } from '../../../hooks/queryKeys';
 import { useTheme } from '../../../providers/ThemeProvider';
@@ -791,17 +796,25 @@ export default function DashboardScreen() {
 
   const journey = useUserJourneyState();
   const greeting = getGreeting();
-  const { data: dashboardData, isLoading, refetch } = useDashboard();
-  const data = (dashboardData as any)?.data || dashboardData || {};
+  const balancesQuery = useDashboardBalances();
+  const tripsQuery = useDashboardTrips();
+  const analyticsQuery = useDashboardAnalytics();
+  const actionsQuery = useDashboardActions();
 
-  const balances = data?.balances || {};
-  const monthlyTrend = data?.monthlyTrend || [];
-  const categories = data?.categories || [];
-  const activeTrips = data?.activeTrips || [];
-  const recentlyCompleted = data?.recentlyCompleted || [];
-  const recentExpenses = data?.recentExpenses || [];
-  const pendingActions = data?.pendingActions || [];
-  const quickStats = data?.quickStats || {};
+  const unwrap = (raw: any) => raw?.data || raw || {};
+  const balancesData = unwrap(balancesQuery.data);
+  const tripsData = unwrap(tripsQuery.data);
+  const analyticsData = unwrap(analyticsQuery.data);
+  const actionsData = unwrap(actionsQuery.data);
+
+  const balances = balancesData?.balances || {};
+  const monthlyTrend = analyticsData?.monthlyTrend || [];
+  const categories = analyticsData?.categories || [];
+  const activeTrips = tripsData?.activeTrips || [];
+  const recentlyCompleted = tripsData?.recentlyCompleted || [];
+  const recentExpenses = analyticsData?.recentExpenses || [];
+  const pendingActions = actionsData?.pendingActions || [];
+  const quickStats = tripsData?.quickStats || {};
 
   const totalOwed = balances?.totalOwed || 0;
   const totalLent = balances?.totalLent || 0;
@@ -813,11 +826,36 @@ export default function DashboardScreen() {
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     haptics.light();
-    try {
-      const fresh = await dashboardApi.getDashboard({ refresh: '1' });
-      queryClient.setQueryData(['dashboard', undefined], fresh.data);
-    } catch {
-      await refetch();
+    const [balRes, tripsRes, actionsRes, analyticsRes] =
+      await Promise.allSettled([
+        dashboardApi.getBalances({ refresh: '1' }),
+        dashboardApi.getTrips({ refresh: '1' }),
+        dashboardApi.getActions({ refresh: '1' }),
+        dashboardApi.getAnalytics({ refresh: '1' }),
+      ]);
+    if (balRes.status === 'fulfilled') {
+      queryClient.setQueryData(
+        ['dashboard', 'balances', undefined],
+        balRes.value.data,
+      );
+    }
+    if (tripsRes.status === 'fulfilled') {
+      queryClient.setQueryData(
+        ['dashboard', 'trips', undefined],
+        tripsRes.value.data,
+      );
+    }
+    if (actionsRes.status === 'fulfilled') {
+      queryClient.setQueryData(
+        ['dashboard', 'actions', undefined],
+        actionsRes.value.data,
+      );
+    }
+    if (analyticsRes.status === 'fulfilled') {
+      queryClient.setQueryData(
+        ['dashboard', 'analytics', undefined],
+        analyticsRes.value.data,
+      );
     }
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: queryKeys.trips.all }),
@@ -826,9 +864,13 @@ export default function DashboardScreen() {
       queryClient.invalidateQueries({ queryKey: ['finance', 'overview'] }),
     ]);
     setRefreshing(false);
-  }, [refetch, queryClient]);
+  }, [queryClient]);
 
-  if (isLoading && !refreshing && !data?.quickStats && !data?.balances) {
+  const isLoading = balancesQuery.isLoading && tripsQuery.isLoading;
+  const hasCriticalData = Boolean(
+    balancesData?.balances || tripsData?.quickStats,
+  );
+  if (isLoading && !refreshing && !hasCriticalData) {
     return (
       <GlobalBackground>
         <View
