@@ -3,7 +3,7 @@
 export type SyncStatus =
   'SYNCED' | 'PENDING' | 'SYNCING' | 'FAILED' | 'CONFLICT';
 export type SyncOperationType = 'CREATE' | 'UPDATE' | 'DELETE';
-export type SyncEntityType = 'trip' | 'expense' | 'settlement';
+export type SyncEntityType = 'trip' | 'stop' | 'expense' | 'settlement';
 
 export interface LocalTrip {
   id: string; // Server ID or client UUID

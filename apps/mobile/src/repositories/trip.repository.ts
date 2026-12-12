@@ -89,6 +89,30 @@ export class TripRepository {
           ? toMinorUnits(trip.totalSpentBase, currency)
           : 0;
 
+        let mergedTripPayload: any = trip;
+        if (
+          (!Array.isArray(trip.stops) || trip.stops.length === 0) &&
+          Number((trip as any).stopCount ?? -1) !== 0
+        ) {
+          const existingLocal = await this.db
+            .getTripById(trip._id)
+            .catch(() => null);
+          if (existingLocal?.rawJson) {
+            try {
+              const existingParsed = JSON.parse(existingLocal.rawJson);
+              if (
+                Array.isArray(existingParsed?.stops) &&
+                existingParsed.stops.length > 0
+              ) {
+                mergedTripPayload = {
+                  ...trip,
+                  stops: existingParsed.stops,
+                };
+              }
+            } catch {}
+          }
+        }
+
         await this.db.saveTrip({
           id: trip._id,
           title: trip.title,
@@ -100,7 +124,7 @@ export class TripRepository {
           baseCurrency: currency,
           totalBudgetMinor,
           totalSpentMinor,
-          rawJson: JSON.stringify(trip),
+          rawJson: JSON.stringify(mergedTripPayload),
           syncStatus: 'SYNCED',
           updatedAt: trip.updatedAt || new Date().toISOString(),
         });
@@ -407,7 +431,10 @@ export class TripRepository {
   async updateTripLocally(
     tripId: string,
     updates: TripUpdateInput,
-  ): Promise<void> {
+    options: { enqueueSync?: boolean; autoSync?: boolean } = {},
+  ): Promise<{ previousSnapshot: LocalTrip; resolvedId: string }> {
+    const enqueueSync = options.enqueueSync !== false;
+    const autoSync = options.autoSync !== false;
     // Resolve to the canonical ID if this trip has been remapped since the caller got its ID
     let id = tripId;
     let existing = await this.db.getTripById(id);
@@ -421,6 +448,7 @@ export class TripRepository {
     if (!existing)
       throw new Error(`[TripRepository] Trip not found: ${tripId}`);
 
+    const previousSnapshot = { ...existing };
     const now = new Date().toISOString();
     const currency = updates.baseCurrency ?? existing.baseCurrency;
 
@@ -464,8 +492,9 @@ export class TripRepository {
     if (
       Object.keys(payload).length === 0 &&
       localPatch.totalBudgetMinor === undefined
-    )
-      return;
+    ) {
+      return { previousSnapshot, resolvedId: id };
+    }
 
     // Keep rawJson (what widgets/UI may read) consistent with the edit
     try {
@@ -479,38 +508,369 @@ export class TripRepository {
       // leave rawJson untouched if it is not valid JSON
     }
 
-    const clientOperationId = generateUUID();
-
     await this.db.saveTrip({
       id,
       ...localPatch,
-      syncStatus: 'PENDING',
+      syncStatus: enqueueSync ? 'PENDING' : existing.syncStatus,
       updatedAt: now,
     });
 
-    try {
-      // Ordered by created_at after any pending CREATE; remapTripId re-points entityId when the CREATE confirms
+    if (enqueueSync) {
+      const clientOperationId = generateUUID();
+      try {
+        // Ordered by created_at after any pending CREATE; remapTripId re-points entityId when the CREATE confirms
+        await syncQueue.enqueue(
+          clientOperationId,
+          'trip',
+          id,
+          'UPDATE',
+          payload,
+          undefined,
+        );
+      } catch (e) {
+        warn('[SYNC:TRIP_UPDATE_ENQUEUE_FAILED]', e);
+        // Restore the previous local state so UI never shows an edit that will never sync
+        await this.db.saveTrip({ ...previousSnapshot }).catch(() => {});
+        throw e;
+      }
+
+      await getWidgetService()
+        .updateAllWidgets()
+        .catch((e: unknown) => warn('[WIDGET:UPDATE_FAILED]', e));
+      if (autoSync) {
+        getSyncEngine()
+          .sync(id)
+          .catch((e: unknown) => warn('[SYNC:AUTO_SYNC_FAILED]', e));
+      }
+    }
+
+    return { previousSnapshot, resolvedId: id };
+  }
+
+  async restoreLocalTripSnapshot(snapshot: LocalTrip): Promise<void> {
+    await this.db.saveTrip({ ...snapshot });
+  }
+
+  async enqueueTripUpdateSync(
+    tripId: string,
+    payload: Record<string, unknown>,
+  ): Promise<string> {
+    const clientOperationId = generateUUID();
+    await syncQueue.enqueue(
+      clientOperationId,
+      'trip',
+      tripId,
+      'UPDATE',
+      payload,
+      undefined,
+    );
+    await this.db.saveTrip({
+      id: tripId,
+      syncStatus: 'PENDING',
+      updatedAt: new Date().toISOString(),
+    });
+    return clientOperationId;
+  }
+
+  async archiveTripLocally(
+    tripId: string,
+    options: { enqueueSync?: boolean; permanent?: boolean } = {},
+  ): Promise<void> {
+    const id = (await this.db.getCanonicalTripId(tripId)) || tripId;
+    const existing = await this.db.getTripById(id);
+    if (existing) {
+      await this.db.saveTrip({
+        id,
+        status: 'archived',
+        syncStatus: options.enqueueSync ? 'PENDING' : 'SYNCED',
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    if (options.enqueueSync) {
+      const clientOperationId = generateUUID();
       await syncQueue.enqueue(
         clientOperationId,
         'trip',
         id,
-        'UPDATE',
-        payload,
+        'DELETE',
+        { tripId: id, permanent: Boolean(options.permanent) },
         undefined,
       );
-    } catch (e) {
-      warn('[SYNC:TRIP_UPDATE_ENQUEUE_FAILED]', e);
-      // Restore the previous local state so UI never shows an edit that will never sync
-      await this.db.saveTrip({ ...existing }).catch(() => {});
-      throw e;
+    }
+  }
+
+  async rollbackLocalTripCreate(
+    tripId: string,
+    clientOperationId?: string,
+  ): Promise<void> {
+    if (clientOperationId) {
+      await this.db
+        .removeSyncQueueByOperationId(clientOperationId)
+        .catch(() => {});
+    }
+    await this.db.removeSyncQueueByEntityId(tripId).catch(() => {});
+    await this.db.deleteTrip(tripId).catch(() => {});
+  }
+
+  // ==================================================================
+  // STOPS (offline-first)
+  // ==================================================================
+
+  async getCanonicalStopId(stopId: string): Promise<string | null> {
+    if (!stopId) return null;
+    return this.db.getSyncMetadata(`remapped_stop_${stopId}`);
+  }
+
+  async addStopLocally(
+    tripId: string,
+    data: Record<string, any>,
+    options: { enqueueSync?: boolean; autoSync?: boolean } = {},
+  ): Promise<{ stop: any; clientOperationId: string }> {
+    const resolvedTripId = (await this.db.getCanonicalTripId(tripId)) || tripId;
+    const existing = await this.db.getTripById(resolvedTripId);
+    const localStopId = `stop_${generateUUID()}`;
+    const clientOperationId = generateUUID();
+    const now = new Date().toISOString();
+
+    const newStop = {
+      _id: localStopId,
+      id: localStopId,
+      tripId: resolvedTripId,
+      ...data,
+      currency: data.currency || existing?.baseCurrency || 'INR',
+      currentExchangeRate: data.currentExchangeRate ?? 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    if (existing) {
+      let parsed: any = {};
+      if (existing.rawJson) {
+        try {
+          parsed = JSON.parse(existing.rawJson) || {};
+        } catch {}
+      }
+      const nextStops = [
+        ...(Array.isArray(parsed.stops) ? parsed.stops : []),
+        newStop,
+      ];
+      parsed.stops = nextStops;
+      parsed.stopCount = nextStops.length;
+      await this.db.saveTrip({
+        id: resolvedTripId,
+        rawJson: JSON.stringify(parsed),
+        updatedAt: now,
+      });
     }
 
-    await getWidgetService()
-      .updateAllWidgets()
-      .catch((e: unknown) => warn('[WIDGET:UPDATE_FAILED]', e));
-    getSyncEngine()
-      .sync(id)
-      .catch((e: unknown) => warn('[SYNC:AUTO_SYNC_FAILED]', e));
+    if (options.enqueueSync !== false) {
+      await syncQueue.enqueue(
+        clientOperationId,
+        'stop',
+        localStopId,
+        'CREATE',
+        { ...data, tripId: resolvedTripId, clientOperationId },
+        resolvedTripId,
+      );
+      if (options.autoSync) {
+        getSyncEngine()
+          .sync(resolvedTripId)
+          .catch(() => {});
+      }
+    }
+
+    return { stop: newStop, clientOperationId };
+  }
+
+  async confirmServerStop(
+    localStopId: string,
+    tripId: string,
+    serverStop: any,
+    clientOperationId?: string,
+  ): Promise<void> {
+    const resolvedTripId = (await this.db.getCanonicalTripId(tripId)) || tripId;
+    const serverStopId = String(serverStop?._id || serverStop?.id || '');
+    if (!serverStopId) return;
+
+    const existing = await this.db.getTripById(resolvedTripId);
+    if (existing) {
+      let parsed: any = {};
+      if (existing.rawJson) {
+        try {
+          parsed = JSON.parse(existing.rawJson) || {};
+        } catch {}
+      }
+      const stops: any[] = Array.isArray(parsed.stops) ? parsed.stops : [];
+      const hasMatch = stops.some(
+        s =>
+          s._id === localStopId ||
+          s.id === localStopId ||
+          s._id === serverStopId,
+      );
+      const nextStops = hasMatch
+        ? stops.map(s =>
+            s._id === localStopId ||
+            s.id === localStopId ||
+            s._id === serverStopId
+              ? { ...serverStop, _id: serverStopId, id: serverStopId }
+              : s,
+          )
+        : [...stops, { ...serverStop, _id: serverStopId, id: serverStopId }];
+      parsed.stops = nextStops;
+      parsed.stopCount = nextStops.length;
+      await this.db.saveTrip({
+        id: resolvedTripId,
+        rawJson: JSON.stringify(parsed),
+        updatedAt: new Date().toISOString(),
+      });
+    }
+
+    if (localStopId && serverStopId !== localStopId) {
+      await this.db
+        .setSyncMetadata(`remapped_stop_${localStopId}`, serverStopId)
+        .catch(() => {});
+
+      const tripExpenses = await this.db
+        .getExpenses(resolvedTripId)
+        .catch(() => []);
+      for (const exp of tripExpenses) {
+        if (exp.stopId === localStopId) {
+          let nextRaw = exp.rawJson;
+          if (nextRaw) {
+            try {
+              const parsedExp = JSON.parse(nextRaw);
+              parsedExp.stopId = serverStopId;
+              nextRaw = JSON.stringify(parsedExp);
+            } catch {}
+          }
+          await this.db
+            .updateExpense(exp.id, {
+              stopId: serverStopId,
+              ...(nextRaw ? { rawJson: nextRaw } : {}),
+            })
+            .catch(() => {});
+        }
+      }
+
+      const pendingOps = await this.db
+        .getPendingSyncQueue(true)
+        .catch(() => []);
+      for (const op of pendingOps) {
+        if (op.entityType === 'expense' || op.entityType === 'stop') {
+          try {
+            const payload = JSON.parse(op.payloadJson);
+            if (payload.stopId === localStopId) {
+              payload.stopId = serverStopId;
+              await this.db.updateSyncQueueItem(op.id, {
+                payloadJson: JSON.stringify(payload),
+              });
+            }
+          } catch {}
+        }
+      }
+    }
+
+    if (clientOperationId) {
+      await this.db
+        .removeSyncQueueByOperationId(clientOperationId)
+        .catch(() => {});
+    }
+    if (localStopId) {
+      await this.db.removeSyncQueueByEntityId(localStopId).catch(() => {});
+    }
+  }
+
+  async updateStopLocally(
+    tripId: string,
+    stopId: string,
+    data: Record<string, any>,
+    options: { enqueueSync?: boolean } = {},
+  ): Promise<any | null> {
+    const resolvedTripId = (await this.db.getCanonicalTripId(tripId)) || tripId;
+    const resolvedStopId = (await this.getCanonicalStopId(stopId)) || stopId;
+    const existing = await this.db.getTripById(resolvedTripId);
+    const now = new Date().toISOString();
+    let updatedStop: any = null;
+
+    if (existing?.rawJson) {
+      try {
+        const parsed = JSON.parse(existing.rawJson);
+        const stops: any[] = Array.isArray(parsed?.stops) ? parsed.stops : [];
+        parsed.stops = stops.map(s => {
+          if (
+            s._id === stopId ||
+            s.id === stopId ||
+            s._id === resolvedStopId ||
+            s.id === resolvedStopId
+          ) {
+            updatedStop = { ...s, ...data, updatedAt: now };
+            return updatedStop;
+          }
+          return s;
+        });
+        await this.db.saveTrip({
+          id: resolvedTripId,
+          rawJson: JSON.stringify(parsed),
+          updatedAt: now,
+        });
+      } catch {}
+    }
+
+    if (options.enqueueSync) {
+      await syncQueue.enqueue(
+        generateUUID(),
+        'stop',
+        resolvedStopId,
+        'UPDATE',
+        { ...data, tripId: resolvedTripId, stopId: resolvedStopId },
+        resolvedTripId,
+      );
+    }
+
+    return updatedStop;
+  }
+
+  async deleteStopLocally(
+    tripId: string,
+    stopId: string,
+    options: { enqueueSync?: boolean } = {},
+  ): Promise<void> {
+    const resolvedTripId = (await this.db.getCanonicalTripId(tripId)) || tripId;
+    const resolvedStopId = (await this.getCanonicalStopId(stopId)) || stopId;
+    const existing = await this.db.getTripById(resolvedTripId);
+    const now = new Date().toISOString();
+
+    if (existing?.rawJson) {
+      try {
+        const parsed = JSON.parse(existing.rawJson);
+        const stops: any[] = Array.isArray(parsed?.stops) ? parsed.stops : [];
+        const nextStops = stops.filter(
+          s =>
+            s._id !== stopId &&
+            s.id !== stopId &&
+            s._id !== resolvedStopId &&
+            s.id !== resolvedStopId,
+        );
+        parsed.stops = nextStops;
+        parsed.stopCount = nextStops.length;
+        await this.db.saveTrip({
+          id: resolvedTripId,
+          rawJson: JSON.stringify(parsed),
+          updatedAt: now,
+        });
+      } catch {}
+    }
+
+    if (options.enqueueSync) {
+      await syncQueue.enqueue(
+        generateUUID(),
+        'stop',
+        resolvedStopId,
+        'DELETE',
+        { tripId: resolvedTripId, stopId: resolvedStopId },
+        resolvedTripId,
+      );
+    }
   }
 
   // ==================================================================

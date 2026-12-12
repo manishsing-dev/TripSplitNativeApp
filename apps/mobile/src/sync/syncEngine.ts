@@ -5,6 +5,7 @@ import { syncQueue } from './syncQueue';
 import { ConflictResolver } from './conflictResolver';
 import { queryClient } from '../providers/QueryProvider';
 import { queryKeys } from '../hooks/queryKeys';
+import { isHttpNotFoundError } from '../utils/networkErrors';
 
 // Lazy getters to break circular dependencies:
 // syncEngine ↔ trip.repository, syncEngine ↔ expense.repository, syncEngine ↔ widgetService
@@ -64,11 +65,12 @@ export class SyncEngine {
       `[SYNC_OPERATION_START] Found ${rawOps.length} pending operations (forceRetry=${forceRetry})`,
     );
 
-    // Dependency ordering: Trips first (1), then Expenses (2), then Settlements (3); then by createdAt ascending (FIFO)
+    // Dependency ordering: Trips (1), Stops (2), Expenses (3), Settlements (4); then by createdAt ascending (FIFO)
     const entityPriority: Record<string, number> = {
       trip: 1,
-      expense: 2,
-      settlement: 3,
+      stop: 2,
+      expense: 3,
+      settlement: 4,
     };
     const pendingOps = [...rawOps].sort((a, b) => {
       const pA = entityPriority[a.entityType] || 99;
@@ -94,9 +96,11 @@ export class SyncEngine {
       const endpoint =
         op.entityType === 'trip'
           ? '/trips'
-          : op.entityType === 'expense'
-            ? '/expenses'
-            : '/settlements';
+          : op.entityType === 'stop'
+            ? '/trips/:tripId/stops'
+            : op.entityType === 'expense'
+              ? '/expenses'
+              : '/settlements';
       console.log(
         `[SYNC_OPERATION_START] [OPERATION_ID]: ${op.id} [ENTITY]: ${op.entityType} [LOCAL_ID]: ${op.entityId} [PARENT_ID]: ${op.parentId || 'none'} [ENDPOINT]: ${endpoint} [ATTEMPT]: ${op.retryCount + 1}`,
       );
@@ -187,11 +191,105 @@ export class SyncEngine {
               (await this.db.getCanonicalTripId(op.entityId)) ||
               idMap.get(op.entityId) ||
               op.entityId;
-            await tripsApi.deleteTrip(canonicalId).catch(() => {});
+            try {
+              if (payload?.permanent) {
+                await tripsApi.deleteTripPermanent(canonicalId);
+              } else {
+                await tripsApi.archiveTrip(canonicalId);
+              }
+            } catch (delErr: any) {
+              if (!isHttpNotFoundError(delErr)) {
+                throw delErr;
+              }
+            }
+            await this.db.deleteTrip(canonicalId).catch(() => {});
+            queryClient.invalidateQueries({ queryKey: queryKeys.trips.all });
             await syncQueue.markSuccess(op.id);
             console.log(
               `[QUEUE_STATUS_UPDATE] [OPERATION_ID]: ${op.id} status: SUCCESS [OPERATION_STATE]: COMPLETED`,
             );
+            pushedCount++;
+          }
+        } else if (op.entityType === 'stop') {
+          let parentTripId = op.parentId || payload.tripId;
+          if (parentTripId) {
+            const canonicalParent =
+              (await this.db.getCanonicalTripId(parentTripId)) ||
+              idMap.get(parentTripId);
+            if (canonicalParent) {
+              parentTripId = canonicalParent;
+            }
+          }
+
+          if (!parentTripId) {
+            throw new Error(`Missing tripId for stop sync operation ${op.id}`);
+          }
+
+          if (op.operationType === 'CREATE') {
+            const { _id, id, tripId: _tId, ...cleanStop } = payload;
+            const res = await tripsApi.addStop(parentTripId, cleanStop);
+            const serverStop = res.data?.stop;
+            const serverStopId = serverStop?._id || serverStop?.id;
+            if (serverStopId) {
+              idMap.set(op.entityId, serverStopId);
+              await getTripRepository().confirmServerStop(
+                op.entityId,
+                parentTripId,
+                serverStop,
+                op.clientOperationId,
+              );
+              queryClient.invalidateQueries({
+                queryKey: queryKeys.trips.detail(parentTripId),
+              });
+              queryClient.invalidateQueries({
+                queryKey: queryKeys.trips.summary(parentTripId),
+              });
+            }
+            await syncQueue.markSuccess(op.id);
+            pushedCount++;
+          } else if (op.operationType === 'UPDATE') {
+            const canonicalStopId =
+              idMap.get(op.entityId) ||
+              (await getTripRepository().getCanonicalStopId(op.entityId)) ||
+              op.entityId;
+            if (canonicalStopId.startsWith('stop_')) {
+              const err: any = new Error(
+                'Stop update waiting for parent stop creation',
+              );
+              err.statusCode = 409;
+              throw err;
+            }
+            const {
+              _id,
+              id,
+              tripId: _tId,
+              stopId: _sId,
+              ...cleanStop
+            } = payload;
+            await tripsApi.updateStop(parentTripId, canonicalStopId, cleanStop);
+            queryClient.invalidateQueries({
+              queryKey: queryKeys.trips.detail(parentTripId),
+            });
+            await syncQueue.markSuccess(op.id);
+            pushedCount++;
+          } else if (op.operationType === 'DELETE') {
+            const canonicalStopId =
+              idMap.get(op.entityId) ||
+              (await getTripRepository().getCanonicalStopId(op.entityId)) ||
+              op.entityId;
+            if (!canonicalStopId.startsWith('stop_')) {
+              try {
+                await tripsApi.deleteStop(parentTripId, canonicalStopId);
+              } catch (delErr: any) {
+                if (!isHttpNotFoundError(delErr)) {
+                  throw delErr;
+                }
+              }
+            }
+            queryClient.invalidateQueries({
+              queryKey: queryKeys.trips.detail(parentTripId),
+            });
+            await syncQueue.markSuccess(op.id);
             pushedCount++;
           }
         } else if (op.entityType === 'expense') {
@@ -238,7 +336,19 @@ export class SyncEngine {
                     },
             };
 
-            // If stopId is temporary or invalid, omit it
+            // Resolve remapped stopId if created offline earlier in this batch or previously confirmed
+            if (expenseData.stopId && typeof expenseData.stopId === 'string') {
+              const canonicalStopId =
+                idMap.get(expenseData.stopId) ||
+                (await getTripRepository().getCanonicalStopId(
+                  expenseData.stopId,
+                ));
+              if (canonicalStopId) {
+                expenseData.stopId = canonicalStopId;
+              }
+            }
+
+            // If stopId is still temporary or invalid, omit it so server assigns default stop
             if (
               expenseData.stopId &&
               (typeof expenseData.stopId !== 'string' ||
@@ -330,9 +440,13 @@ export class SyncEngine {
             pushedCount++;
           } else if (op.operationType === 'DELETE') {
             const canonicalExpenseId = idMap.get(op.entityId) || op.entityId;
-            await expensesApi
-              .archiveExpense(canonicalExpenseId)
-              .catch(() => {});
+            try {
+              await expensesApi.archiveExpense(canonicalExpenseId);
+            } catch (delErr: any) {
+              if (!isHttpNotFoundError(delErr)) {
+                throw delErr;
+              }
+            }
             await syncQueue.markSuccess(op.id);
             console.log(
               `[QUEUE_STATUS_UPDATE] [OPERATION_ID]: ${op.id} status: SUCCESS [OPERATION_STATE]: COMPLETED`,
