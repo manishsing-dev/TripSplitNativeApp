@@ -552,7 +552,7 @@ export default function BudgetScreen() {
     data: dashboardData,
     isLoading,
     refetch,
-  } = useFinanceDashboard({ month: currentMonth });
+  } = useFinanceDashboard({ month: currentMonth, sections: 'budget,summary' });
 
   const [totalBudget, setTotalBudget] = useState('');
   const [categoryBudgets, setCategoryBudgets] = useState<

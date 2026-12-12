@@ -9,14 +9,23 @@ import { ITravelPlan, IContact } from '../types/travelPlan.types';
 // PLAN & BUDGET HOOKS
 // ───────────────────────────────────────────────────────────────────────────
 
-export function useTravelPlan(tripId: string) {
+export function useTravelPlan(
+  tripId: string,
+  options?: { enabled?: boolean; sections?: string },
+) {
+  const sections = options?.sections;
   return useQuery({
-    queryKey: [...queryKeys.trips.detail(tripId), 'plan'],
+    queryKey: sections
+      ? [...queryKeys.trips.detail(tripId), 'plan', sections]
+      : [...queryKeys.trips.detail(tripId), 'plan'],
     queryFn: async () => {
       try {
-        const response = await tripsApi.getTravelPlan(tripId);
+        const response = await tripsApi.getTravelPlan(
+          tripId,
+          sections ? { sections } : undefined,
+        );
         const plan = response.data as unknown as ITravelPlan;
-        if (plan) {
+        if (plan && !sections) {
           const { getLocalDatabase } = require('../db');
           await getLocalDatabase()
             .setSyncMetadata(`plan_${tripId}`, JSON.stringify(plan))
@@ -60,7 +69,32 @@ export function useTravelPlan(tripId: string) {
         } as unknown as ITravelPlan;
       }
     },
-    enabled: !!tripId,
+    enabled: !!tripId && (options?.enabled ?? true),
+  });
+}
+
+export function useTravelPlanOverview(
+  tripId: string,
+  options?: { enabled?: boolean },
+) {
+  return useTravelPlan(tripId, {
+    enabled: options?.enabled,
+    sections: 'overview,budget',
+  });
+}
+
+export function useTravelPlanSection(
+  tripId: string,
+  section: string,
+  options?: { enabled?: boolean },
+) {
+  return useQuery({
+    queryKey: [...queryKeys.trips.detail(tripId), 'plan', 'section', section],
+    queryFn: async () => {
+      const response = await tripsApi.getTravelPlanSection(tripId, section);
+      return response.data as unknown as ITravelPlan;
+    },
+    enabled: !!tripId && !!section && (options?.enabled ?? true),
   });
 }
 
