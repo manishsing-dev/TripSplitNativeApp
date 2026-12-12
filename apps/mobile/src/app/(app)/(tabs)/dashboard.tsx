@@ -20,6 +20,7 @@ import Animated, { FadeInDown, FadeInUp } from 'react-native-reanimated';
 import { useQueryClient } from '@tanstack/react-query';
 import GlobalLoader from '../../../components/common/GlobalLoader';
 import { useDashboard } from '../../../hooks/useDashboard';
+import { dashboardApi } from '../../../services/api/dashboard.api';
 import { queryKeys } from '../../../hooks/queryKeys';
 import { useTheme } from '../../../providers/ThemeProvider';
 import { useAuthStore } from '../../../stores/auth.store';
@@ -682,6 +683,15 @@ function PendingActions({ actions }: { actions: any[] }) {
         return '/(app)/settlements?tab=payable';
       case 'view_analytics':
         return '/(app)/analytics';
+      case 'view_friend_requests':
+        return '/(app)/friends';
+      case 'view_invitations':
+        return '/(app)/requests';
+      case 'view_trips':
+        return '/(app)/(tabs)/home';
+      case 'view_bills':
+      case 'view_goals':
+        return '/(app)/finance';
       default:
         return '/(app)/settlements';
     }
@@ -803,10 +813,16 @@ export default function DashboardScreen() {
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     haptics.light();
+    try {
+      const fresh = await dashboardApi.getDashboard({ refresh: '1' });
+      queryClient.setQueryData(['dashboard', undefined], fresh.data);
+    } catch {
+      await refetch();
+    }
     await Promise.all([
-      refetch(),
       queryClient.invalidateQueries({ queryKey: queryKeys.trips.all }),
       queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
+      queryClient.invalidateQueries({ queryKey: ['balances'] }),
       queryClient.invalidateQueries({ queryKey: ['finance', 'overview'] }),
     ]);
     setRefreshing(false);

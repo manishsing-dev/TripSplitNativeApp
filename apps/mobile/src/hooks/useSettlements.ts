@@ -1,7 +1,42 @@
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import {
+  useQuery,
+  useMutation,
+  useQueryClient,
+  QueryClient,
+} from '@tanstack/react-query';
 import { settlementsApi } from '../services/api';
 import { queryKeys } from './queryKeys';
 import { showToast } from '../utils/toast';
+
+function invalidateSettlementRelatedQueries(
+  queryClient: QueryClient,
+  tripId: string,
+): void {
+  queryClient.invalidateQueries({
+    queryKey: queryKeys.settlements.detail(tripId),
+  });
+  queryClient.invalidateQueries({
+    queryKey: queryKeys.settlements.summary(tripId),
+  });
+  queryClient.invalidateQueries({
+    queryKey: queryKeys.settlements.history(tripId),
+  });
+  queryClient.invalidateQueries({ queryKey: queryKeys.settlements.mine });
+  queryClient.invalidateQueries({ queryKey: ['settlements'] });
+  queryClient.invalidateQueries({ queryKey: ['balances'] });
+  queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+  queryClient.invalidateQueries({ queryKey: ['friends'] });
+  queryClient.invalidateQueries({ queryKey: ['notifications'] });
+  queryClient.invalidateQueries({
+    queryKey: queryKeys.expenses.byTrip(tripId),
+  });
+  queryClient.invalidateQueries({
+    queryKey: queryKeys.trips.summary(tripId),
+  });
+  queryClient.invalidateQueries({
+    queryKey: queryKeys.trips.detail(tripId),
+  });
+}
 import { settlementRepository } from '../repositories/settlement.repository';
 
 // ============================================================
@@ -138,9 +173,7 @@ export function useCalculateSettlement() {
       }
     },
     onSuccess: (_, tripId) => {
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.settlements.detail(tripId),
-      });
+      invalidateSettlementRelatedQueries(queryClient, tripId);
     },
   });
 }
@@ -167,9 +200,7 @@ export function useInitiatePayment() {
       return response.data;
     },
     onSuccess: (_, { tripId }) => {
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.settlements.detail(tripId),
-      });
+      invalidateSettlementRelatedQueries(queryClient, tripId);
     },
   });
 }
@@ -196,18 +227,7 @@ export function useConfirmPayment() {
       return response.data;
     },
     onSuccess: (data: any, { tripId }) => {
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.settlements.detail(tripId),
-      });
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.expenses.byTrip(tripId),
-      });
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.trips.summary(tripId),
-      });
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.trips.detail(tripId),
-      });
+      invalidateSettlementRelatedQueries(queryClient, tripId);
       showToast.success(
         'Payment Confirmed! 🎉',
         'Transfer confirmed and balance settled.',
@@ -254,18 +274,7 @@ export function useConfirmTransaction() {
       return response.data;
     },
     onSuccess: (data: any, { tripId }) => {
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.settlements.detail(tripId),
-      });
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.expenses.byTrip(tripId),
-      });
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.trips.summary(tripId),
-      });
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.trips.detail(tripId),
-      });
+      invalidateSettlementRelatedQueries(queryClient, tripId);
       showToast.success(
         'Payment Confirmed! 🎉',
         'Transfer confirmed and balance settled.',
@@ -300,9 +309,7 @@ export function useSettleAll() {
       return response.data;
     },
     onSuccess: (data: any, { tripId }) => {
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.settlements.detail(tripId),
-      });
+      invalidateSettlementRelatedQueries(queryClient, tripId);
       showToast.success(
         'Transfers Marked as Sent 💸',
         'Recipients notified to confirm receipt.',
@@ -346,9 +353,7 @@ export function useSettleSelected() {
       return response.data;
     },
     onSuccess: (data: any, { tripId }) => {
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.settlements.detail(tripId),
-      });
+      invalidateSettlementRelatedQueries(queryClient, tripId);
       showToast.success(
         'Payments Marked as Sent 💸',
         'Selected payments updated.',
@@ -389,9 +394,7 @@ export function useSettleSingle() {
       return response.data;
     },
     onSuccess: (data: any, { tripId }) => {
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.settlements.detail(tripId),
-      });
+      invalidateSettlementRelatedQueries(queryClient, tripId);
       showToast.success(
         'Payment Marked as Sent 💸',
         'Recipient notified to confirm receipt.',
@@ -438,9 +441,7 @@ export function useRejectPayment() {
       return response.data;
     },
     onSuccess: (_, { tripId }) => {
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.settlements.detail(tripId),
-      });
+      invalidateSettlementRelatedQueries(queryClient, tripId);
       showToast.info('Payment Rejected', 'Payer notified to retry transfer.');
     },
   });
@@ -471,23 +472,7 @@ export function useRevertPayment() {
       return response.data;
     },
     onSuccess: (_, { tripId }) => {
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.settlements.detail(tripId),
-      });
-      queryClient.invalidateQueries({ queryKey: ['settlements'] });
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.expenses.byTrip(tripId),
-      });
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.trips.summary(tripId),
-      });
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.trips.detail(tripId),
-      });
-      queryClient.invalidateQueries({ queryKey: ['balances'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-      queryClient.invalidateQueries({ queryKey: ['friends'] });
-      queryClient.invalidateQueries({ queryKey: ['notifications'] });
+      invalidateSettlementRelatedQueries(queryClient, tripId);
       showToast.info('Payment Reverted', 'Transaction reset back to pending.');
     },
   });
@@ -547,9 +532,7 @@ export function useDisputePayment() {
       return response.data?.settlement;
     },
     onSuccess: (_, { tripId }) => {
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.settlements.detail(tripId),
-      });
+      invalidateSettlementRelatedQueries(queryClient, tripId);
       showToast.warning(
         'Dispute Flagged ⚠️',
         'Flagged for review by the trip admin.',
@@ -631,12 +614,7 @@ export function useRetryPayment() {
       return response.data;
     },
     onSuccess: (_, { tripId }) => {
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.settlements.detail(tripId),
-      });
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.settlements.summary(tripId),
-      });
+      invalidateSettlementRelatedQueries(queryClient, tripId);
     },
   });
 }
