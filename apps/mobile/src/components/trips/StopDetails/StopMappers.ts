@@ -166,8 +166,8 @@ export const mapExpenseToTimelineUI = (
     paidBy: expense.paidByName || 'Member',
     dateFormatted: new Date(expense.date).toLocaleDateString(),
     isSettled: expense.isSettled,
-    participantsCount: expense.splits?.length || 0,
-    hasReceipt: expense.receiptImages?.length > 0,
+    participantsCount: expense.splitCount ?? expense.splits?.length ?? 0,
+    hasReceipt: (expense.receiptImages?.length ?? 0) > 0,
     rawAmount: expense.amountLocal,
   };
 };

@@ -119,12 +119,18 @@ function getExpenseStatus(
 ): { label: string; variant: 'success' | 'warning' | 'danger' | undefined } {
   if (expense.isSettled) return { label: 'Settled', variant: 'success' };
   const userIds = resolveUserIdentifiers(currentUserIdInput);
-  const isPayer = matchesUser(expense.paidBy, userIds);
+  const isPayer = expense.youArePayer ?? matchesUser(expense.paidBy, userIds);
   const mySplit = expense.splits?.find((s: ISplit) =>
     matchesUser(s.userId, userIds),
   );
   if (isPayer) return { label: 'You Paid', variant: 'success' };
   if (mySplit && mySplit.amountLocal > 0 && !mySplit.isPaid)
+    return { label: 'You Owe', variant: 'warning' };
+  if (
+    expense.yourShare &&
+    expense.yourShare.amountLocal > 0 &&
+    !expense.yourShare.isPaid
+  )
     return { label: 'You Owe', variant: 'warning' };
   return { label: 'Pending', variant: 'warning' };
 }
@@ -198,7 +204,7 @@ export function mapExpensesToGroups(
       stopName: exp.stopId ? 'Stop' : undefined, // Assuming stop info might be limited without full populate
       notes: exp.notes,
       receiptImages: exp.receiptImages || [],
-      commentsCount: exp.comments?.length || 0,
+      commentsCount: exp.commentCount ?? exp.comments?.length ?? 0,
       rawExpense: exp,
     };
 

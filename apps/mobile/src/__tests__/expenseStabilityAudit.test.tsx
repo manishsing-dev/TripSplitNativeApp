@@ -402,7 +402,7 @@ describe('TripSplit Stability, Validation & Sync Regression Suite', () => {
         false,
       );
 
-      expect(created.splits.find(s => s.userId === 'u1')?.amountLocal).toBe(
+      expect(created.splits?.find(s => s.userId === 'u1')?.amountLocal).toBe(
         200,
       );
       expect(created.location?.name).toBe('Anjuna Beach');

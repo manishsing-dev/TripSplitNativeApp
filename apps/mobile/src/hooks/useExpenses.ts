@@ -148,7 +148,10 @@ export function useTripExpenses(tripId: string, filters?: Record<string, any>) {
       const canonicalId = await tripRepository.getCanonicalTripId(tripId);
       const targetId = canonicalId || tripId;
       try {
-        const response = await expensesApi.getTripExpenses(targetId, filters);
+        const response = await expensesApi.getTripExpenses(targetId, {
+          ...filters,
+          view: filters?.view || 'full',
+        });
         const items = response.data?.expenses || [];
         if (items.length > 0) {
           await expenseRepository
