@@ -10,8 +10,16 @@ export const financeApi = {
   getDashboard: (params?: {
     month?: string;
     includeTripExpenses?: boolean;
+    sections?: string;
   }) => {
     return apiClient.get('/finance/dashboard', { params });
+  },
+
+  getDashboardSection: (
+    section: 'summary' | 'budget' | 'goals' | 'bills' | 'transactions',
+    params?: { month?: string; includeTripExpenses?: boolean },
+  ) => {
+    return apiClient.get(`/finance/dashboard/${section}`, { params });
   },
 
   getAnalytics: (params?: {

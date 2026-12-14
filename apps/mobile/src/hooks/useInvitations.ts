@@ -67,6 +67,9 @@ export function useAcceptInvitation() {
       queryClient.invalidateQueries({ queryKey: ['invitations', 'pending'] });
       queryClient.invalidateQueries({ queryKey: ['trips'] });
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      queryClient.invalidateQueries({ queryKey: ['balances'] });
+      queryClient.invalidateQueries({ queryKey: ['settlements'] });
     },
     onError: (error: any) => {
       console.error('❌ Accept error:', error);
@@ -93,6 +96,7 @@ export function useDeclineInvitation() {
       queryClient.invalidateQueries({ queryKey: ['invitations'] });
       queryClient.invalidateQueries({ queryKey: ['invitations', 'pending'] });
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
     },
     onError: (error: any) => {
       console.error('❌ Decline error:', error);

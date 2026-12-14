@@ -63,17 +63,24 @@ export function useMarkAsRead() {
         queryKeys.notifications.all(),
       );
 
+      let wasUnread = false;
+
       // Optimistically update notifications list
       queryClient.setQueriesData(
         { queryKey: ['notifications', 'list'] },
         (old: any) => {
           if (!old) return old;
           const updateList = (list: any[]) =>
-            list.map(n =>
-              n._id === notificationId || n.notificationId === notificationId
-                ? { ...n, isRead: true, readAt: new Date().toISOString() }
-                : n,
-            );
+            list.map(n => {
+              if (
+                n._id === notificationId ||
+                n.notificationId === notificationId
+              ) {
+                if (!n.isRead) wasUnread = true;
+                return { ...n, isRead: true, readAt: new Date().toISOString() };
+              }
+              return n;
+            });
 
           if (Array.isArray(old)) return updateList(old);
           if (Array.isArray(old.notifications)) {
@@ -83,15 +90,17 @@ export function useMarkAsRead() {
         },
       );
 
-      // Optimistically decrement unread count
-      queryClient.setQueryData(
-        queryKeys.notifications.unreadCount,
-        (prev: any) => {
-          const count =
-            typeof prev === 'number' ? prev : (prev?.unreadCount ?? 1);
-          return Math.max(0, count - 1);
-        },
-      );
+      // Optimistically decrement unread count only when notification was unread
+      if (wasUnread) {
+        queryClient.setQueryData(
+          queryKeys.notifications.unreadCount,
+          (prev: any) => {
+            const count =
+              typeof prev === 'number' ? prev : (prev?.unreadCount ?? 1);
+            return Math.max(0, count - 1);
+          },
+        );
+      }
 
       return { previousData };
     },

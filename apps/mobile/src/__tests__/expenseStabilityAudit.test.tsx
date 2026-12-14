@@ -85,6 +85,9 @@ jest.mock('@react-native-async-storage/async-storage', () => {
       removeItem: jest.fn(async (k: string) => {
         store.delete(k);
       }),
+      multiRemove: jest.fn(async (keys: string[]) => {
+        keys.forEach(k => store.delete(k));
+      }),
       clear: jest.fn(async () => {
         store.clear();
       }),
@@ -104,6 +107,7 @@ import {
 } from '../utils/expenseFormValidation';
 import * as LocationShim from '../shims/expo-location';
 import { ExpenseRepository } from '../repositories/expense.repository';
+import { TripRepository } from '../repositories/trip.repository';
 import { WebDatabaseAdapter } from '../db/web.adapter';
 import { SyncEngine } from '../sync/syncEngine';
 import { SyncQueueManager } from '../sync/syncQueue';
@@ -402,7 +406,7 @@ describe('TripSplit Stability, Validation & Sync Regression Suite', () => {
         false,
       );
 
-      expect(created.splits.find(s => s.userId === 'u1')?.amountLocal).toBe(
+      expect(created.splits?.find(s => s.userId === 'u1')?.amountLocal).toBe(
         200,
       );
       expect(created.location?.name).toBe('Anjuna Beach');
@@ -533,6 +537,249 @@ describe('TripSplit Stability, Validation & Sync Regression Suite', () => {
         expect(loaded[0].code).toBe('IN');
       });
       expect(result.current.getSupportedCountries).toBe(initialCallback);
+    });
+  });
+
+  describe('6. Offline Trip/Stop/Expense Delete & Dependency Remap', () => {
+    it('does not drop trip or expense DELETE ops on 5xx failure and executes archiveTrip on trip DELETE', async () => {
+      const db = new WebDatabaseAdapter();
+      await db.clearUserData();
+      await db.initialize();
+
+      const engine = new SyncEngine();
+      (engine as any).db = db;
+
+      const tripDelOp = await db.enqueueSync({
+        clientOperationId: 'op-del-trip-1',
+        entityType: 'trip',
+        entityId: 'trip_del_1',
+        operationType: 'DELETE',
+        payloadJson: JSON.stringify({ tripId: 'trip_del_1', permanent: false }),
+      });
+      const expDelOp = await db.enqueueSync({
+        clientOperationId: 'op-del-exp-1',
+        entityType: 'expense',
+        entityId: 'exp_del_1',
+        operationType: 'DELETE',
+        payloadJson: JSON.stringify({ expenseId: 'exp_del_1' }),
+      });
+
+      const archiveTripSpy = jest
+        .spyOn(tripsApi, 'archiveTrip')
+        .mockRejectedValueOnce({
+          statusCode: 503,
+          message: 'Service unavailable',
+        })
+        .mockResolvedValueOnce({ success: true } as any);
+      const archiveExpSpy = jest
+        .spyOn(expensesApi, 'archiveExpense')
+        .mockRejectedValueOnce({ statusCode: 404, message: 'Already deleted' });
+
+      const spyGetPending = jest
+        .spyOn(SyncQueueManager.prototype, 'getPendingOperations')
+        .mockImplementation(() => db.getPendingSyncQueue(true));
+      const spyMarkFailed = jest
+        .spyOn(SyncQueueManager.prototype, 'markFailed')
+        .mockImplementation((id, retry, error) =>
+          db.updateSyncQueueItem(id, {
+            status: 'FAILED',
+            retryCount: retry + 1,
+            lastError: error,
+          }),
+        );
+      const spyMarkSuccess = jest
+        .spyOn(SyncQueueManager.prototype, 'markSuccess')
+        .mockImplementation(id => db.removeSyncQueueItem(id));
+      const spyMarkSyncing = jest
+        .spyOn(SyncQueueManager.prototype, 'markSyncing')
+        .mockImplementation(id =>
+          db.updateSyncQueueItem(id, { status: 'SYNCING' }),
+        );
+
+      const firstPass = await engine.pushPendingChanges(true);
+      expect(archiveTripSpy).toHaveBeenCalledTimes(1);
+      expect(archiveTripSpy).toHaveBeenCalledWith('trip_del_1');
+      expect(spyMarkFailed).toHaveBeenCalledWith(
+        tripDelOp.id,
+        0,
+        'Service unavailable',
+      );
+      expect(archiveExpSpy).toHaveBeenCalledWith('exp_del_1');
+      expect(spyMarkSuccess).toHaveBeenCalledWith(expDelOp.id);
+      expect(firstPass.pushedCount).toBe(1);
+
+      const secondPass = await engine.pushPendingChanges(true);
+      expect(secondPass.pushedCount).toBe(1);
+      expect(spyMarkSuccess).toHaveBeenCalledWith(tripDelOp.id);
+
+      spyGetPending.mockRestore();
+      spyMarkFailed.mockRestore();
+      spyMarkSuccess.mockRestore();
+      spyMarkSyncing.mockRestore();
+    });
+
+    it('syncs Stop CREATE before Expense CREATE, remaps temp stopId onto expense payload, and preserves cached stops on summary reconcile', async () => {
+      const db = new WebDatabaseAdapter();
+      await db.clearUserData();
+      await db.initialize();
+
+      const tripRepo = new TripRepository();
+      (tripRepo as any).db = db;
+      const engine = new SyncEngine();
+      (engine as any).db = db;
+
+      await db.saveTrip({
+        id: 'trip_srv_1',
+        title: 'Goa',
+        status: 'active',
+        baseCurrency: 'INR',
+        totalBudgetMinor: 0,
+        totalSpentMinor: 0,
+        rawJson: JSON.stringify({ _id: 'trip_srv_1', title: 'Goa', stops: [] }),
+        syncStatus: 'SYNCED',
+        updatedAt: new Date().toISOString(),
+      });
+
+      const { stop } = await tripRepo.addStopLocally('trip_srv_1', {
+        name: 'Calangute',
+        currency: 'INR',
+      });
+      await db.enqueueSync({
+        clientOperationId: 'op-exp-stop-1',
+        entityType: 'expense',
+        entityId: 'exp_local_9',
+        parentId: 'trip_srv_1',
+        operationType: 'CREATE',
+        payloadJson: JSON.stringify({
+          tripId: 'trip_srv_1',
+          stopId: stop._id,
+          title: 'Scooter Rental',
+          amountLocal: 500,
+          split: { method: 'equal', memberIds: ['u1'] },
+        }),
+      });
+
+      const addStopSpy = jest.spyOn(tripsApi, 'addStop').mockResolvedValue({
+        data: {
+          stop: {
+            _id: '65f000000000000000000777',
+            name: 'Calangute',
+            tripId: 'trip_srv_1',
+          },
+        },
+      } as any);
+      const createExpenseSpy = jest
+        .spyOn(expensesApi, 'create')
+        .mockResolvedValue({
+          data: {
+            expense: {
+              _id: '65f000000000000000000888',
+              tripId: 'trip_srv_1',
+              stopId: '65f000000000000000000777',
+              title: 'Scooter Rental',
+              amountLocal: 500,
+            },
+          },
+        } as any);
+
+      const spyGetPending = jest
+        .spyOn(SyncQueueManager.prototype, 'getPendingOperations')
+        .mockImplementation(() => db.getPendingSyncQueue(true));
+      const spyMarkSuccess = jest
+        .spyOn(SyncQueueManager.prototype, 'markSuccess')
+        .mockImplementation(id => db.removeSyncQueueItem(id));
+      const spyMarkSyncing = jest
+        .spyOn(SyncQueueManager.prototype, 'markSyncing')
+        .mockImplementation(id =>
+          db.updateSyncQueueItem(id, { status: 'SYNCING' }),
+        );
+
+      await tripRepo.confirmServerStop(stop._id, 'trip_srv_1', {
+        _id: '65f000000000000000000777',
+        name: 'Calangute',
+      });
+
+      // Reset sync metadata and re-run through SyncEngine priority pipeline directly
+      await db.clearUserData();
+      await db.saveTrip({
+        id: 'trip_srv_1',
+        title: 'Goa',
+        status: 'active',
+        baseCurrency: 'INR',
+        totalBudgetMinor: 0,
+        totalSpentMinor: 0,
+        rawJson: JSON.stringify({ _id: 'trip_srv_1', title: 'Goa', stops: [] }),
+        syncStatus: 'SYNCED',
+        updatedAt: new Date().toISOString(),
+      });
+      await db.enqueueSync({
+        clientOperationId: 'op-exp-first-in-queue',
+        entityType: 'expense',
+        entityId: 'exp_local_9',
+        parentId: 'trip_srv_1',
+        operationType: 'CREATE',
+        payloadJson: JSON.stringify({
+          tripId: 'trip_srv_1',
+          stopId: 'stop_temp_123',
+          title: 'Scooter Rental',
+          amountLocal: 500,
+          split: { method: 'equal', memberIds: ['u1'] },
+        }),
+      });
+      await db.enqueueSync({
+        clientOperationId: 'op-stop-second-in-queue',
+        entityType: 'stop',
+        entityId: 'stop_temp_123',
+        parentId: 'trip_srv_1',
+        operationType: 'CREATE',
+        payloadJson: JSON.stringify({
+          tripId: 'trip_srv_1',
+          name: 'Calangute',
+          currency: 'INR',
+        }),
+      });
+
+      const res = await engine.pushPendingChanges(true);
+      expect(res.pushedCount).toBe(2);
+      expect(addStopSpy).toHaveBeenCalledTimes(1);
+      expect(createExpenseSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tripId: 'trip_srv_1',
+          stopId: '65f000000000000000000777',
+        }),
+      );
+
+      // Summary trip list update with stops: [] must preserve cached stops inside rawJson
+      await db.saveTrip({
+        id: 'trip_srv_1',
+        title: 'Goa',
+        status: 'active',
+        baseCurrency: 'INR',
+        rawJson: JSON.stringify({
+          _id: 'trip_srv_1',
+          title: 'Goa',
+          stops: [{ _id: '65f000000000000000000777', name: 'Calangute' }],
+        }),
+        syncStatus: 'SYNCED',
+        updatedAt: new Date().toISOString(),
+      });
+      await tripRepo.reconcileServerTrips([
+        {
+          _id: 'trip_srv_1',
+          title: 'Goa Updated',
+          stops: [],
+          stopCount: 1,
+          members: [],
+        } as any,
+      ]);
+      const reconciled = await db.getTripById('trip_srv_1');
+      const parsedReconciled = JSON.parse(reconciled?.rawJson || '{}');
+      expect(parsedReconciled.stops).toHaveLength(1);
+      expect(parsedReconciled.stops[0].name).toBe('Calangute');
+
+      spyGetPending.mockRestore();
+      spyMarkSuccess.mockRestore();
+      spyMarkSyncing.mockRestore();
     });
   });
 });

@@ -45,10 +45,10 @@ export function useMarkAsRead() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({
-        queryKey: queryKeys.notifications.all(),
+        queryKey: ['notifications'],
       });
       queryClient.invalidateQueries({
-        queryKey: queryKeys.notifications.unreadCount,
+        queryKey: ['dashboard'],
       });
     },
   });
@@ -67,10 +67,10 @@ export function useMarkAllAsRead() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({
-        queryKey: queryKeys.notifications.all(),
+        queryKey: ['notifications'],
       });
       queryClient.invalidateQueries({
-        queryKey: queryKeys.notifications.unreadCount,
+        queryKey: ['dashboard'],
       });
     },
   });
@@ -89,10 +89,10 @@ export function useDeleteNotification() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({
-        queryKey: queryKeys.notifications.all(),
+        queryKey: ['notifications'],
       });
       queryClient.invalidateQueries({
-        queryKey: queryKeys.notifications.unreadCount,
+        queryKey: ['dashboard'],
       });
     },
   });
@@ -111,10 +111,10 @@ export function useClearAllNotifications() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({
-        queryKey: queryKeys.notifications.all(),
+        queryKey: ['notifications'],
       });
       queryClient.invalidateQueries({
-        queryKey: queryKeys.notifications.unreadCount,
+        queryKey: ['dashboard'],
       });
     },
   });

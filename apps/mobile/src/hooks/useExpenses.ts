@@ -10,24 +10,7 @@ import { queryKeys } from './queryKeys';
 import { expenseRepository } from '../repositories/expense.repository';
 import { tripRepository } from '../repositories/trip.repository';
 import { syncEngine } from '../sync/syncEngine';
-
-function isTransientOfflineError(error: any): boolean {
-  if (!error) return false;
-  if (
-    error.code === 'NETWORK_OFFLINE' ||
-    error.code === 'NETWORK_ERROR' ||
-    error.code === 'TIMEOUT' ||
-    error.code === 'ECONNABORTED' ||
-    error.code === 'ERR_NETWORK'
-  ) {
-    return true;
-  }
-  const status = error.statusCode ?? error.response?.status;
-  if (typeof status === 'number') {
-    return status === 0;
-  }
-  return !error.response;
-}
+import { isTransientOfflineError } from '../utils/networkErrors';
 
 // ============================================================
 // Stop Expenses (Paginated)
@@ -148,7 +131,10 @@ export function useTripExpenses(tripId: string, filters?: Record<string, any>) {
       const canonicalId = await tripRepository.getCanonicalTripId(tripId);
       const targetId = canonicalId || tripId;
       try {
-        const response = await expensesApi.getTripExpenses(targetId, filters);
+        const response = await expensesApi.getTripExpenses(targetId, {
+          ...filters,
+          view: filters?.view || 'full',
+        });
         const items = response.data?.expenses || [];
         if (items.length > 0) {
           await expenseRepository

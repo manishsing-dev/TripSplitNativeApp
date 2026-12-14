@@ -235,8 +235,22 @@ export const tripsApi = {
 
   getTravelPlan: async (
     tripId: string,
+    params?: { sections?: string },
   ): Promise<ApiResponse<{ plan: any }>> => {
-    return apiClient.get(`/trips/${tripId}/plan`);
+    return apiClient.get(`/trips/${tripId}/plan`, { params });
+  },
+
+  getTravelPlanSection: async (
+    tripId: string,
+    section: string,
+  ): Promise<ApiResponse<{ plan: any }>> => {
+    return apiClient.get(`/trips/${tripId}/plan/section/${section}`);
+  },
+
+  getTravelPlanOverview: async (
+    tripId: string,
+  ): Promise<ApiResponse<{ plan: any }>> => {
+    return apiClient.get(`/trips/${tripId}/plan/overview`);
   },
 
   updateTravelPlan: async (

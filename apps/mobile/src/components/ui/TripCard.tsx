@@ -22,6 +22,9 @@ interface TripCardProps {
     totalBudget?: number;
     totalSpentBase: number;
     stops?: any[];
+    stopCount?: number;
+    expenseCount?: number;
+    memberCount?: number;
     members: {
       userId: string;
       displayName: string;
@@ -37,9 +40,11 @@ export function TripCard({ trip, onPress }: TripCardProps) {
 
   // Derived stats
   const activeMembers = trip.members?.filter(m => m.isActive !== false) || [];
-  const stopCount = trip.stops?.length || 0;
+  const memberCount = trip.memberCount ?? activeMembers.length;
+  const stopCount = trip.stopCount ?? (trip.stops?.length || 0);
   const expenseCount =
-    trip.stops?.reduce((acc, s) => acc + (s.expenseCount || 0), 0) || 0;
+    trip.expenseCount ??
+    (trip.stops?.reduce((acc, s) => acc + (s.expenseCount || 0), 0) || 0);
 
   // Only calculate daysLeft if the trip is NOT completed/archived
   const isActive = trip.status === 'active' || trip.status === 'planning';
@@ -155,7 +160,7 @@ export function TripCard({ trip, onPress }: TripCardProps) {
               />
               <View style={styles.footerMeta}>
                 <Typography variant="caption" style={styles.metaText}>
-                  👥 {activeMembers.length}
+                  👥 {memberCount}
                 </Typography>
                 <Typography variant="caption" style={styles.metaText}>
                   📍 {stopCount}

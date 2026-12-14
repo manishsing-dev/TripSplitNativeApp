@@ -52,8 +52,10 @@ export interface ITrip {
   totalBudget?: number;
   createdBy: string;
   members: ITripMember[];
+  memberCount?: number;
   stops: IStop[];
   stopCount: number;
+  expenseCount?: number;
   totalSpentBase: number;
   inviteCode?: any;
   inviteCodeExpiresAt?: string;

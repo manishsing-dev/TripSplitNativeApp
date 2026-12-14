@@ -31,7 +31,30 @@ import {
   useDeclineFriendRequest,
 } from '../../../hooks/useFriends';
 import { joinRequestsApi } from '../../../services/api/joinRequests.api';
+import { settlementsApi } from '../../../services/api/settlements.api';
+import { friendsApi } from '../../../services/api/friends.api';
+import { queryKeys } from '../../../hooks/queryKeys';
 import { useResponsive } from '../../../hooks/useResponsive';
+
+const ACTIONABLE_NOTIFICATION_TYPES = [
+  'TRIP_INVITATION',
+  'TRIP_JOIN_REQUEST',
+  'FRIEND_REQUEST',
+  'TRIP_FRIEND_INVITE',
+  'SETTLEMENT_REQUEST',
+];
+
+function isNotificationActionable(item: any): boolean {
+  if (!item) return false;
+  if (item.isActionable === false) return false;
+  const hasButtons =
+    Array.isArray(item.actionButtons) && item.actionButtons.length > 0;
+  if (item.isActionable === true) {
+    return hasButtons || ACTIONABLE_NOTIFICATION_TYPES.includes(item.type);
+  }
+  if (item.isRead) return false;
+  return hasButtons || ACTIONABLE_NOTIFICATION_TYPES.includes(item.type);
+}
 import { useTheme } from '../../../providers/ThemeProvider';
 import { useQueryClient } from '@tanstack/react-query';
 import { showToast } from '../../../utils/toast';
@@ -260,14 +283,7 @@ export default function NotificationsScreen() {
   // Filter Logic
   const filteredNotifications = useMemo(() => {
     return notifications.filter((item: any) => {
-      const isActionable =
-        [
-          'TRIP_INVITATION',
-          'TRIP_JOIN_REQUEST',
-          'FRIEND_REQUEST',
-          'TRIP_FRIEND_INVITE',
-        ].includes(item.type) ||
-        (item.actionButtons && item.actionButtons.length > 0);
+      const isActionable = isNotificationActionable(item);
 
       if (activeFilter === 'UNREAD') return !item.isRead;
       if (activeFilter === 'ACTIONABLE') return isActionable;
@@ -284,17 +300,60 @@ export default function NotificationsScreen() {
   }, [filteredNotifications, isAdFree]);
 
   const actionableCount = useMemo(() => {
-    return notifications.filter(
-      (item: any) =>
-        [
-          'TRIP_INVITATION',
-          'TRIP_JOIN_REQUEST',
-          'FRIEND_REQUEST',
-          'TRIP_FRIEND_INVITE',
-        ].includes(item.type) ||
-        (item.actionButtons && item.actionButtons.length > 0),
-    ).length;
+    return notifications.filter(isNotificationActionable).length;
   }, [notifications]);
+
+  const resolveNotificationLocally = useCallback(
+    (notificationId: string, shouldMarkRead: boolean) => {
+      let wasUnread = false;
+      queryClient.setQueriesData(
+        { queryKey: ['notifications', 'list'] },
+        (old: any) => {
+          if (!old) return old;
+          const patch = (list: any[]) =>
+            list.map(n => {
+              if (
+                n._id === notificationId ||
+                n.notificationId === notificationId
+              ) {
+                if (!n.isRead) wasUnread = true;
+                return {
+                  ...n,
+                  isRead: true,
+                  isActionable: false,
+                  actionButtons: [],
+                  readAt: n.readAt || new Date().toISOString(),
+                };
+              }
+              return n;
+            });
+          if (Array.isArray(old)) return patch(old);
+          if (Array.isArray(old.notifications)) {
+            return { ...old, notifications: patch(old.notifications) };
+          }
+          return old;
+        },
+      );
+      if (wasUnread) {
+        queryClient.setQueryData(
+          queryKeys.notifications.unreadCount,
+          (prev: any) => {
+            const count =
+              typeof prev === 'number' ? prev : (prev?.unreadCount ?? 1);
+            return Math.max(0, count - 1);
+          },
+        );
+      }
+      if (shouldMarkRead) markAsRead(notificationId);
+      queryClient.invalidateQueries({ queryKey: ['notifications'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      queryClient.invalidateQueries({ queryKey: ['friends'] });
+      queryClient.invalidateQueries({ queryKey: ['settlements'] });
+      queryClient.invalidateQueries({ queryKey: ['balances'] });
+      queryClient.invalidateQueries({ queryKey: ['trips'] });
+    },
+    [markAsRead, queryClient],
+  );
 
   const findInvitationByTripId = useCallback(
     async (tripId: string): Promise<string | null> => {
@@ -330,16 +389,22 @@ export default function NotificationsScreen() {
   );
 
   const handleAction = useCallback(
-    async (item: any, action: string) => {
+    async (item: any, action: string, buttonValue?: string) => {
       const notificationData = item.data || {};
       const invitationId = notificationData.invitationId;
       const requestId = notificationData.requestId;
       const tripId = notificationData.tripId;
+      const transactionId = notificationData.transactionId || buttonValue;
+      const inviterUid = notificationData.inviterUid;
 
       const isAcceptAction =
-        action === 'accept' || action === 'accept_invitation';
+        action === 'accept' ||
+        action === 'accept_invitation' ||
+        action === 'accept_friend';
       const isDeclineAction =
-        action === 'decline' || action === 'decline_invitation';
+        action === 'decline' ||
+        action === 'decline_invitation' ||
+        action === 'decline_friend';
 
       setActionInProgressId(item._id);
 
@@ -347,8 +412,79 @@ export default function NotificationsScreen() {
         setActionInProgressId(null);
       };
 
+      const isAlreadyHandledError = (error: any) => {
+        const status = error?.response?.status;
+        return status === 400 || status === 404 || status === 409;
+      };
+
+      if (action === 'confirm_payment' || action === 'reject_payment') {
+        if (!tripId || !transactionId) {
+          finishAction();
+          if (tripId) router.push(`/(app)/settlements/${tripId}` as any);
+          return;
+        }
+        try {
+          if (action === 'confirm_payment') {
+            await settlementsApi.confirmTransaction(tripId, transactionId);
+            showToast.success(
+              'Payment Confirmed',
+              'Transfer confirmed and balance settled.',
+            );
+          } else {
+            await settlementsApi.rejectPayment(
+              tripId,
+              transactionId,
+              'Payment not received',
+            );
+            showToast.info(
+              'Payment Rejected',
+              'Payer notified to retry transfer.',
+            );
+          }
+          resolveNotificationLocally(item._id, !item.isRead);
+        } catch (error: any) {
+          if (isAlreadyHandledError(error)) {
+            resolveNotificationLocally(item._id, !item.isRead);
+            showToast.info(
+              'Already Updated',
+              'This payment has already been processed.',
+            );
+          } else {
+            showToast.fromError(error, 'Failed to process payment action');
+          }
+        } finally {
+          finishAction();
+        }
+        return;
+      }
+
+      if (action === 'trip_interest' && tripId && inviterUid && buttonValue) {
+        try {
+          await friendsApi.respondToTripInvite({
+            tripId,
+            response: buttonValue as
+              'interested' | 'going' | 'maybe' | 'declined',
+            inviterUid,
+          });
+          showToast.success(
+            'Response Sent',
+            'Your trip invite response was recorded.',
+          );
+          resolveNotificationLocally(item._id, !item.isRead);
+        } catch (error: any) {
+          if (isAlreadyHandledError(error)) {
+            resolveNotificationLocally(item._id, !item.isRead);
+          }
+          showToast.fromError(error, 'Failed to respond to trip invite');
+        } finally {
+          finishAction();
+        }
+        return;
+      }
+
       if (item.type === 'FRIEND_REQUEST') {
         if (!requestId) {
+          resolveNotificationLocally(item._id, !item.isRead);
           showToast.warning('Notice', 'Request ID is missing.');
           finishAction();
           return;
@@ -356,11 +492,13 @@ export default function NotificationsScreen() {
         if (isAcceptAction) {
           acceptFriendRequest(requestId, {
             onSuccess: () => {
-              if (!item.isRead) markAsRead(item._id);
-              queryClient.invalidateQueries({ queryKey: ['notifications'] });
+              resolveNotificationLocally(item._id, !item.isRead);
               finishAction();
             },
             onError: (error: any) => {
+              if (isAlreadyHandledError(error)) {
+                resolveNotificationLocally(item._id, !item.isRead);
+              }
               showToast.fromError(error, 'Failed to accept friend request');
               finishAction();
             },
@@ -368,15 +506,19 @@ export default function NotificationsScreen() {
         } else if (isDeclineAction) {
           declineFriendRequest(requestId, {
             onSuccess: () => {
-              if (!item.isRead) markAsRead(item._id);
-              queryClient.invalidateQueries({ queryKey: ['notifications'] });
+              resolveNotificationLocally(item._id, !item.isRead);
               finishAction();
             },
             onError: (error: any) => {
+              if (isAlreadyHandledError(error)) {
+                resolveNotificationLocally(item._id, !item.isRead);
+              }
               showToast.fromError(error, 'Failed to decline friend request');
               finishAction();
             },
           });
+        } else {
+          finishAction();
         }
         return;
       }
@@ -399,16 +541,13 @@ export default function NotificationsScreen() {
                 'Approved',
                 'Join request approved successfully!',
               );
-              if (!item.isRead) markAsRead(item._id);
-              queryClient.invalidateQueries({ queryKey: ['notifications'] });
+              resolveNotificationLocally(item._id, !item.isRead);
               queryClient.invalidateQueries({
                 queryKey: ['admin-join-requests'],
               });
               queryClient.invalidateQueries({
                 queryKey: ['pending-join-requests', tripId],
               });
-              queryClient.invalidateQueries({ queryKey: ['trips'] });
-              queryClient.invalidateQueries({ queryKey: ['trip', tripId] });
             } else {
               showToast.error(
                 'Failed',
@@ -416,8 +555,10 @@ export default function NotificationsScreen() {
               );
             }
           } catch (error: any) {
+            if (isAlreadyHandledError(error)) {
+              resolveNotificationLocally(item._id, !item.isRead);
+            }
             showToast.fromError(error, 'Failed to approve join request');
-            queryClient.invalidateQueries({ queryKey: ['notifications'] });
           } finally {
             finishAction();
           }
@@ -426,8 +567,7 @@ export default function NotificationsScreen() {
             const res = await joinRequestsApi.reject(tripId, requestId);
             if (res.success) {
               showToast.info('Declined', 'Join request declined.');
-              if (!item.isRead) markAsRead(item._id);
-              queryClient.invalidateQueries({ queryKey: ['notifications'] });
+              resolveNotificationLocally(item._id, !item.isRead);
               queryClient.invalidateQueries({
                 queryKey: ['admin-join-requests'],
               });
@@ -441,11 +581,15 @@ export default function NotificationsScreen() {
               );
             }
           } catch (error: any) {
+            if (isAlreadyHandledError(error)) {
+              resolveNotificationLocally(item._id, !item.isRead);
+            }
             showToast.fromError(error, 'Failed to decline join request');
-            queryClient.invalidateQueries({ queryKey: ['notifications'] });
           } finally {
             finishAction();
           }
+        } else {
+          finishAction();
         }
         return;
       }
@@ -483,13 +627,14 @@ export default function NotificationsScreen() {
         const doAccept = (id: string) => {
           acceptInvitation(id, {
             onSuccess: () => {
-              if (!item.isRead) markAsRead(item._id);
-              queryClient.invalidateQueries({ queryKey: ['notifications'] });
+              resolveNotificationLocally(item._id, !item.isRead);
               finishAction();
             },
             onError: (err: any) => {
+              if (isAlreadyHandledError(err)) {
+                resolveNotificationLocally(item._id, !item.isRead);
+              }
               showToast.fromError(err, 'Failed to accept invitation');
-              queryClient.invalidateQueries({ queryKey: ['notifications'] });
               finishAction();
             },
           });
@@ -505,11 +650,11 @@ export default function NotificationsScreen() {
           if (foundId) {
             doAccept(foundId);
           } else {
+            resolveNotificationLocally(item._id, !item.isRead);
             showToast.warning(
               'Not Found',
               'This invitation may have already been accepted, declined, or expired.',
             );
-            queryClient.invalidateQueries({ queryKey: ['notifications'] });
             finishAction();
           }
           return;
@@ -521,13 +666,14 @@ export default function NotificationsScreen() {
         const doDecline = (id: string) => {
           declineInvitation(id, {
             onSuccess: () => {
-              if (!item.isRead) markAsRead(item._id);
-              queryClient.invalidateQueries({ queryKey: ['notifications'] });
+              resolveNotificationLocally(item._id, !item.isRead);
               finishAction();
             },
             onError: (err: any) => {
+              if (isAlreadyHandledError(err)) {
+                resolveNotificationLocally(item._id, !item.isRead);
+              }
               showToast.fromError(err, 'Failed to decline invitation');
-              queryClient.invalidateQueries({ queryKey: ['notifications'] });
               finishAction();
             },
           });
@@ -565,11 +711,11 @@ export default function NotificationsScreen() {
           if (foundId) {
             confirmDecline(foundId);
           } else {
+            resolveNotificationLocally(item._id, !item.isRead);
             showToast.warning(
               'Not Found',
               'This invitation may have already been responded to or expired.',
             );
-            queryClient.invalidateQueries({ queryKey: ['notifications'] });
             finishAction();
           }
           return;
@@ -577,6 +723,8 @@ export default function NotificationsScreen() {
 
         finishAction();
         router.push('/(app)/requests');
+      } else {
+        finishAction();
       }
     },
     [
@@ -585,6 +733,7 @@ export default function NotificationsScreen() {
       acceptFriendRequest,
       declineFriendRequest,
       markAsRead,
+      resolveNotificationLocally,
       queryClient,
       findInvitationByTripId,
     ],
@@ -609,14 +758,8 @@ export default function NotificationsScreen() {
       const category = getCategoryName(item.type);
 
       const hasActionButtons =
-        item.actionButtons && item.actionButtons.length > 0;
-      const isActionableType = [
-        'TRIP_INVITATION',
-        'TRIP_JOIN_REQUEST',
-        'FRIEND_REQUEST',
-        'TRIP_FRIEND_INVITE',
-      ].includes(item.type);
-      const showActions = hasActionButtons || isActionableType;
+        Array.isArray(item.actionButtons) && item.actionButtons.length > 0;
+      const showActions = isNotificationActionable(item);
       const isItemProcessing = actionInProgressId === item._id;
 
       return (
@@ -800,7 +943,7 @@ export default function NotificationsScreen() {
                         ]}
                         onPress={e => {
                           e.stopPropagation();
-                          handleAction(item, button.action);
+                          handleAction(item, button.action, button.value);
                         }}
                       >
                         {isItemProcessing ? (

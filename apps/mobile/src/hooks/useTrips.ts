@@ -11,6 +11,7 @@ import { showToast } from '../utils/toast';
 import { tripRepository } from '../repositories/trip.repository';
 import { expenseRepository } from '../repositories/expense.repository';
 import { syncEngine } from '../sync/syncEngine';
+import { isTransientOfflineError } from '../utils/networkErrors';
 
 // ============================================================
 // Trip Templates
@@ -46,6 +47,7 @@ export function useMyTrips(filters?: {
           ...filters,
           page: pageParam,
           limit: 10,
+          includeStats: pageParam === 1 ? 'true' : 'false',
         });
         if (response.data?.trips) {
           await tripRepository
@@ -115,7 +117,10 @@ export function useLatestTrip() {
     queryKey: queryKeys.trips.latest,
     queryFn: async () => {
       try {
-        const response = await tripsApi.getMyTrips({ limit: 1 });
+        const response = await tripsApi.getMyTrips({
+          limit: 1,
+          includeStats: 'false',
+        });
         return response.data?.trips?.[0] || null;
       } catch {
         const localTrips = await tripRepository.getLocalTrips();
@@ -396,9 +401,19 @@ export function useCreateTrip() {
         }
         return fallbackTrip;
       } catch (err: any) {
-        // If offline or network error, keep queued and return local fallback trip
-        syncEngine.sync(localTrip.id).catch(() => {});
-        return fallbackTrip;
+        if (isTransientOfflineError(err)) {
+          // If offline or network error, keep queued and return local fallback trip
+          syncEngine.sync(localTrip.id).catch(() => {});
+          return fallbackTrip;
+        }
+        await tripRepository
+          .rollbackLocalTripCreate(localTrip.id, clientOpId)
+          .catch(() => {});
+        queryClient.removeQueries({
+          queryKey: queryKeys.trips.detail(localTrip.id),
+        });
+        queryClient.invalidateQueries({ queryKey: queryKeys.trips.all });
+        throw err;
       }
     },
     onSuccess: trip => {
@@ -423,18 +438,45 @@ export function useUpdateTrip() {
 
   return useMutation({
     mutationFn: async ({ tripId, data }: { tripId: string; data: any }) => {
-      // Update locally first
-      await tripRepository.updateTripLocally(tripId, data).catch(() => {});
+      const canonicalId = await tripRepository
+        .getCanonicalTripId(tripId)
+        .catch(() => null);
+      const targetId = canonicalId || tripId;
+      const localResult = await tripRepository
+        .updateTripLocally(targetId, data, {
+          enqueueSync: false,
+          autoSync: false,
+        })
+        .catch(() => null);
       try {
-        const response = await tripsApi.updateTrip(tripId, data);
-        return response.data?.trip;
-      } catch {
-        const local = await tripRepository.getLocalTripById(tripId);
-        return local
-          ? local.rawJson
-            ? JSON.parse(local.rawJson)
-            : local
-          : null;
+        const response = await tripsApi.updateTrip(targetId, data);
+        const serverTrip = response.data?.trip;
+        if (serverTrip) {
+          await tripRepository
+            .reconcileServerTrips([serverTrip], { force: true })
+            .catch(() => {});
+        }
+        return serverTrip;
+      } catch (err: any) {
+        if (isTransientOfflineError(err)) {
+          if (localResult) {
+            await tripRepository
+              .enqueueTripUpdateSync(localResult.resolvedId, data)
+              .catch(() => {});
+          }
+          const local = await tripRepository.getLocalTripById(targetId);
+          return local
+            ? local.rawJson
+              ? JSON.parse(local.rawJson)
+              : local
+            : null;
+        }
+        if (localResult?.previousSnapshot) {
+          await tripRepository
+            .restoreLocalTripSnapshot(localResult.previousSnapshot)
+            .catch(() => {});
+        }
+        throw err;
       }
     },
     onSuccess: (_, { tripId }) => {
@@ -457,7 +499,17 @@ export function useArchiveTrip() {
 
   return useMutation({
     mutationFn: async (tripId: string) => {
-      return tripsApi.archiveTrip(tripId);
+      try {
+        return await tripsApi.archiveTrip(tripId);
+      } catch (err: any) {
+        if (isTransientOfflineError(err)) {
+          await tripRepository
+            .archiveTripLocally(tripId, { enqueueSync: true, permanent: false })
+            .catch(() => {});
+          return { success: true } as any;
+        }
+        throw err;
+      }
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.trips.all });
@@ -528,27 +580,26 @@ export function useAddStop() {
 
   return useMutation({
     mutationFn: async ({ tripId, data }: { tripId: string; data: any }) => {
+      const canonicalId = await tripRepository
+        .getCanonicalTripId(tripId)
+        .catch(() => null);
+      const targetId = canonicalId || tripId;
       try {
-        const response = await tripsApi.addStop(tripId, data);
+        const response = await tripsApi.addStop(targetId, data);
+        if (response.data?.stop) {
+          const stopId = response.data.stop._id || response.data.stop.id || '';
+          await tripRepository
+            .confirmServerStop(stopId, targetId, response.data.stop)
+            .catch(() => {});
+        }
         return response.data;
       } catch (err: any) {
-        // Fallback: append stop to local trip in SQLite so offline travelers can add stops
-        const local = await tripRepository.getLocalTripById(tripId);
-        if (local && local.rawJson) {
-          try {
-            const parsed = JSON.parse(local.rawJson);
-            const stopId = `stop_${Date.now()}`;
-            const newStop = {
-              _id: stopId,
-              ...data,
-              createdAt: new Date().toISOString(),
-            };
-            parsed.stops = [...(parsed.stops || []), newStop];
-            await tripRepository.updateTripLocally(tripId, {
-              stops: parsed.stops,
-            } as any);
-            return { stop: newStop };
-          } catch {}
+        if (isTransientOfflineError(err)) {
+          const { stop } = await tripRepository.addStopLocally(targetId, data, {
+            enqueueSync: true,
+            autoSync: false,
+          });
+          return { stop };
         }
         throw err;
       }
@@ -579,24 +630,37 @@ export function useUpdateStop() {
       stopId: string;
       data: any;
     }) => {
+      const canonicalTripId = await tripRepository
+        .getCanonicalTripId(tripId)
+        .catch(() => null);
+      const targetTripId = canonicalTripId || tripId;
+      const canonicalStopId = await tripRepository
+        .getCanonicalStopId(stopId)
+        .catch(() => null);
+      const targetStopId = canonicalStopId || stopId;
+
       try {
-        const response = await tripsApi.updateStop(tripId, stopId, data);
+        const response = await tripsApi.updateStop(
+          targetTripId,
+          targetStopId,
+          data,
+        );
+        if (response.data?.stop) {
+          await tripRepository
+            .updateStopLocally(targetTripId, targetStopId, response.data.stop, {
+              enqueueSync: false,
+            })
+            .catch(() => {});
+        }
         return response.data?.stop;
       } catch (err: any) {
-        const local = await tripRepository.getLocalTripById(tripId);
-        if (local && local.rawJson) {
-          try {
-            const parsed = JSON.parse(local.rawJson);
-            parsed.stops = (parsed.stops || []).map((s: any) =>
-              s._id === stopId || s.id === stopId ? { ...s, ...data } : s,
-            );
-            await tripRepository.updateTripLocally(tripId, {
-              stops: parsed.stops,
-            } as any);
-            return parsed.stops.find(
-              (s: any) => s._id === stopId || s.id === stopId,
-            );
-          } catch {}
+        if (isTransientOfflineError(err)) {
+          return tripRepository.updateStopLocally(
+            targetTripId,
+            targetStopId,
+            data,
+            { enqueueSync: true },
+          );
         }
         throw err;
       }
@@ -675,7 +739,32 @@ export function useDeleteStop() {
       tripId: string;
       stopId: string;
     }) => {
-      return tripsApi.deleteStop(tripId, stopId);
+      const canonicalTripId = await tripRepository
+        .getCanonicalTripId(tripId)
+        .catch(() => null);
+      const targetTripId = canonicalTripId || tripId;
+      const canonicalStopId = await tripRepository
+        .getCanonicalStopId(stopId)
+        .catch(() => null);
+      const targetStopId = canonicalStopId || stopId;
+
+      try {
+        const res = await tripsApi.deleteStop(targetTripId, targetStopId);
+        await tripRepository
+          .deleteStopLocally(targetTripId, targetStopId, { enqueueSync: false })
+          .catch(() => {});
+        return res;
+      } catch (err: any) {
+        if (isTransientOfflineError(err)) {
+          await tripRepository
+            .deleteStopLocally(targetTripId, targetStopId, {
+              enqueueSync: true,
+            })
+            .catch(() => {});
+          return { success: true } as any;
+        }
+        throw err;
+      }
     },
     onSuccess: (_, { tripId }) => {
       queryClient.invalidateQueries({

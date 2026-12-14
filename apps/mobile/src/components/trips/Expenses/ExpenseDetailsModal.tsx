@@ -1,5 +1,6 @@
-import React, { useCallback } from 'react';
+import React, { useCallback, useMemo } from 'react';
 import {
+  ActivityIndicator,
   View,
   StyleSheet,
   Pressable,
@@ -17,7 +18,7 @@ import { BottomSheet } from '../../ui/BottomSheet';
 import { showConfirmDialog } from '../../../utils/dialog';
 import { useTheme } from '../../../providers/ThemeProvider';
 import { useAuthStore } from '../../../stores/auth.store';
-import { useDeleteExpensePermanent } from '../../../hooks';
+import { useDeleteExpensePermanent, useExpense } from '../../../hooks';
 import { showToast } from '../../../utils/toast';
 import AppIcon from '../../common/AppIcon';
 import { haptics } from '../../../utils/haptics';
@@ -139,12 +140,22 @@ export interface ExpenseDetailsModalProps {
 }
 
 export function ExpenseDetailsModal({
-  expense,
+  expense: propExpense,
   onClose,
 }: ExpenseDetailsModalProps) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const currentUser = useAuthStore(s => s.user);
+  const propExpenseId = propExpense?._id || propExpense?.id || '';
+  const { data: fetchedExpense, isLoading: isDetailLoading } =
+    useExpense(propExpenseId);
+  const expense = useMemo(
+    () =>
+      fetchedExpense
+        ? { ...(propExpense || {}), ...fetchedExpense }
+        : propExpense,
+    [fetchedExpense, propExpense],
+  );
   const currentUserId = currentUser?._id || expense?.currentUserId;
   const { mutate: deleteExpense, isPending: isDeleting } =
     useDeleteExpensePermanent();
@@ -211,7 +222,7 @@ export function ExpenseDetailsModal({
     expense.payer?._id ||
     expense.payer?.id ||
     (typeof expense.paidBy === 'object' ? expense.paidBy?._id : expense.paidBy);
-  const isYouPayer = payerId === currentUserId;
+  const isYouPayer = expense.youArePayer ?? payerId === currentUserId;
 
   // Resolve Category
   const categoryKey = (expense.category || 'other').toLowerCase();
@@ -219,6 +230,7 @@ export function ExpenseDetailsModal({
 
   // Resolve Splits
   const splitsList = expense.splits || [];
+  const totalSplitCount = expense.splitCount ?? splitsList.length;
   const mySplit = splitsList.find((s: any) => {
     const sId =
       s.userId?._id || s.userId?.id || s.userId || s.user?._id || s.user?.id;
@@ -226,7 +238,11 @@ export function ExpenseDetailsModal({
   });
 
   const yourShareAmount =
-    mySplit?.amountLocal ?? mySplit?.amount ?? (expense.yourShare?.amount || 0);
+    mySplit?.amountLocal ??
+    mySplit?.amount ??
+    expense.yourShare?.amountLocal ??
+    expense.yourShare?.amount ??
+    0;
   const isMySharePaid =
     mySplit?.isPaid ?? expense.yourShare?.isPaid ?? (isYouPayer ? true : false);
 
@@ -449,8 +465,8 @@ export function ExpenseDetailsModal({
               color="textSecondary"
               style={{ marginLeft: 6 }}
             >
-              {splitsList.length > 0
-                ? `Split between ${splitsList.length} member${splitsList.length > 1 ? 's' : ''} (approx. ${formatCurrency((expense.amountLocal || 0) / splitsList.length)} each)`
+              {totalSplitCount > 0
+                ? `Split between ${totalSplitCount} member${totalSplitCount > 1 ? 's' : ''} (approx. ${formatCurrency((expense.amountLocal || 0) / totalSplitCount)} each)`
                 : 'Single payer expense'}
             </Typography>
           </View>
@@ -603,7 +619,7 @@ export function ExpenseDetailsModal({
                 color="textSecondary"
                 style={{ fontSize: 11 }}
               >
-                {splitsList.length}
+                {totalSplitCount}
               </Typography>
             </View>
           </View>
@@ -614,6 +630,22 @@ export function ExpenseDetailsModal({
               { backgroundColor: cardBg, borderColor },
             ]}
           >
+            {isDetailLoading && !fetchedExpense && splitsList.length === 0 ? (
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 8,
+                  paddingVertical: 16,
+                }}
+              >
+                <ActivityIndicator size="small" color={theme.colors.accent} />
+                <Typography variant="caption" color="textTertiary">
+                  Loading split breakdown...
+                </Typography>
+              </View>
+            ) : null}
             {splitsList.map((split: any, idx: number) => {
               const sUserId =
                 split.userId?._id ||

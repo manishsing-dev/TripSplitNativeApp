@@ -26,7 +26,7 @@ export interface IExpenseLocation {
 }
 
 export interface IExpense {
-  comments: any;
+  comments?: any;
   _id: string;
   tripId: string;
   stopId: string;
@@ -35,7 +35,7 @@ export interface IExpense {
   notes?: string;
   tags?: string[];
   location?: IExpenseLocation;
-  receiptImages: string[];
+  receiptImages?: string[];
   date: string;
   amountLocal: number;
   amountBase: number;
@@ -45,7 +45,16 @@ export interface IExpense {
   paidBy: string;
   paidByName: string;
   splitMethod: SplitMethod;
-  splits: ISplit[];
+  splits?: ISplit[];
+  splitCount?: number;
+  commentCount?: number;
+  attachmentCount?: number;
+  youArePayer?: boolean;
+  yourShare?: {
+    amountLocal: number;
+    amountBase: number;
+    isPaid: boolean;
+  } | null;
   isSettled: boolean;
   isArchived: boolean;
   clientOperationId?: string;

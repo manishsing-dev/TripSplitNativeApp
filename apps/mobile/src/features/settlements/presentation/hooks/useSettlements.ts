@@ -1,6 +1,41 @@
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import {
+  useQuery,
+  useMutation,
+  useQueryClient,
+  QueryClient,
+} from '@tanstack/react-query';
 import { settlementsApi } from '../../../../core/api/services';
 import { queryKeys } from '../../../../shared/hooks/queryKeys';
+
+function invalidateSettlementRelatedQueries(
+  queryClient: QueryClient,
+  tripId: string,
+): void {
+  queryClient.invalidateQueries({
+    queryKey: queryKeys.settlements.detail(tripId),
+  });
+  queryClient.invalidateQueries({
+    queryKey: queryKeys.settlements.summary(tripId),
+  });
+  queryClient.invalidateQueries({
+    queryKey: queryKeys.settlements.history(tripId),
+  });
+  queryClient.invalidateQueries({ queryKey: ['settlements', 'mine'] });
+  queryClient.invalidateQueries({ queryKey: ['settlements'] });
+  queryClient.invalidateQueries({ queryKey: ['balances'] });
+  queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+  queryClient.invalidateQueries({ queryKey: ['friends'] });
+  queryClient.invalidateQueries({ queryKey: ['notifications'] });
+  queryClient.invalidateQueries({
+    queryKey: queryKeys.expenses.byTrip(tripId),
+  });
+  queryClient.invalidateQueries({
+    queryKey: queryKeys.trips.summary(tripId),
+  });
+  queryClient.invalidateQueries({
+    queryKey: queryKeys.trips.detail(tripId),
+  });
+}
 
 // ============================================================
 // Get/Create Settlement
@@ -30,9 +65,7 @@ export function useCalculateSettlement() {
       return response.data?.settlement;
     },
     onSuccess: (_, tripId) => {
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.settlements.detail(tripId),
-      });
+      invalidateSettlementRelatedQueries(queryClient, tripId);
     },
   });
 }
@@ -59,9 +92,7 @@ export function useInitiatePayment() {
       return response.data;
     },
     onSuccess: (_, { tripId }) => {
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.settlements.detail(tripId),
-      });
+      invalidateSettlementRelatedQueries(queryClient, tripId);
     },
   });
 }
@@ -88,18 +119,7 @@ export function useConfirmPayment() {
       return response.data;
     },
     onSuccess: (_, { tripId }) => {
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.settlements.detail(tripId),
-      });
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.expenses.byTrip(tripId),
-      });
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.trips.summary(tripId),
-      });
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.trips.detail(tripId),
-      });
+      invalidateSettlementRelatedQueries(queryClient, tripId);
     },
   });
 }
@@ -126,9 +146,7 @@ export function useDisputePayment() {
       return response.data?.settlement;
     },
     onSuccess: (_, { tripId }) => {
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.settlements.detail(tripId),
-      });
+      invalidateSettlementRelatedQueries(queryClient, tripId);
     },
   });
 }
@@ -196,12 +214,7 @@ export function useRetryPayment() {
       return response.data;
     },
     onSuccess: (_, { tripId }) => {
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.settlements.detail(tripId),
-      });
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.settlements.summary(tripId),
-      });
+      invalidateSettlementRelatedQueries(queryClient, tripId);
     },
   });
 }

@@ -254,6 +254,10 @@ export function useRespondToTripInvite() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['friends', 'trip-invites'] });
+      queryClient.invalidateQueries({ queryKey: ['friends'] });
+      queryClient.invalidateQueries({ queryKey: ['notifications'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      queryClient.invalidateQueries({ queryKey: ['trips'] });
       showToast.success('Response Sent');
     },
   });
