@@ -260,6 +260,12 @@ export default function ExpenseDetailScreen() {
   const isForeign = expense.localCurrency !== expense.baseCurrency;
   const isArchived = expense.isArchived;
   const isSettled = expense.isSettled;
+  const isSettledProtected = Boolean(
+    isSettled ||
+    (expense.splits || []).some(
+      (s: Split) => s.userId !== expense.paidBy && Boolean(s.isPaid),
+    ),
+  );
   const totalSplits = expense.splits?.length || 0;
   const paidSplits = expense.splits?.filter((s: Split) => s.isPaid).length || 0;
   const settlementProgress =
@@ -314,15 +320,19 @@ export default function ExpenseDetailScreen() {
                     color={theme.colors.textPrimary}
                   />
                 </Pressable>
-                <Pressable
-                  onPress={handleDelete}
-                  disabled={isDeleting}
-                  style={styles.headerBtn}
-                  hitSlop={8}
-                >
-                  <AppIcon name="trash-2" size={18} color="#EF4444" />
-                </Pressable>
+                {!isSettledProtected && (
+                  <Pressable
+                    onPress={handleDelete}
+                    disabled={isDeleting}
+                    style={styles.headerBtn}
+                    hitSlop={8}
+                  >
+                    <AppIcon name="trash-2" size={18} color="#EF4444" />
+                  </Pressable>
+                )}
               </>
+            ) : isSettledProtected ? (
+              <View style={styles.headerBtn} />
             ) : (
               <>
                 <Pressable

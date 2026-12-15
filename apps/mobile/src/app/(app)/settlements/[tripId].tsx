@@ -392,21 +392,40 @@ export default function SettlementScreen() {
   };
 
   const handleMarkPaid = (txnId: string) => {
-    setActiveTxnId(txnId);
-    setActiveAction('mark_paid');
-    haptics.selection();
-    settleSingle(
-      { tripId, transactionId: txnId },
-      {
-        onSettled: () => {
-          setActiveTxnId(null);
-          setActiveAction(null);
-        },
-        onSuccess: () => {
-          refreshData();
-        },
-      },
+    const targetTxn = (transactions || []).find(
+      (t: any) => String(t._id) === String(txnId),
     );
+    const toName = targetTxn?.toName || 'Recipient';
+    const amt = targetTxn
+      ? `${baseCurrency} ${Number(targetTxn.amountBase || 0).toFixed(2)}`
+      : '';
+    setNoticeModal({
+      visible: true,
+      type: 'confirm',
+      title: 'Send Payment Claim?',
+      message: `Record an offline payment${amt ? ` of ${amt}` : ''} to ${toName} (Cash / Bank Transfer). No money is transferred by Wakeru. The transfer stays awaiting confirmation until they accept.`,
+      primaryActionText: 'Send payment claim',
+      secondaryActionText: 'Cancel',
+      onPrimary: () => {
+        setNoticeModal(null);
+        setActiveTxnId(txnId);
+        setActiveAction('mark_paid');
+        haptics.selection();
+        settleSingle(
+          { tripId, transactionId: txnId },
+          {
+            onSettled: () => {
+              setActiveTxnId(null);
+              setActiveAction(null);
+            },
+            onSuccess: () => {
+              refreshData();
+            },
+          },
+        );
+      },
+      onSecondary: () => setNoticeModal(null),
+    });
   };
 
   const handleConfirm = (txnId: string) => {
@@ -451,19 +470,15 @@ export default function SettlementScreen() {
   };
 
   const handleRevertPayment = (txnId: string, currentStatus?: string) => {
+    if (currentStatus === 'confirmed') {
+      return;
+    }
     haptics.warning();
-    const isConf = currentStatus === 'confirmed';
     const isDisp = currentStatus === 'disputed';
-    const title = isConf
-      ? 'Undo Confirmed Settlement?'
-      : isDisp
-        ? 'Clear Dispute & Revert?'
-        : 'Undo Payment Claim?';
-    const message = isConf
-      ? 'This will reset the transaction back to pending and restore the unsettled balance across linked trip expenses.'
-      : isDisp
-        ? 'This will reset this disputed transfer back to pending status for a fresh payment or calculation.'
-        : 'This will reset the payment status back to pending, allowing you to re-initiate or adjust the transfer.';
+    const title = isDisp ? 'Clear Dispute & Revert?' : 'Undo Payment Claim?';
+    const message = isDisp
+      ? 'This will reset this disputed transfer back to pending status for a fresh payment or calculation.'
+      : 'This withdraws your unconfirmed payment claim and resets the transfer back to pending.';
 
     const execute = () => {
       revertPayment(
@@ -1205,7 +1220,6 @@ export default function SettlementScreen() {
                           </View>
                           {isTripAdmin &&
                             (txn.status === 'initiated' ||
-                              txn.status === 'confirmed' ||
                               txn.status === 'disputed') && (
                               <Pressable
                                 onPress={() =>
@@ -2026,42 +2040,7 @@ function BentoPaymentCard({
         </View>
       )}
 
-      {/* Confirmed Settlement Actions */}
-      {isConfirmed && onRevert && (
-        <View
-          style={[
-            styles.actionClusterRow,
-            { justifyContent: 'flex-end', paddingTop: 6 },
-          ]}
-        >
-          <Pressable
-            onPress={onRevert}
-            style={({ pressed }) => [
-              styles.actionBtnSecondary,
-              {
-                borderColor: theme.colors.borderLight,
-                paddingHorizontal: 12,
-                paddingVertical: 6,
-              },
-              pressed && { opacity: 0.7 },
-            ]}
-          >
-            <AppIcon
-              name="rotate-ccw"
-              size={12}
-              color={theme.colors.textSecondary}
-            />
-            <Text
-              style={[
-                styles.actionBtnSecondaryText,
-                { color: theme.colors.textSecondary, fontSize: 12 },
-              ]}
-            >
-              Undo Settlement
-            </Text>
-          </Pressable>
-        </View>
-      )}
+      {/* WAK-10: Confirmed settlements are locked and cannot be reverted */}
 
       {/* Disputed Settlement Actions */}
       {isDisputed && onRevert && (

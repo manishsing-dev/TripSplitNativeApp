@@ -195,7 +195,9 @@ export function validateAndBuildSplitPayload(params: {
   };
 }
 
-export async function captureCurrentExpenseLocation(): Promise<
+export async function captureCurrentExpenseLocation(options?: {
+  onlyIfGranted?: boolean;
+}): Promise<
   | { ok: true; location: IExpenseLocation }
   | {
       ok: false;
@@ -210,6 +212,16 @@ export async function captureCurrentExpenseLocation(): Promise<
 > {
   try {
     const existingPerm = await Location.getForegroundPermissionsAsync();
+    if (!existingPerm.granted && options?.onlyIfGranted) {
+      return {
+        ok: false,
+        reason:
+          existingPerm.canAskAgain === false
+            ? 'permission_blocked'
+            : 'permission_denied',
+        message: 'Location permission has not been granted yet.',
+      };
+    }
     const perm = existingPerm.granted
       ? existingPerm
       : await Location.requestForegroundPermissionsAsync();

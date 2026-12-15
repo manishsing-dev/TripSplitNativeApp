@@ -752,6 +752,28 @@ export default function AddExpenseScreen({
 
   const [isCapturingLocation, setIsCapturingLocation] = useState(false);
 
+  // Auto-fetch GPS when location permission is already granted
+  useEffect(() => {
+    let cancelled = false;
+    if (formData.location) return;
+    setIsCapturingLocation(true);
+    captureCurrentExpenseLocation({ onlyIfGranted: true })
+      .then(result => {
+        if (cancelled) return;
+        if (result.ok) {
+          setFormData(prev =>
+            prev.location ? prev : { ...prev, location: result.location },
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsCapturingLocation(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const handleUseCurrentGps = async () => {
     if (isCapturingLocation) return;
     haptics.light();
