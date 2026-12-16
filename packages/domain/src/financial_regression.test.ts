@@ -164,3 +164,54 @@ describe('Financial Regression Suite (@tripsplit/domain)', () => {
     assert.ok(transactions.length <= 3);
   });
 });
+
+it('ARCH-03 golden vectors: FX rounding and weighted remainders', () => {
+  const members = ['u1', 'u2', 'u3'].map((userId) => ({ userId, displayName: userId }));
+  const fx = calculateSplits({
+    amountLocal: 0.03,
+    exchangeRate: 0.5,
+    splitMethod: 'equal',
+    payerId: 'u1',
+    memberIds: members.map((m) => m.userId),
+    allTripMembers: members,
+  });
+  assert.deepEqual(
+    fx.map((s) => s.amountLocal),
+    [0.01, 0.01, 0.01],
+  );
+  assert.deepEqual(
+    fx.map((s) => s.amountBase),
+    [0.01, 0.01, 0],
+  );
+  const weighted = calculateSplits({
+    amountLocal: 10,
+    exchangeRate: 1,
+    splitMethod: 'percentage',
+    payerId: 'u1',
+    members: members.map((m, i) => ({ ...m, percentage: [33.33, 33.33, 33.34][i] })),
+  });
+  assert.deepEqual(
+    weighted.map((s) => s.amountLocal),
+    [3.33, 3.33, 3.34],
+  );
+});
+
+it('ARCH-03: JPY to USD preview uses local and base currency exponents', () => {
+  const result = calculateSplits({
+    amountLocal: 3,
+    exchangeRate: 0.005,
+    localDecimals: 0,
+    baseDecimals: 2,
+    splitMethod: 'equal',
+    payerId: 'u1',
+    memberIds: ['u1', 'u2', 'u3'],
+  });
+  assert.deepEqual(
+    result.map((s) => s.amountLocal),
+    [1, 1, 1],
+  );
+  assert.deepEqual(
+    result.map((s) => s.amountBase),
+    [0.01, 0.01, 0],
+  );
+});

@@ -1,3 +1,4 @@
+import { allocateMinorUnits } from '@tripsplit/domain';
 // src/utils/money/money.ts
 import {
   CurrencyCode,
@@ -173,33 +174,13 @@ export function splitByPercentage(
 ): SplitShare[] {
   if (members.length === 0) return [];
 
-  // Calculate base floor amounts
-  const rawShares = members.map(member => ({
-    userId: member.userId,
-    displayName: member.displayName,
-    percentage: member.percentage,
-    amountMinor: Math.floor((totalMinor * member.percentage) / 100),
-    fraction: ((totalMinor * member.percentage) / 100) % 1,
-  }));
-
-  const currentSum = rawShares.reduce((acc, curr) => acc + curr.amountMinor, 0);
-  let delta = totalMinor - currentSum;
-
-  // Sort indices by largest remainder fraction to distribute leftover minor units
-  const sortedIndices = rawShares
-    .map((item, idx) => ({ idx, fraction: item.fraction }))
-    .sort((a, b) => b.fraction - a.fraction);
-
-  for (let i = 0; i < delta; i++) {
-    const targetIdx = sortedIndices[i % sortedIndices.length].idx;
-    rawShares[targetIdx].amountMinor += 1;
-  }
-
-  return rawShares.map(({ userId, displayName, percentage, amountMinor }) => ({
-    userId,
-    displayName,
-    percentage,
-    amountMinor,
+  const allocation = allocateMinorUnits(
+    totalMinor,
+    members.map(member => member.percentage),
+  );
+  return members.map((member, index) => ({
+    ...member,
+    amountMinor: allocation[index]!,
   }));
 }
 
@@ -213,35 +194,14 @@ export function splitByShares(
   const totalShares = members.reduce((acc, m) => acc + (m.shares || 1), 0);
   if (totalShares === 0 || members.length === 0) return [];
 
-  const raw = members.map(member => {
-    const shares = member.shares || 1;
-    const exact = (totalMinor * shares) / totalShares;
-    return {
-      userId: member.userId,
-      displayName: member.displayName,
-      shares,
-      amountMinor: Math.floor(exact),
-      fraction: exact % 1,
-    };
-  });
-
-  const sum = raw.reduce((acc, r) => acc + r.amountMinor, 0);
-  let delta = totalMinor - sum;
-
-  const sorted = raw
-    .map((item, idx) => ({ idx, fraction: item.fraction }))
-    .sort((a, b) => b.fraction - a.fraction);
-
-  for (let i = 0; i < delta; i++) {
-    const targetIdx = sorted[i % sorted.length].idx;
-    raw[targetIdx].amountMinor += 1;
-  }
-
-  return raw.map(({ userId, displayName, shares, amountMinor }) => ({
-    userId,
-    displayName,
-    shares,
-    amountMinor,
+  const allocation = allocateMinorUnits(
+    totalMinor,
+    members.map(member => member.shares || 1),
+  );
+  return members.map((member, index) => ({
+    ...member,
+    shares: member.shares || 1,
+    amountMinor: allocation[index]!,
   }));
 }
 

@@ -1,3 +1,4 @@
+import { allocateMinorUnits } from '@tripsplit/domain';
 // src/repositories/expense.repository.ts
 import {
   getLocalDatabase,
@@ -15,6 +16,7 @@ import { generateUUID } from '../utils/uuid';
 import {
   toMinorUnits,
   toMajorUnits,
+  getCurrencyConfig,
   splitEqual,
   splitByPercentage,
   splitByShares,
@@ -76,7 +78,7 @@ export class ExpenseRepository {
   private computeLocalSplits(
     expenseId: string,
     currency: string,
-    exchangeRate: number,
+    _exchangeRate: number,
     amountMinor: number,
     amountBaseMinor: number,
     paidBy: string,
@@ -86,6 +88,16 @@ export class ExpenseRepository {
   ): LocalSplit[] {
     const splitMethod = splitDef?.method || 'equal';
     const localSplits: LocalSplit[] = [];
+    const conserveBaseTotal = () => {
+      const baseAmounts = allocateMinorUnits(
+        amountBaseMinor,
+        localSplits.map(split => split.amountMinor),
+      );
+      return localSplits.map((split, index) => ({
+        ...split,
+        amountBaseMinor: baseAmounts[index]!,
+      }));
+    };
 
     if (splitMethod === 'equal') {
       const targetUserIds =
@@ -104,7 +116,7 @@ export class ExpenseRepository {
       const splitShares = splitEqual(amountMinor, splitMembers);
       for (const share of splitShares) {
         const memberInfo = members.find(m => m.userId === share.userId);
-        const shareBaseMinor = Math.round(share.amountMinor * exchangeRate);
+        const shareBaseMinor = 0;
         localSplits.push({
           id: generateUUID(),
           expenseId,
@@ -115,7 +127,7 @@ export class ExpenseRepository {
           isPaid: share.userId === paidBy,
         });
       }
-      return localSplits;
+      return conserveBaseTotal();
     }
 
     if (splitMethod === 'percentage' && splitDef?.members?.length) {
@@ -141,7 +153,7 @@ export class ExpenseRepository {
       const splitShares = splitByPercentage(amountMinor, splitMembers);
       for (const share of splitShares) {
         const memberInfo = members.find(m => m.userId === share.userId);
-        const shareBaseMinor = Math.round(share.amountMinor * exchangeRate);
+        const shareBaseMinor = 0;
         localSplits.push({
           id: generateUUID(),
           expenseId,
@@ -153,7 +165,7 @@ export class ExpenseRepository {
           isPaid: share.userId === paidBy,
         });
       }
-      return localSplits;
+      return conserveBaseTotal();
     }
 
     if (splitMethod === 'shares' && splitDef?.members?.length) {
@@ -175,7 +187,7 @@ export class ExpenseRepository {
       const splitShares = splitByShares(amountMinor, splitMembers);
       for (const share of splitShares) {
         const memberInfo = members.find(m => m.userId === share.userId);
-        const shareBaseMinor = Math.round(share.amountMinor * exchangeRate);
+        const shareBaseMinor = 0;
         localSplits.push({
           id: generateUUID(),
           expenseId,
@@ -187,7 +199,7 @@ export class ExpenseRepository {
           isPaid: share.userId === paidBy,
         });
       }
-      return localSplits;
+      return conserveBaseTotal();
     }
 
     if (splitMethod === 'exact' && splitDef?.members?.length) {
@@ -215,7 +227,7 @@ export class ExpenseRepository {
 
       for (const item of exactAmounts) {
         const memberInfo = members.find(m => m.userId === item.userId);
-        const shareBaseMinor = Math.round(item.amountMinor * exchangeRate);
+        const shareBaseMinor = 0;
         localSplits.push({
           id: generateUUID(),
           expenseId,
@@ -226,7 +238,7 @@ export class ExpenseRepository {
           isPaid: item.userId === paidBy,
         });
       }
-      return localSplits;
+      return conserveBaseTotal();
     }
 
     localSplits.push({
@@ -238,7 +250,7 @@ export class ExpenseRepository {
       amountBaseMinor,
       isPaid: true,
     });
-    return localSplits;
+    return conserveBaseTotal();
   }
 
   /**
@@ -463,7 +475,10 @@ export class ExpenseRepository {
 
     // Convert total amounts to integer minor units safely (zero floating point arithmetic)
     const amountMinor = toMinorUnits(data.amountLocal, currency);
-    const amountBaseMinor = Math.round(amountMinor * exchangeRate);
+    const amountBaseMinor = Math.round(
+      (toMajorUnits(amountMinor, currency) * exchangeRate + Number.EPSILON) *
+        10 ** getCurrencyConfig(baseCurrency).decimals,
+    );
 
     // Calculate splits with exact zero-remainder allocation
     const splitMethod = data.split?.method || 'equal';
@@ -805,7 +820,15 @@ export class ExpenseRepository {
       updates.amountLocal !== undefined
         ? toMinorUnits(updates.amountLocal, currency)
         : existing.amountMinor;
-    const newAmountBaseMinor = Math.round(newAmountMinor * exchangeRate);
+    const newAmountBaseMinor =
+      updates.amountLocal !== undefined
+        ? Math.round(
+            (toMajorUnits(newAmountMinor, currency) * exchangeRate +
+              Number.EPSILON) *
+              10 **
+                getCurrencyConfig(existing.baseCurrency || currency).decimals,
+          )
+        : existing.amountBaseMinor;
     const members = existing.tripId
       ? await this.db.getTripMembers(existing.tripId)
       : [];

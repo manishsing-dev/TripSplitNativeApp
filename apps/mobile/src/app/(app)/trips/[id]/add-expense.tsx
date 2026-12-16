@@ -1,3 +1,5 @@
+import { calculateSplits } from '@tripsplit/domain';
+import { getCurrencyConfig as getMoneyCurrencyConfig } from '@/utils/money/money';
 import GlobalLoader from '../../../../components/common/GlobalLoader';
 import AppIcon from '../../../../components/common/AppIcon';
 // app/(app)/trips/[id]/add-expense.tsx
@@ -529,77 +531,28 @@ export default function AddExpenseScreen({
 
   const previewSplits = useMemo(() => {
     const amount = parseFloat(formData.amountLocal) || 0;
-    if (amount <= 0) return [];
-
-    const baseAmount = parseFloat((amount * exchangeRate).toFixed(2));
-    const members = formData.splitData.memberIds || [];
-    const memberDetails = formData.splitData.members || [];
-
-    switch (formData.splitMethod) {
-      case 'personal':
-        return [
-          {
-            displayName:
-              activeMembers.find((m: any) => m.userId === formData.paidBy)
-                ?.displayName || 'You',
-            amountLocal: amount,
-            amountBase: baseAmount,
-          },
-        ];
-      case 'equal': {
-        const n = members.length || 1;
-        const perPerson = Math.floor((amount / n) * 100) / 100;
-        const remainder = Math.round((amount - perPerson * n) * 100);
-        return members.map((uid: string, i: number) => ({
-          displayName:
-            activeMembers.find((m: any) => m.userId === uid)?.displayName ||
-            '?',
-          amountLocal: i < remainder ? perPerson + 0.01 : perPerson,
-          amountBase: parseFloat(
-            (
-              (i < remainder ? perPerson + 0.01 : perPerson) * exchangeRate
-            ).toFixed(2),
-          ),
-        }));
-      }
-      case 'percentage':
-        return (memberDetails || []).map((m: any) => ({
-          displayName: m.displayName,
-          percentage: m.percentage,
-          amountLocal: parseFloat(((amount * m.percentage) / 100).toFixed(2)),
-          amountBase: parseFloat(
-            ((amount * m.percentage * exchangeRate) / 100).toFixed(2),
-          ),
-        }));
-      case 'exact':
-        return (memberDetails || []).map((m: any) => ({
-          displayName: m.displayName,
-          amountLocal: m.amountLocal || 0,
-          amountBase: parseFloat(
-            ((m.amountLocal || 0) * exchangeRate).toFixed(2),
-          ),
-        }));
-      case 'shares': {
-        const totalShares = (memberDetails || []).reduce(
-          (s: number, m: any) => s + (m.shares || 1),
-          0,
-        );
-        return (memberDetails || []).map((m: any) => {
-          const local = parseFloat(
-            ((amount * (m.shares || 1)) / totalShares).toFixed(2),
-          );
-          return {
-            displayName: m.displayName,
-            shares: m.shares,
-            amountLocal: local,
-            amountBase: parseFloat((local * exchangeRate).toFixed(2)),
-          };
-        });
-      }
-      default:
-        return [];
-    }
-  }, [formData, activeMembers, exchangeRate]);
+    return calculateSplits({
+      amountLocal: amount,
+      exchangeRate,
+      localDecimals: getMoneyCurrencyConfig(currency).decimals,
+      baseDecimals: getMoneyCurrencyConfig(baseCurrency).decimals,
+      splitMethod: formData.splitMethod,
+      payerId: formData.paidBy,
+      memberIds: formData.splitData.memberIds || [],
+      members: (formData.splitData.members || []).map((member: any) => ({
+        ...member,
+        displayName:
+          member.displayName ||
+          activeMembers.find((m: any) => m.userId === member.userId)
+            ?.displayName ||
+          'Member',
+      })),
+      allTripMembers: activeMembers.map((member: any) => ({
+        userId: member.userId,
+        displayName: member.displayName || 'Member',
+      })),
+    });
+  }, [formData, activeMembers, exchangeRate, currency, baseCurrency]);
 
   const handleUpdate = (field: keyof ExpenseFormData, value: any) => {
     haptics.light();

@@ -272,6 +272,7 @@ export interface ApiResponse<T = any> {
 }
 
 export interface PaginatedResponse<T> {
+  data?: T[];
   expenses?: T[];
   notifications?: T[];
   receipts?: T[];

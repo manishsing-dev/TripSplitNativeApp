@@ -328,6 +328,25 @@ describe('TripSplit Stability, Validation & Sync Regression Suite', () => {
   });
 
   describe('4. Local Expense Lifecycle, Exact amountLocal Splits & Location Persistence', () => {
+    it('ARCH-03: offline persisted split base totals conserve converted minor units', () => {
+      const repository = new ExpenseRepository() as any;
+      const splits = repository.computeLocalSplits(
+        'fixture-expense',
+        'JPY',
+        0.005,
+        3,
+        2,
+        'u1',
+        'Alice',
+        { method: 'equal', memberIds: ['u1', 'u2', 'u3'] },
+        [],
+      );
+      expect(splits.map((split: any) => split.amountMinor)).toEqual([1, 1, 1]);
+      expect(splits.map((split: any) => split.amountBaseMinor)).toEqual([
+        1, 1, 0,
+      ]);
+    });
+
     it('creates, updates, preserves location/tags, rejects empty title, and rolls back snapshots', async () => {
       const db = new WebDatabaseAdapter();
       await db.initialize();
