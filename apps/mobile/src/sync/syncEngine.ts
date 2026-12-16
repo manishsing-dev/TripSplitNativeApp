@@ -473,21 +473,33 @@ export class SyncEngine {
                 tripId,
                 txId,
                 payload.notes,
+                payload.claimId,
+                op.clientOperationId,
               );
             } else if (action === 'dispute' && txId) {
-              await settlementsApi.disputePayment(tripId, txId);
+              await settlementsApi.disputePayment(
+                tripId,
+                txId,
+                op.clientOperationId,
+              );
             } else if (action === 'reject' && txId) {
               await settlementsApi.rejectPayment(
                 tripId,
                 txId,
                 payload.reason || 'Rejected offline',
+                payload.claimId,
+                op.clientOperationId,
               );
             } else if (action === 'settle_all') {
               await settlementsApi.settleAll(tripId);
             } else if (action === 'calculate') {
               await settlementsApi.calculateSettlement(tripId);
             } else if (txId) {
-              await settlementsApi.settleSingle(tripId, txId);
+              await settlementsApi.settleSingle(
+                tripId,
+                txId,
+                op.clientOperationId,
+              );
             } else {
               await settlementsApi.calculateSettlement(tripId);
             }

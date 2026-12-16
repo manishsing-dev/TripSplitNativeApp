@@ -169,6 +169,7 @@ export interface ILocalDatabase {
   setSyncMetadata(key: string, value: string): Promise<void>;
   getCanonicalTripId(tripId: string): Promise<string | null>;
 
-  // User Reset (Logout cleanup)
+  // User Reset & Account Isolation (Logout / Account switch cleanup)
   clearUserData(): Promise<void>;
+  switchAccount?(accountId: string | null): Promise<void>;
 }

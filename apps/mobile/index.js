@@ -22,14 +22,23 @@ import { PushNotificationService } from './src/services/notifications/PushServic
 import App from './App.tsx';
 import { name as appName } from './app.json';
 
-try {
-  LogBox.ignoreAllLogs(true);
-} catch {}
+if (typeof __DEV__ !== 'undefined' && __DEV__) {
+  try {
+    LogBox.ignoreLogs(['Require cycle:']);
+  } catch {}
+}
 
 // Register background and quit-state FCM + Notifee handlers before app boot
 PushNotificationService.setupBackgroundHandlers();
 
-console.log('>>> [BOOT] Raw App import:', App, 'keys:', Object.keys(App || {}));
+if (typeof __DEV__ !== 'undefined' && __DEV__) {
+  console.log(
+    '>>> [BOOT] Raw App import:',
+    App,
+    'keys:',
+    Object.keys(App || {}),
+  );
+}
 const Root =
   typeof App === 'function'
     ? App

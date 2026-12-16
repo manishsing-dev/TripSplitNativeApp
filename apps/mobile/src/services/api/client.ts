@@ -18,13 +18,28 @@ interface CachedGetEntry {
 const MAX_GET_ETAG_CACHE_ENTRIES = 120;
 const getEtagCache = new Map<string, CachedGetEntry>();
 
+function hashScopeToken(raw: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < raw.length; i++) {
+    hash ^= raw.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16);
+}
+
+export function clearApiEtagCache(): void {
+  getEtagCache.clear();
+}
+
 function buildGetCacheKey(
   url: string,
   headers: Record<string, string>,
 ): string {
   const region =
     headers['X-Region-Code'] || headers['x-region-code'] || 'DEFAULT';
-  return `${region}:${url}`;
+  const authHeader = readHeaderCaseInsensitive(headers, 'authorization');
+  const authScope = authHeader ? hashScopeToken(authHeader) : 'anon';
+  return `${authScope}:${region}:${url}`;
 }
 
 function readHeaderCaseInsensitive(

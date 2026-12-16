@@ -112,8 +112,12 @@ android {
         }
         release {
             def hasReleaseKeystore = (findProperty('MYAPP_UPLOAD_STORE_FILE') ?: System.getenv('MYAPP_UPLOAD_STORE_FILE')) != null
+            def allowDebugSigningFallback = (findProperty('MYAPP_ALLOW_DEBUG_RELEASE_SIGNING') ?: System.getenv('MYAPP_ALLOW_DEBUG_RELEASE_SIGNING')) == 'true'
             if (!hasReleaseKeystore) {
-                logger.warn("MYAPP_UPLOAD_STORE_FILE not set — falling back to debug signing for local build. Do NOT distribute debug-signed APKs to Play Store.")
+                if (!allowDebugSigningFallback) {
+                    throw new GradleException("MYAPP_UPLOAD_STORE_FILE is required for release builds. Set MYAPP_UPLOAD_STORE_FILE (or pass MYAPP_ALLOW_DEBUG_RELEASE_SIGNING=true for a local unsigned test build).")
+                }
+                logger.warn("MYAPP_UPLOAD_STORE_FILE not set — falling back to debug signing because MYAPP_ALLOW_DEBUG_RELEASE_SIGNING=true.")
             }
             signingConfig hasReleaseKeystore ? signingConfigs.release : signingConfigs.debug
             minifyEnabled enableProguardInReleaseBuilds

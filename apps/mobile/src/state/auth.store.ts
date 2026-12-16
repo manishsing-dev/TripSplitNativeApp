@@ -5,7 +5,21 @@ import {
   statusCodes,
 } from '@react-native-google-signin/google-signin';
 import { authApi, usersApi } from '@/services/api';
+import { clearApiEtagCache } from '@/services/api/client';
 import { biometricAuth } from '@/services/biometrics/biometricAuth';
+
+function getLocalDbSafe(): {
+  clearUserData?: () => Promise<void>;
+  switchAccount?: (accountId: string | null) => Promise<void>;
+} | null {
+  try {
+    // Lazy require avoids pulling native/ESM sqlite bindings into non-DB Jest suites
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    return require('@/db').getLocalDatabase();
+  } catch {
+    return null;
+  }
+}
 
 const sessionResetListeners = new Set<() => void>();
 export function registerSessionResetListener(listener: () => void): () => void {
@@ -15,6 +29,7 @@ export function registerSessionResetListener(listener: () => void): () => void {
   };
 }
 function notifySessionReset(): void {
+  clearApiEtagCache();
   sessionResetListeners.forEach(fn => {
     try {
       fn();
@@ -730,11 +745,15 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
 
     try {
       clearPersistedActiveMode();
+      clearApiEtagCache();
+      const localDb = getLocalDbSafe();
       await Promise.all([
         storage.clearTokens(),
         storage.clearCachedData(),
+        localDb?.clearUserData?.() ?? Promise.resolve(),
         biometricAuth.disableForSecurityChange('logout'),
       ]);
+      await localDb?.switchAccount?.(null);
       notifySessionReset();
     } catch (e) {
       console.error('Failed to clear storage:', e);
@@ -758,11 +777,15 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
 
     try {
       clearPersistedActiveMode();
+      clearApiEtagCache();
+      const localDb = getLocalDbSafe();
       await Promise.all([
         storage.clearTokens(),
         storage.clearCachedData(),
+        localDb?.clearUserData?.() ?? Promise.resolve(),
         biometricAuth.disableForSecurityChange('logout'),
       ]);
+      await localDb?.switchAccount?.(null);
       notifySessionReset();
     } catch (e) {
       console.error('Failed to clear tokens:', e);
@@ -1179,5 +1202,20 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
     }
   },
 }));
+
+let lastScopedAccountId: string | null = null;
+useAuthStore.subscribe(state => {
+  const nextId = state.isAuthenticated
+    ? (state.user as any)?._id || (state.user as any)?.id || null
+    : null;
+  if (nextId && nextId !== lastScopedAccountId) {
+    lastScopedAccountId = nextId;
+    void getLocalDbSafe()
+      ?.switchAccount?.(String(nextId))
+      ?.catch(() => {});
+  } else if (!state.isAuthenticated) {
+    lastScopedAccountId = null;
+  }
+});
 
 export default useAuthStore;

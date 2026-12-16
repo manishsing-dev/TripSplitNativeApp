@@ -12,16 +12,39 @@ import {
   SyncOperationType,
 } from './database.interface';
 
+function normalizeAccountDbName(accountId: string | null | undefined): string {
+  if (!accountId) return 'tripsplit.db';
+  const safe = String(accountId)
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 48);
+  return safe ? `tripsplit_${safe}.db` : 'tripsplit.db';
+}
+
 export class SQLiteDatabaseAdapter implements ILocalDatabase {
   private db: SQLite.SQLiteDatabase | null = null;
+  private dbName: string = 'tripsplit.db';
   private initPromise: Promise<void> | null = null;
+
+  async switchAccount(accountId: string | null): Promise<void> {
+    const targetName = normalizeAccountDbName(accountId);
+    if (this.dbName === targetName) return;
+    if (this.db) {
+      try {
+        await this.db.closeAsync();
+      } catch {}
+      this.db = null;
+    }
+    this.initPromise = null;
+    this.dbName = targetName;
+  }
 
   async initialize(): Promise<void> {
     if (this.db) return;
     if (this.initPromise) return this.initPromise;
 
     this.initPromise = (async () => {
-      this.db = await SQLite.openDatabaseAsync('tripsplit.db');
+      this.db = await SQLite.openDatabaseAsync(this.dbName);
       await this.runMigrations();
     })();
 

@@ -17,20 +17,33 @@ export const settlementsApi = {
   initiatePayment: async (
     tripId: string,
     transactionId: string,
+    idempotencyKey?: string,
   ): Promise<ApiResponse<{ transaction: any; upiDeepLink: string }>> => {
-    return apiClient.post(`/settlements/trip/${tripId}/pay`, { transactionId });
+    return apiClient.post(
+      `/settlements/trip/${tripId}/pay`,
+      { transactionId },
+      idempotencyKey
+        ? { headers: { 'Idempotency-Key': idempotencyKey } }
+        : undefined,
+    );
   },
 
   /** Receiver confirms a payment (body-based, legacy) */
   confirmPayment: async (
     tripId: string,
     transactionId: string,
+    claimId?: string,
+    idempotencyKey?: string,
   ): Promise<
     ApiResponse<{ settlement: ISettlement; isFullySettled: boolean }>
   > => {
-    return apiClient.post(`/settlements/trip/${tripId}/confirm`, {
-      transactionId,
-    });
+    return apiClient.post(
+      `/settlements/trip/${tripId}/confirm`,
+      { transactionId, ...(claimId ? { claimId } : {}) },
+      idempotencyKey
+        ? { headers: { 'Idempotency-Key': idempotencyKey } }
+        : undefined,
+    );
   },
 
   /** Receiver confirms a payment (URL-based, preferred) */
@@ -38,31 +51,46 @@ export const settlementsApi = {
     tripId: string,
     transactionId: string,
     notes?: string,
+    claimId?: string,
+    idempotencyKey?: string,
   ): Promise<
     ApiResponse<{ settlement: ISettlement; isFullySettled: boolean }>
   > => {
     return apiClient.post(
       `/settlements/trip/${tripId}/transactions/${transactionId}/confirm`,
-      { notes },
+      { notes, ...(claimId ? { claimId } : {}) },
+      idempotencyKey
+        ? { headers: { 'Idempotency-Key': idempotencyKey } }
+        : undefined,
     );
   },
 
   disputePayment: async (
     tripId: string,
     transactionId: string,
+    idempotencyKey?: string,
   ): Promise<ApiResponse<{ settlement: ISettlement }>> => {
-    return apiClient.post(`/settlements/trip/${tripId}/dispute`, {
-      transactionId,
-    });
+    return apiClient.post(
+      `/settlements/trip/${tripId}/dispute`,
+      { transactionId },
+      idempotencyKey
+        ? { headers: { 'Idempotency-Key': idempotencyKey } }
+        : undefined,
+    );
   },
 
   /** Payer marks a single transaction as paid (initiates it, notifies receiver) */
   settleSingle: async (
     tripId: string,
     transactionId: string,
+    idempotencyKey?: string,
   ): Promise<ApiResponse<{ transaction: any; settlement: ISettlement }>> => {
     return apiClient.post(
       `/settlements/trip/${tripId}/transactions/${transactionId}/settle`,
+      undefined,
+      idempotencyKey
+        ? { headers: { 'Idempotency-Key': idempotencyKey } }
+        : undefined,
     );
   },
 
@@ -71,10 +99,15 @@ export const settlementsApi = {
     tripId: string,
     transactionId: string,
     reason: string,
+    claimId?: string,
+    idempotencyKey?: string,
   ): Promise<ApiResponse<{ settlement: ISettlement }>> => {
     return apiClient.post(
       `/settlements/trip/${tripId}/transactions/${transactionId}/reject`,
-      { reason },
+      { reason, ...(claimId ? { claimId } : {}) },
+      idempotencyKey
+        ? { headers: { 'Idempotency-Key': idempotencyKey } }
+        : undefined,
     );
   },
 
