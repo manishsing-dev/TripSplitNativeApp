@@ -1,3 +1,7 @@
+import axios, { AxiosError } from 'axios';
+import { storage } from '../utils/storage';
+import coreApiClient from '../core/api/client';
+import coreServicesClient from '../core/api/services/client';
 import apiClient, {
   ApiError,
   clearApiResponseCache,
@@ -24,6 +28,74 @@ describe('Backend API sync, 304 ETag cache & contract alignment', () => {
   beforeEach(() => {
     clearApiResponseCache();
     jest.restoreAllMocks();
+  });
+
+  it('MOB-03: concurrent 401s through all client paths refresh once and replay safely', async () => {
+    expect(coreApiClient).toBe(apiClient);
+    expect(coreServicesClient).toBe(apiClient);
+    let tokens = { accessToken: 'expired-access', refreshToken: 'old-refresh' };
+    jest.spyOn(storage, 'getTokens').mockImplementation(async () => tokens);
+    jest.spyOn(storage, 'saveTokens').mockImplementation(async next => {
+      tokens = next as typeof tokens;
+    });
+    const internal = (apiClient as any).client;
+    const oldAdapter = internal.defaults.adapter;
+    const mutationKeys = new Set<string>();
+    let initialRequests = 0;
+    let signalAllExpired!: () => void;
+    const allExpired = new Promise<void>(resolve => {
+      signalAllExpired = resolve;
+    });
+    const post = jest.spyOn(axios, 'post').mockImplementation(async () => {
+      await allExpired;
+      return {
+        data: {
+          data: {
+            tokens: { accessToken: 'new-access', refreshToken: 'new-refresh' },
+          },
+        },
+      };
+    });
+    internal.defaults.adapter = async (cfg: any) => {
+      const key = String(cfg.headers['Idempotency-Key']);
+      if (cfg.headers.Authorization === 'Bearer expired-access') {
+        mutationKeys.add(key);
+        initialRequests++;
+        if (initialRequests === 3) signalAllExpired();
+        throw new AxiosError('Unauthorized', 'ERR_BAD_REQUEST', cfg, null, {
+          status: 401,
+          data: { message: 'expired' },
+          statusText: 'Unauthorized',
+          headers: {},
+          config: cfg,
+        });
+      }
+      expect(cfg.headers.Authorization).toBe('Bearer new-access');
+      expect(mutationKeys.has(key)).toBe(true);
+      return {
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config: cfg,
+        data: { success: true },
+      };
+    };
+    try {
+      const results = await Promise.all(
+        [apiClient, coreApiClient, coreServicesClient].map(client =>
+          client.post('/expenses', { title: 'fixture' }),
+        ),
+      );
+      expect(results).toEqual([
+        { success: true },
+        { success: true },
+        { success: true },
+      ]);
+      expect(post).toHaveBeenCalledTimes(1);
+      expect(mutationKeys.size).toBe(3);
+    } finally {
+      internal.defaults.adapter = oldAdapter;
+    }
   });
 
   describe('HTTP 304 Not Modified conditional ETag caching', () => {
@@ -263,6 +335,67 @@ describe('Backend API sync, 304 ETag cache & contract alignment', () => {
         pendingRequests: 4,
         leads: 9,
       });
+    });
+
+    it('MOB-03: HttpClient deduplicates concurrent 401 token refreshes single-flight', async () => {
+      const { HttpClient } = require('../core/network/HttpClient');
+      let currentToken = 'expired-jwt';
+      let refreshCalls = 0;
+      let signalBarrier!: () => void;
+      const barrier = new Promise<void>(resolve => {
+        signalBarrier = resolve;
+      });
+
+      const httpClient = new HttpClient({
+        baseUrl: 'https://api.example.test/api/v1',
+        tokenProvider: {
+          getAccessToken: async () => currentToken,
+          refreshAccessToken: async () => {
+            refreshCalls += 1;
+            await barrier;
+            currentToken = 'fresh-jwt';
+            return currentToken;
+          },
+          clear: async () => {
+            currentToken = '';
+          },
+        },
+      });
+
+      let firstAttemptCount = 0;
+      const internal = (httpClient as any).client;
+      internal.defaults.adapter = async (cfg: any) => {
+        if (cfg.headers?.Authorization === 'Bearer expired-jwt') {
+          firstAttemptCount += 1;
+          if (firstAttemptCount === 3) {
+            signalBarrier();
+          }
+          throw new AxiosError('Unauthorized', 'ERR_BAD_REQUEST', cfg, null, {
+            status: 401,
+            data: { message: 'token expired' },
+            statusText: 'Unauthorized',
+            headers: {},
+            config: cfg,
+          });
+        }
+        expect(cfg.headers?.Authorization).toBe('Bearer fresh-jwt');
+        return {
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config: cfg,
+          data: { ok: cfg.url },
+        };
+      };
+
+      const responses = await Promise.all([
+        httpClient.request({ method: 'GET', path: '/a' }),
+        httpClient.request({ method: 'GET', path: '/b' }),
+        httpClient.request({ method: 'GET', path: '/c' }),
+      ]);
+
+      expect(refreshCalls).toBe(1);
+      expect(responses).toEqual([{ ok: '/a' }, { ok: '/b' }, { ok: '/c' }]);
     });
   });
 });

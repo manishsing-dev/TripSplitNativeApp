@@ -28,6 +28,7 @@ export interface HttpObserver {
 
 export class HttpClient {
   private readonly client: AxiosInstance;
+  private refreshInFlight: Promise<string | null> | null = null;
 
   public constructor({
     baseUrl,
@@ -53,18 +54,51 @@ export class HttpClient {
   private readonly observer?: HttpObserver;
   private readonly tokenProvider?: AuthTokenProvider;
 
+  private refreshTokenOnce(
+    failedToken: string | null | undefined,
+  ): Promise<string | null> {
+    if (!this.tokenProvider) return Promise.resolve(null);
+    if (this.refreshInFlight) {
+      return this.refreshInFlight;
+    }
+
+    let pending!: Promise<string | null>;
+    pending = (async () => {
+      try {
+        // Re-check inside single-flight task in case another request already rotated the token.
+        const latestToken = await this.tokenProvider!.getAccessToken();
+        if (latestToken && failedToken && latestToken !== failedToken) {
+          return latestToken;
+        }
+        const refreshedToken = await this.tokenProvider!.refreshAccessToken();
+        if (refreshedToken === null) {
+          await this.tokenProvider!.clear();
+        }
+        return refreshedToken;
+      } finally {
+        if (this.refreshInFlight === pending) {
+          this.refreshInFlight = null;
+        }
+      }
+    })();
+
+    this.refreshInFlight = pending;
+    return pending;
+  }
+
   public async request<TResponse>(request: HttpRequest): Promise<TResponse> {
     let refreshed = false;
     for (let attempt = 0; attempt < 3; attempt += 1) {
+      let attemptedToken: string | null | undefined;
       try {
         this.observer?.onRequest(request);
-        const accessToken = await this.tokenProvider?.getAccessToken();
+        attemptedToken = await this.tokenProvider?.getAccessToken();
         const config: AxiosRequestConfig = {
           data: request.body,
           headers:
-            accessToken === null || accessToken === undefined
+            attemptedToken === null || attemptedToken === undefined
               ? undefined
-              : { Authorization: `Bearer ${accessToken}` },
+              : { Authorization: `Bearer ${attemptedToken}` },
           method: request.method,
           params: request.params,
           signal: request.signal,
@@ -75,7 +109,10 @@ export class HttpClient {
           let curl = `curl -X ${request.method} "${fullUrl}"`;
           if (config.headers) {
             Object.entries(config.headers).forEach(([k, v]) => {
-              if (v) curl += ` \\\n  -H "${k}: ${v}"`;
+              if (!v) return;
+              const displayValue =
+                k.toLowerCase() === 'authorization' ? 'Bearer [REDACTED]' : v;
+              curl += ` \\\n  -H "${k}: ${displayValue}"`;
             });
           }
           if (request.body) {
@@ -111,9 +148,8 @@ export class HttpClient {
           this.tokenProvider !== undefined
         ) {
           refreshed = true;
-          const token = await this.tokenProvider.refreshAccessToken();
+          const token = await this.refreshTokenOnce(attemptedToken);
           if (token !== null) continue;
-          await this.tokenProvider.clear();
         }
         if (canRetry(request, apiError, attempt)) {
           await wait(250 * 2 ** attempt);

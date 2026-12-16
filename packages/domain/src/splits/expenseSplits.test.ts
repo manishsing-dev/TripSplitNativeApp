@@ -1,4 +1,4 @@
-import { calculateSplits, validateSplitInputs } from './expenseSplits';
+import { allocateMinorUnits, calculateSplits, validateSplitInputs } from './expenseSplits';
 
 describe('Expense Split Calculations (@tripsplit/domain)', () => {
   const members = [
@@ -96,6 +96,57 @@ describe('Expense Split Calculations (@tripsplit/domain)', () => {
 
       expect(result[0]?.amountLocal).toBe(90);
       expect(result[1]?.amountLocal).toBe(60);
+    });
+  });
+
+  describe('ARCH-03: Canonical minor-unit & FX parity vectors', () => {
+    it('matches exact Hamilton-Hare allocation across fractional weights without float drift', () => {
+      expect(allocateMinorUnits(10000, [33.33, 33.33, 33.34])).toEqual([3333, 3333, 3334]);
+      expect(allocateMinorUnits(5, [1, 1, 1])).toEqual([2, 2, 1]);
+      expect(allocateMinorUnits(1000, [1, 1, 1])).toEqual([334, 333, 333]);
+    });
+
+    it('matches zero-decimal (JPY), 3-decimal (KWD), and cross-currency ROUND_HALF_UP conversions', () => {
+      const jpySplits = calculateSplits({
+        amountLocal: 1000,
+        exchangeRate: 1,
+        localDecimals: 0,
+        baseDecimals: 2,
+        splitMethod: 'equal',
+        payerId: 'u1',
+        memberIds: ['u1', 'u2', 'u3'],
+        allTripMembers: members,
+      });
+      expect(jpySplits.map((s) => s.amountLocal)).toEqual([334, 333, 333]);
+
+      const kwdSplits = calculateSplits({
+        amountLocal: 10,
+        exchangeRate: 1,
+        localDecimals: 3,
+        baseDecimals: 3,
+        splitMethod: 'equal',
+        payerId: 'u1',
+        memberIds: ['u1', 'u2', 'u3'],
+        allTripMembers: members,
+      });
+      expect(kwdSplits.map((s) => s.amountLocal)).toEqual([3.334, 3.333, 3.333]);
+
+      const fxSplits = calculateSplits({
+        amountLocal: 100,
+        exchangeRate: 83.575,
+        localDecimals: 2,
+        baseDecimals: 2,
+        splitMethod: 'percentage',
+        payerId: 'u1',
+        members: [
+          { userId: 'u1', displayName: 'Alice', percentage: 33.33 },
+          { userId: 'u2', displayName: 'Bob', percentage: 33.33 },
+          { userId: 'u3', displayName: 'Charlie', percentage: 33.34 },
+        ],
+      });
+      expect(fxSplits.map((s) => s.amountLocal)).toEqual([33.33, 33.33, 33.34]);
+      const baseSumMinor = fxSplits.reduce((sum, s) => sum + Math.round(s.amountBase * 100), 0);
+      expect(baseSumMinor).toBe(835750);
     });
   });
 });
