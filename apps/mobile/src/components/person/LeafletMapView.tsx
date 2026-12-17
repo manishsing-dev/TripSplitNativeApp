@@ -100,11 +100,15 @@ function buildHtml(markers: MapMarker[], isDark: boolean): string {
   );
 
   const tileUrl = isDark
-    ? 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png'
-    : 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png';
+    ? 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}'
+    : 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}';
+
+  const tileOverlayUrl = isDark
+    ? 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}'
+    : 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}';
 
   const attribution =
-    '&copy; <a href="https://carto.com/">CARTO</a> &copy; <a href="https://www.openstreetmap.org/copyright">OSM</a>';
+    'Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ | &copy; <a href="https://www.openstreetmap.org/copyright">OSM</a>';
 
   const bgColor = isDark ? '#121214' : '#F4F4F6';
   const cardBg = isDark ? '#1E1E22' : '#FFFFFF';
@@ -397,11 +401,27 @@ function buildHtml(markers: MapMarker[], isDark: boolean): string {
   // Zoom control at bottom right (above attribution)
   L.control.zoom({ position: 'bottomleft' }).addTo(map);
 
-  L.tileLayer('${tileUrl}', {
+  var tileErrorCount = 0;
+  var primaryLayer = L.tileLayer('${tileUrl}', {
     attribution: '${attribution}',
-    subdomains: 'abcd',
+    maxNativeZoom: 16,
     maxZoom: 19,
   }).addTo(map);
+  var refLayer = L.tileLayer('${tileOverlayUrl}', {
+    maxNativeZoom: 16,
+    maxZoom: 19,
+  }).addTo(map);
+  primaryLayer.on('tileerror', function() {
+    tileErrorCount += 1;
+    if (tileErrorCount === 2) {
+      map.removeLayer(primaryLayer);
+      map.removeLayer(refLayer);
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap contributors',
+        maxZoom: 19,
+      }).addTo(map);
+    }
+  });
 
   // Cluster group
   var clusterGroup = L.markerClusterGroup({
