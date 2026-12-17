@@ -69,10 +69,11 @@ export const settlementsApi = {
     tripId: string,
     transactionId: string,
     idempotencyKey?: string,
+    reason = 'Payment disputed by participant',
   ): Promise<ApiResponse<{ settlement: ISettlement }>> => {
     return apiClient.post(
       `/settlements/trip/${tripId}/dispute`,
-      { transactionId },
+      { transactionId, reason },
       idempotencyKey
         ? { headers: { 'Idempotency-Key': idempotencyKey } }
         : undefined,
