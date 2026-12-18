@@ -1,10 +1,7 @@
 import React from 'react';
 
-jest.mock('../db/sessionEpoch', () => ({
-  ...jest.requireActual('../db/sessionEpoch'),
-  getSessionEpoch: () => 1,
-  hasSyncAccount: () => true,
-}));
+import { bindSyncAccount } from '../db/sessionEpoch';
+jest.mock('../db', () => jest.requireActual('../db/index.web'));
 import { act, renderHook, waitFor } from '@testing-library/react-native';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
@@ -132,10 +129,14 @@ jest.mock('../utils/storage', () => ({
 }));
 
 describe('TripSplit Stability, Validation & Sync Regression Suite', () => {
+  let fixture = 0;
   beforeEach(() => {
+    bindSyncAccount('fixture' + ++fixture);
     clearApiResponseCache();
     jest.restoreAllMocks();
   });
+
+  afterEach(() => bindSyncAccount(null));
 
   describe('1. Toast Warning Configuration & Error Normalization', () => {
     it('defines custom handlers for success, error, warning, and info in toastConfig', () => {
@@ -354,7 +355,7 @@ describe('TripSplit Stability, Validation & Sync Regression Suite', () => {
     });
 
     it('creates, updates, preserves location/tags, rejects empty title, and rolls back snapshots', async () => {
-      const db = new WebDatabaseAdapter();
+      const db = new WebDatabaseAdapter(`tripsplit_fixture${fixture}.db`);
       await db.initialize();
       await db.saveTrip({
         id: 'trip-1',
@@ -468,7 +469,7 @@ describe('TripSplit Stability, Validation & Sync Regression Suite', () => {
 
   describe('5. SyncEngine 4xx Conflict Non-Retry & useLocationService Stability', () => {
     it('marks 4xx client validation sync failures as CONFLICT instead of retrying endlessly', async () => {
-      const db = new WebDatabaseAdapter();
+      const db = new WebDatabaseAdapter(`tripsplit_fixture${fixture}.db`);
       await db.initialize();
       const queue = new SyncQueueManager();
       (queue as any).db = db;
@@ -567,7 +568,7 @@ describe('TripSplit Stability, Validation & Sync Regression Suite', () => {
 
   describe('6. Offline Trip/Stop/Expense Delete & Dependency Remap', () => {
     it('does not drop trip or expense DELETE ops on 5xx failure and executes archiveTrip on trip DELETE', async () => {
-      const db = new WebDatabaseAdapter();
+      const db = new WebDatabaseAdapter(`tripsplit_fixture${fixture}.db`);
       await db.clearUserData();
       await db.initialize();
 
@@ -650,7 +651,7 @@ describe('TripSplit Stability, Validation & Sync Regression Suite', () => {
     });
 
     it('syncs Stop CREATE before Expense CREATE, remaps temp stopId onto expense payload, and preserves cached stops on summary reconcile', async () => {
-      const db = new WebDatabaseAdapter();
+      const db = new WebDatabaseAdapter(`tripsplit_fixture${fixture}.db`);
       await db.clearUserData();
       await db.initialize();
 

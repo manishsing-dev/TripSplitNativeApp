@@ -35,18 +35,20 @@ class OPSQLiteDatabase implements SQLiteDatabase {
     sql: string,
     ...params: any[]
   ): Promise<{ changes: number; lastInsertRowId: number }> {
-    const result = await this.db.executeAsync(sql, normalizeParams(params));
+    const result = await this.db.execute(sql, normalizeParams(params));
     return {
       changes: result.rowsAffected || 0,
       lastInsertRowId: result.insertId || 0,
     };
   }
 
+  // execute() maps rawRows and columnNames into row objects. The legacy
+  // executeAsync() alias bypasses that mapping on native OP-SQLite.
   async getFirstAsync<T = any>(
     sql: string,
     ...params: any[]
   ): Promise<T | null> {
-    const result = await this.db.executeAsync(sql, normalizeParams(params));
+    const result = await this.db.execute(sql, normalizeParams(params));
     if (result.rows && result.rows._array && result.rows._array.length > 0) {
       return result.rows._array[0] as T;
     } else if (result.rows && result.rows.length > 0) {
@@ -60,7 +62,7 @@ class OPSQLiteDatabase implements SQLiteDatabase {
   }
 
   async getAllAsync<T = any>(sql: string, ...params: any[]): Promise<T[]> {
-    const result = await this.db.executeAsync(sql, normalizeParams(params));
+    const result = await this.db.execute(sql, normalizeParams(params));
     if (result.rows && result.rows._array) {
       return result.rows._array as T[];
     } else if (result.rows) {

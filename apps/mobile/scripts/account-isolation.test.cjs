@@ -5,19 +5,62 @@ const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const ts = require('typescript');
 
-function loadDb(files, web = false) {
-  const sqlite = {
-    openDatabaseAsync: async name => {
+// Exercise the installed OP-SQLite JS wrapper and Metro shim. The native
+// boundary returns rawRows and columnNames (OPUtils.cpp).
+function nativeAdapter(files) {
+  function compile(filename, deps, globals = {}) {
+    const src = fs.readFileSync(
+      path.resolve(__dirname, '..', filename),
+      'utf8',
+    );
+    const js = ts.transpileModule(src, {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2021,
+      },
+    }).outputText;
+    const out = {};
+    new Function('exports', 'require', 'global', js)(
+      out,
+      k => deps[k],
+      globals,
+    );
+    return out;
+  }
+  const proxy = {
+    open({ name }) {
       if (!files.has(name)) files.set(name, new DatabaseSync(':memory:'));
       const db = files.get(name);
       return {
-        execAsync: async q => db.exec(q),
-        runAsync: async (q, args = []) => db.prepare(q).run(...args),
-        getAllAsync: async (q, args = []) => db.prepare(q).all(...args),
-        closeAsync: async () => {},
+        close() {},
+        async execute(sql, args = []) {
+          if (/^\s*SELECT/i.test(sql)) {
+            const stmt = db.prepare(sql);
+            stmt.setReturnArrays(true);
+            return {
+              rawRows: stmt.all(...args),
+              columnNames: stmt.columns().map(c => c.name),
+            };
+          }
+          if (!args.length) db.exec(sql);
+          else db.prepare(sql).run(...args);
+          return {};
+        },
       };
     },
   };
+  const op = compile(
+    'node_modules/@op-engineering/op-sqlite/src/functions.ts',
+    { 'react-native': { Platform: { OS: 'android' } } },
+    { __OPSQLiteProxy: proxy },
+  );
+  return compile('src/shims/expo-sqlite.ts', {
+    '@op-engineering/op-sqlite': op,
+  });
+}
+
+function loadDb(files, web = false) {
+  const sqlite = web ? undefined : nativeAdapter(files);
   const modules = {
     'expo-sqlite': sqlite,
     '@react-native-async-storage/async-storage': {
@@ -100,6 +143,8 @@ test('upgrade restores missing columns before building indexes on the legacy sco
   const { bind, db } = loadDb(files);
   bind('alice');
   await db.enqueueSync(input);
+  await db.setSyncMetadata('cursor', 'stable');
+  assert.equal(await db.getSyncMetadata('cursor'), 'stable');
   file.exec(
     'DROP INDEX idx_sync_queue_parent; ALTER TABLE sync_queue DROP COLUMN parent_id; DROP INDEX idx_expenses_receipt_hash; ALTER TABLE expenses DROP COLUMN receipt_hash;',
   );
