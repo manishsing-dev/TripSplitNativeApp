@@ -15,17 +15,7 @@ import { buildStopMapper } from './remap.utils';
 
 type Db = SQLite.SQLiteDatabase;
 
-const DEFAULT_DB_NAME = 'tripsplit.db';
 const SCHEMA_VERSION = 2;
-
-function normalizeAccountDbName(accountId: string | null | undefined): string {
-  if (!accountId) return DEFAULT_DB_NAME;
-  const safe = String(accountId)
-    .trim()
-    .replace(/[^a-zA-Z0-9_-]/g, '_')
-    .slice(0, 48);
-  return safe ? `tripsplit_${safe}.db` : DEFAULT_DB_NAME;
-}
 
 // ------------------------------------------------------------------
 // Column lists (single source of truth: no more copy/paste SELECTs)
@@ -68,8 +58,13 @@ const uid = (prefix: string) =>
   `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
 export class SQLiteDatabaseAdapter implements ILocalDatabase {
+  constructor(private readonly dbName: string) {}
+
+  async close(): Promise<void> {
+    await this.db?.closeAsync();
+  }
+
   private db: Db | null = null;
-  private dbName: string = DEFAULT_DB_NAME;
   private initPromise: Promise<void> | null = null;
 
   /** Serializes ALL writes so a transaction never absorbs unrelated statements. */
@@ -78,20 +73,6 @@ export class SQLiteDatabaseAdapter implements ILocalDatabase {
   // ==================================================================
   // INIT + MIGRATIONS
   // ==================================================================
-
-  async switchAccount(accountId: string | null): Promise<void> {
-    const targetName = normalizeAccountDbName(accountId);
-    if (this.dbName === targetName) return;
-    await this.writeLock;
-    if (this.db) {
-      try {
-        await this.db.closeAsync();
-      } catch {}
-      this.db = null;
-    }
-    this.initPromise = null;
-    this.dbName = targetName;
-  }
 
   async initialize(): Promise<void> {
     if (this.db) return;
@@ -107,7 +88,9 @@ export class SQLiteDatabaseAdapter implements ILocalDatabase {
   }
 
   private async openAndMigrate(): Promise<void> {
-    const db = await SQLite.openDatabaseAsync(this.dbName);
+    const db = await SQLite.openDatabaseAsync(this.dbName, {
+      useNewConnection: true,
+    });
     try {
       await this.runMigrations(db);
     } catch (e) {

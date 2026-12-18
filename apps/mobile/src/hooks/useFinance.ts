@@ -55,40 +55,9 @@ export function useFinanceDashboard(params?: {
   return useQuery({
     queryKey: financeKeys.dashboard(params),
     queryFn: async () => {
-      try {
-        const response = await financeApi.getDashboard(params);
-        if (!response.data) throw new Error('No data in response');
-        return response.data;
-      } catch {
-        const { tripRepository } = require('../repositories/trip.repository');
-        const {
-          expenseRepository,
-        } = require('../repositories/expense.repository');
-        const localTrips = await tripRepository.getLocalTrips().catch(() => []);
-        let totalSpent = 0;
-        for (const t of localTrips) {
-          const exps = await expenseRepository
-            .getTripExpenses(t.id)
-            .catch(() => []);
-          totalSpent += exps.reduce(
-            (s: number, e: any) => s + (e.amountBase || 0),
-            0,
-          );
-        }
-        return {
-          monthlyOverview: {
-            totalExpense: totalSpent,
-            totalIncome: 0,
-            netSavings: 0,
-            budget: 0,
-          },
-          stats: {
-            transactionCount: 0,
-            pendingDebtsCount: 0,
-          },
-          debts: [],
-        };
-      }
+      const response = await financeApi.getDashboard(params);
+      if (!response.data) throw new Error('Finance dashboard unavailable');
+      return response.data;
     },
     retry: (failureCount, error: any) => {
       if (
@@ -122,16 +91,9 @@ export function useAnalytics(params?: {
   return useQuery({
     queryKey: financeKeys.analytics(params),
     queryFn: async () => {
-      try {
-        const response = await financeApi.getAnalytics(params);
-        return response.data;
-      } catch {
-        return {
-          overview: { totalExpense: 0, totalIncome: 0, netSavings: 0 },
-          categoryBreakdown: [],
-          dailySpending: [],
-        };
-      }
+      const response = await financeApi.getAnalytics(params);
+      if (!response.data) throw new Error('Finance analytics unavailable');
+      return response.data;
     },
     staleTime: 5 * 60 * 1000,
   });
@@ -847,7 +809,17 @@ export function useFinanceMutations() {
 // FINANCE OVERVIEW (Monthly KPI Snapshot)
 // ─────────────────────────────────────────────────────────────
 
-export interface FinanceOverviewData {
+export type FinanceOverviewData =
+  | FinanceOverviewRow
+  | {
+      month: string;
+      monthLabel: string;
+      currency: null;
+      byCurrency: FinanceOverviewRow[];
+      peopleBreakdown: [];
+    };
+
+export interface FinanceOverviewRow {
   month: string;
   monthLabel: string;
   currency: string;

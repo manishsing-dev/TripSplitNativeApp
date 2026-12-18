@@ -1,3 +1,4 @@
+import { getSessionEpoch, hasSyncAccount } from '../db/sessionEpoch';
 // src/sync/syncQueue.ts
 import {
   getLocalDatabase,
@@ -24,6 +25,7 @@ export class SyncQueueManager {
     payload: any,
     parentId?: string,
   ): Promise<LocalSyncQueueItem> {
+    if (!hasSyncAccount()) throw new Error('No active sync account');
     return this.db.enqueueSync({
       clientOperationId,
       entityType,
@@ -37,7 +39,10 @@ export class SyncQueueManager {
   async getPendingOperations(
     forceRetry: boolean = false,
   ): Promise<LocalSyncQueueItem[]> {
+    if (!hasSyncAccount()) return [];
+    const epoch = getSessionEpoch();
     const items = await this.db.getPendingSyncQueue(forceRetry);
+    if (epoch !== getSessionEpoch() || !hasSyncAccount()) return [];
     const now = Date.now();
     const MAX_AUTO_RETRIES = 5;
 
@@ -53,10 +58,12 @@ export class SyncQueueManager {
   }
 
   async resetStaleSyncing(): Promise<void> {
+    if (!hasSyncAccount()) return;
     await this.db.resetStaleSyncingOperations();
   }
 
   async markSyncing(id: string): Promise<void> {
+    if (!hasSyncAccount()) return;
     await this.db.updateSyncQueueItem(id, {
       status: 'SYNCING',
       lastAttemptAt: new Date().toISOString(),
@@ -68,6 +75,7 @@ export class SyncQueueManager {
     currentRetryCount: number,
     error: string,
   ): Promise<void> {
+    if (!hasSyncAccount()) return;
     await this.db.updateSyncQueueItem(id, {
       status: 'FAILED',
       retryCount: currentRetryCount + 1,
@@ -77,6 +85,7 @@ export class SyncQueueManager {
   }
 
   async markConflict(id: string, error: string): Promise<void> {
+    if (!hasSyncAccount()) return;
     await this.db.updateSyncQueueItem(id, {
       status: 'CONFLICT',
       lastError: error,
@@ -84,6 +93,7 @@ export class SyncQueueManager {
   }
 
   async markSuccess(id: string): Promise<void> {
+    if (!hasSyncAccount()) return;
     await this.db.removeSyncQueueItem(id);
   }
 }

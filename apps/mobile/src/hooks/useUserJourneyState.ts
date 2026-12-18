@@ -1,6 +1,5 @@
-import { useMemo, useCallback } from 'react';
+import { useMemo, useCallback, useState } from 'react';
 import { useAuthStore } from '../stores/auth.store';
-import { useMyTrips } from './useTrips';
 import { useDashboard } from './useDashboard';
 import { storage } from '../utils/storage';
 
@@ -26,6 +25,8 @@ export interface UserJourneyInfo {
   isNewUser: boolean;
   isReturningUser: boolean;
   isActiveUser: boolean;
+  isLoading: boolean;
+  isError: boolean;
   hasTrips: boolean;
   hasExpenses: boolean;
   hasSettlements: boolean;
@@ -39,94 +40,124 @@ export interface UserJourneyInfo {
   resetOnboarding: () => void;
 }
 
+const CONSOLIDATED_DASHBOARD_PARAMS = {
+  sections: 'balances,trips,analytics,actions',
+} as const;
+
 /**
- * Hook to classify user journey stage dynamically from actual backend data.
- * Correctly flattens InfiniteQuery pages and dashboard telemetry.
+ * Hook to classify user journey stage dynamically from the shared consolidated
+ * dashboard query and user stats without firing duplicate trip list requests
+ * or flashing NewUserDashboard while loading/failing.
  */
 export function useUserJourneyState(): UserJourneyInfo {
   const user = useAuthStore(s => s.user);
-  const { data: tripsData } = useMyTrips();
-  const { data: dashboardData } = useDashboard();
+  const isAuthenticated = useAuthStore(s => s.isAuthenticated);
+  const isInitialized = useAuthStore(s => s.isInitialized);
+  const dashboardQuery = useDashboard(CONSOLIDATED_DASHBOARD_PARAMS);
+
+  const userId =
+    user?._id ||
+    user?.firebaseUid ||
+    (user && 'id' in user && typeof user.id === 'string' ? user.id : undefined);
+  const dismissKey = userId
+    ? `dismiss_onboarding:${String(userId)}`
+    : 'dismiss_onboarding';
+  const [dismissOverride, setDismissOverride] = useState<{
+    key: string;
+    value: boolean;
+  } | null>(null);
 
   const dismissOnboarding = useCallback(() => {
+    storage.setBoolean(dismissKey, true);
     storage.setBoolean('dismiss_onboarding', true);
-  }, []);
+    setDismissOverride({ key: dismissKey, value: true });
+  }, [dismissKey]);
 
   const resetOnboarding = useCallback(() => {
+    storage.delete(dismissKey);
     storage.delete('dismiss_onboarding');
-  }, []);
+    setDismissOverride({ key: dismissKey, value: false });
+  }, [dismissKey]);
 
   return useMemo(() => {
-    // 1. Accurately resolve trips from InfiniteQuery or Dashboard query
-    let trips: any[] = [];
-    if (tripsData) {
-      if (Array.isArray(tripsData)) {
-        trips = tripsData;
-      } else if (Array.isArray((tripsData as any).pages)) {
-        trips = (tripsData as any).pages.flatMap((page: any) =>
-          Array.isArray(page?.trips)
-            ? page.trips
-            : Array.isArray(page?.data?.trips)
-              ? page.data.trips
-              : Array.isArray(page?.data)
-                ? page.data
-                : Array.isArray(page)
-                  ? page
-                  : [],
-        );
-      } else if (Array.isArray((tripsData as any).trips)) {
-        trips = (tripsData as any).trips;
-      } else if (Array.isArray((tripsData as any).data?.trips)) {
-        trips = (tripsData as any).data.trips;
-      } else if (Array.isArray((tripsData as any).data)) {
-        trips = (tripsData as any).data;
-      }
-    }
-
+    const dashboardData = dashboardQuery.data;
     const dData = (dashboardData as any)?.data || dashboardData || {};
-    const dActiveTrips = dData?.activeTrips || [];
-    const dUpcomingTrips = dData?.upcomingTrips || [];
-    const dCompletedTrips = dData?.completedTrips || [];
+    const quickStats = dData?.quickStats || {};
+    const dActiveTrips = Array.isArray(dData?.activeTrips)
+      ? dData.activeTrips
+      : [];
+    const dUpcomingTrips = Array.isArray(dData?.upcomingTrips)
+      ? dData.upcomingTrips
+      : [];
+    const dCompletedTrips = Array.isArray(dData?.recentlyCompleted)
+      ? dData.recentlyCompleted
+      : Array.isArray(dData?.completedTrips)
+        ? dData.completedTrips
+        : [];
     const dAllTrips = [...dActiveTrips, ...dUpcomingTrips, ...dCompletedTrips];
 
-    // Merge any trips discovered in dashboard telemetry if trips list query was empty
-    if (trips.length === 0 && dAllTrips.length > 0) {
-      trips = dAllTrips;
-    }
-
-    const recentExpenses = dData?.recentExpenses || [];
+    const trips: any[] = dAllTrips;
+    const recentExpenses = Array.isArray(dData?.recentExpenses)
+      ? dData.recentExpenses
+      : [];
     const balances = dData?.balances || {};
-    const totalOwed = balances?.totalOwed || 0;
-    const totalLent = balances?.totalLent || 0;
+    const totalOwed = Number(balances?.totalOwed || 0);
+    const totalLent = Number(balances?.totalLent || 0);
+    const netBalance = Number(balances?.netBalance || 0);
+    const pendingSettlements = Array.isArray(dData?.pendingSettlements)
+      ? dData.pendingSettlements
+      : [];
 
     const tripsCount = Math.max(
       trips.length,
+      Number(quickStats?.totalTrips || 0),
+      Number(quickStats?.activeTripsCount || 0),
       Number(dData?.totalTripsCount || 0),
     );
+    const userStatsSpent =
+      user?.stats &&
+      'totalSpent' in user.stats &&
+      typeof user.stats.totalSpent === 'number'
+        ? user.stats.totalSpent
+        : 0;
+    const hasSpendAmount =
+      Number(quickStats?.totalSpentBase || 0) > 0 || userStatsSpent > 0;
     const totalUserExpenses = Math.max(
       Number(user?.stats?.totalExpenses || 0),
+      Number(quickStats?.totalExpenses || 0),
       recentExpenses.length,
       Number(dData?.thisMonthStats?.[0]?.count || 0),
+      hasSpendAmount ? 1 : 0,
     );
 
     const hasTrips = tripsCount > 0;
     const hasExpenses = totalUserExpenses > 0;
     const hasSettlements =
-      (user?.stats?.totalSettled || 0) > 0 ||
+      Number(user?.stats?.totalSettled || 0) > 0 ||
+      Math.abs(netBalance) > 0 ||
       totalOwed > 0 ||
       totalLent > 0 ||
-      (dData?.pendingSettlements && dData.pendingSettlements.length > 0);
+      pendingSettlements.length > 0;
+
+    const isWaitingInitialAuth = !isInitialized;
+    const isInitialDashboardLoading =
+      isAuthenticated && !dashboardData && dashboardQuery.isLoading;
+    const isInitialDashboardError =
+      isAuthenticated && !dashboardData && dashboardQuery.isError;
 
     // Detect newest trip and ownership
-    const newestTrip = trips.length > 0 ? trips[0] : dAllTrips[0] || null;
-    const userId = user?._id || user?.firebaseUid;
+    const newestTrip = trips.length > 0 ? trips[0] : null;
     const isNewestTripOwner = newestTrip
       ? String(
           newestTrip.createdBy?._id ||
+            newestTrip.createdBy?.id ||
             newestTrip.createdBy ||
             newestTrip.adminId ||
             '',
-        ) === String(userId) || !newestTrip.createdBy // Default creator if not marked
+        ) === String(userId || '') ||
+        newestTrip.myRole === 'owner' ||
+        newestTrip.role === 'owner' ||
+        (!newestTrip.createdBy && !newestTrip.myRole)
       : false;
 
     // Determine state
@@ -135,11 +166,9 @@ export function useUserJourneyState(): UserJourneyInfo {
     if (!hasTrips && !hasExpenses) {
       state = 'NEW_USER';
     } else if (hasTrips && !hasExpenses) {
-      if (isNewestTripOwner) {
-        state = 'NEW_USER_CREATED_TRIP';
-      } else {
-        state = 'NEW_USER_JOINED_TRIP';
-      }
+      state = isNewestTripOwner
+        ? 'NEW_USER_CREATED_TRIP'
+        : 'NEW_USER_JOINED_TRIP';
     } else if (
       hasTrips &&
       hasExpenses &&
@@ -150,7 +179,6 @@ export function useUserJourneyState(): UserJourneyInfo {
       state = 'RETURNING_USER';
     }
 
-    // Dynamic checklist verification
     const hasCreatedOrJoinedTrip = hasTrips;
     const hasAddedExpense = hasExpenses;
     const hasInvitedFriends =
@@ -222,27 +250,42 @@ export function useUserJourneyState(): UserJourneyInfo {
       (completedCount / totalChecklistCount) * 100,
     );
 
-    const isDismissed = Boolean(storage.getBoolean('dismiss_onboarding'));
+    const isDismissed =
+      dismissOverride?.key === dismissKey
+        ? dismissOverride.value
+        : Boolean(
+            storage.getBoolean(dismissKey) ||
+            storage.getBoolean('dismiss_onboarding'),
+          );
 
-    // The user graduates from the new user screen if:
-    // 1. They explicitly dismissed onboarding
-    // 2. OR they have created trips AND added expenses/crew (progress >= 80% or active user)
-    // 3. OR they already have active expenses / settlements
+    // Never classify loading or failed dashboard states as a new user
+    const canEvaluateOnboarding =
+      !isWaitingInitialAuth &&
+      !isInitialDashboardLoading &&
+      !isInitialDashboardError &&
+      Boolean(dashboardData);
+
     const isNewUser =
+      canEvaluateOnboarding &&
       !isDismissed &&
       !hasExpenses &&
+      !hasSettlements &&
       (!hasTrips ||
         (!hasInvitedFriends && state === 'NEW_USER_CREATED_TRIP') ||
         state === 'NEW_USER_JOINED_TRIP');
 
     const isReturningUser = state === 'RETURNING_USER';
-    const isActiveUser = state === 'ACTIVE_USER' || (!isNewUser && hasTrips);
+    const isActiveUser =
+      state === 'ACTIVE_USER' ||
+      (!isNewUser && (hasTrips || hasExpenses || hasSettlements));
 
     return {
       state,
       isNewUser,
       isReturningUser,
       isActiveUser,
+      isLoading: isWaitingInitialAuth || isInitialDashboardLoading,
+      isError: isInitialDashboardError,
       hasTrips,
       hasExpenses,
       hasSettlements,
@@ -255,5 +298,17 @@ export function useUserJourneyState(): UserJourneyInfo {
       dismissOnboarding,
       resetOnboarding,
     };
-  }, [user, tripsData, dashboardData, dismissOnboarding, resetOnboarding]);
+  }, [
+    user,
+    userId,
+    dismissKey,
+    dismissOverride,
+    isAuthenticated,
+    isInitialized,
+    dashboardQuery.data,
+    dashboardQuery.isLoading,
+    dashboardQuery.isError,
+    dismissOnboarding,
+    resetOnboarding,
+  ]);
 }

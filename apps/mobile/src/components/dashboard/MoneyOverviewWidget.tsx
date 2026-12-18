@@ -281,6 +281,21 @@ export function MoneyOverviewWidget({ month }: MoneyOverviewWidgetProps) {
     );
   }
 
+  if (data.currency === null) {
+    return (
+      <Pressable onPress={navigate} style={styles(theme).card}>
+        <Text style={{ color: theme.colors.textSecondary }}>
+          {data.monthLabel} · Net balance by currency
+        </Text>
+        {data.byCurrency.map(row => (
+          <Text key={row.currency} style={{ color: theme.colors.textPrimary }}>
+            {row.currency} {row.netBalance.toLocaleString()} · Lent{' '}
+            {row.amountLent} · Borrowed {row.amountBorrowed}
+          </Text>
+        ))}
+      </Pressable>
+    );
+  }
   const currency = data.currency || 'INR';
   const netIsPositive = data.netBalance >= 0;
   const netColor = netIsPositive ? '#10B981' : '#F43F5E';

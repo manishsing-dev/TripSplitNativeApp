@@ -28,6 +28,7 @@ const uid = (prefix: string) =>
   `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
 export class WebDatabaseAdapter implements ILocalDatabase {
+  constructor(private readonly namespace = 'unbound') {}
   /** In-process write queue. Never rejects. */
   private lock: Promise<void> = Promise.resolve();
 
@@ -64,7 +65,7 @@ export class WebDatabaseAdapter implements ILocalDatabase {
   }
 
   private async getMap<T>(key: string): Promise<Map<string, T>> {
-    const raw = await AsyncStorage.getItem(key);
+    const raw = await AsyncStorage.getItem(this.namespace + ':' + key);
     if (!raw) return new Map();
     try {
       return new Map(Object.entries(JSON.parse(raw)));
@@ -75,7 +76,10 @@ export class WebDatabaseAdapter implements ILocalDatabase {
   }
 
   private async saveMap<T>(key: string, map: Map<string, T>): Promise<void> {
-    await AsyncStorage.setItem(key, JSON.stringify(Object.fromEntries(map)));
+    await AsyncStorage.setItem(
+      this.namespace + ':' + key,
+      JSON.stringify(Object.fromEntries(map)),
+    );
   }
 
   // ==================================================================
@@ -691,7 +695,9 @@ export class WebDatabaseAdapter implements ILocalDatabase {
 
   async clearUserData(): Promise<void> {
     await this.mutate(async () => {
-      await AsyncStorage.multiRemove(Object.values(KEYS));
+      await AsyncStorage.multiRemove(
+        Object.values(KEYS).map(key => this.namespace + ':' + key),
+      );
     });
   }
 }

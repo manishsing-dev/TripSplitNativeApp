@@ -397,7 +397,7 @@ function NavRow({
           <AppIcon
             name={item.icon}
             size={18}
-            color={active ? theme.colors.accent : theme.colors.textSecondary}
+            color={active ? theme.colors.accent : theme.colors.textPrimary}
           />
         </View>
         {!collapsed && (
@@ -407,9 +407,9 @@ function NavRow({
                 rowStyles.label,
                 {
                   color: active
-                    ? theme.colors.textPrimary
-                    : theme.colors.textSecondary,
-                  fontWeight: active ? '600' : '500',
+                    ? theme.colors.accent
+                    : theme.colors.textPrimary,
+                  fontWeight: active ? '700' : '500',
                 },
               ]}
               numberOfLines={1}

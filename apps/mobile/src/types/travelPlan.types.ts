@@ -82,7 +82,12 @@ export interface IFlightDetail {
   to: string;
   date: string;
   time: string;
+  duration?: string;
+  terminal?: string;
+  gate?: string;
+  bookingRef?: string;
   cost?: number;
+  currency?: string;
   confirmationNo?: string;
   status?: 'confirmed' | 'pending' | 'cancelled';
 }
@@ -108,6 +113,7 @@ export interface ITransportDetail {
     | 'taxi'
     | 'ferry'
     | 'cab'
+    | 'car rental'
     | 'car-rental'
     | 'flight'
     | 'other';
@@ -117,8 +123,11 @@ export interface ITransportDetail {
   to: string;
   date: string;
   time: string;
+  duration?: string;
+  bookingRef?: string;
   notes: string;
   cost?: number;
+  currency?: string;
   status?: 'confirmed' | 'pending' | 'cancelled';
 }
 

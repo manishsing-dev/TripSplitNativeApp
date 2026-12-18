@@ -22,13 +22,22 @@ import { useQuery } from '@tanstack/react-query';
 import { format } from 'date-fns';
 
 import { CenterDialog } from '../ui/CenterDialog';
+import { BottomSheet } from '../ui/BottomSheet';
 import { appAlert, showConfirmDialog } from '../../utils/dialog';
 import { showToast } from '../../utils/toast';
 import { TripHero } from './planner/TripHero';
 import { PremiumSegmentedTabs, TabItem } from './planner/PremiumSegmentedTabs';
 import { PlannerProgressCard } from './planner/PlannerProgressCard';
 import { BudgetSummaryCard } from './planner/BudgetSummaryCard';
-import { FlightCard, HotelCard, TransportCard } from './planner/BookingCards';
+import {
+  FlightCard,
+  HotelCard,
+  TransportCard,
+  TicketQrSvg,
+  TicketBarcodeSvg,
+  getTransportMeta,
+  type QrPassTarget,
+} from './planner/BookingCards';
 import {
   ItineraryTimeline,
   parseTimeToMinutes,
@@ -89,6 +98,87 @@ interface WizardConfig {
   onSave: (values: Record<string, string>) => void;
   initialValues?: Record<string, string>;
 }
+
+const BOOKING_CHOOSER_OPTIONS: Array<{
+  id: string;
+  label: string;
+  subtitle: string;
+  icon: string;
+  accent: string;
+  kind: 'flight' | 'hotel' | 'transport';
+  transportType?: string;
+}> = [
+  {
+    id: 'flight',
+    label: 'Flight',
+    subtitle: 'Boarding pass & gate',
+    icon: 'plane-takeoff',
+    accent: '#0284C7',
+    kind: 'flight',
+  },
+  {
+    id: 'hotel',
+    label: 'Hotel / Stay',
+    subtitle: 'Hotel, hostel or villa',
+    icon: 'bed-double',
+    accent: '#D97706',
+    kind: 'hotel',
+  },
+  {
+    id: 'train',
+    label: 'Train',
+    subtitle: 'Rail ticket & PNR',
+    icon: 'train-front',
+    accent: '#0F766E',
+    kind: 'transport',
+    transportType: 'train',
+  },
+  {
+    id: 'bus',
+    label: 'Bus',
+    subtitle: 'Coach or shuttle pass',
+    icon: 'bus',
+    accent: '#4F46E5',
+    kind: 'transport',
+    transportType: 'bus',
+  },
+  {
+    id: 'cab',
+    label: 'Cab / Taxi',
+    subtitle: 'Pickup & ride transfer',
+    icon: 'car-taxi-front',
+    accent: '#D97706',
+    kind: 'transport',
+    transportType: 'cab',
+  },
+  {
+    id: 'ferry',
+    label: 'Ferry',
+    subtitle: 'Boat or sea crossing',
+    icon: 'ship',
+    accent: '#0284C7',
+    kind: 'transport',
+    transportType: 'ferry',
+  },
+  {
+    id: 'car-rental',
+    label: 'Car Rental',
+    subtitle: 'Rental vehicle pass',
+    icon: 'key-round',
+    accent: '#059669',
+    kind: 'transport',
+    transportType: 'car-rental',
+  },
+  {
+    id: 'other',
+    label: 'Other Travel',
+    subtitle: 'Metro or custom pass',
+    icon: 'compass',
+    accent: '#475569',
+    kind: 'transport',
+    transportType: 'other',
+  },
+];
 
 // ─── Contact Helpers ──────────────────────────────────────────────
 function getContactColor(type: string, theme: Theme): string {
@@ -574,6 +664,11 @@ export default function PlannerTab({
 
   const [activeTab, setActiveTab] = useState(initialTab);
   const [wizardConfig, setWizardConfig] = useState<WizardConfig | null>(null);
+  const [bookingChooserVisible, setBookingChooserVisible] = useState(false);
+  const [bookingFilter, setBookingFilter] = useState<
+    'all' | 'passes' | 'flights' | 'hotels' | 'transport'
+  >('all');
+  const [qrPassTarget, setQrPassTarget] = useState<QrPassTarget | null>(null);
   const [notesText, setNotesText] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [showActivationModal, setShowActivationModal] = useState(false);
@@ -897,7 +992,7 @@ export default function PlannerTab({
   );
 
   const openWizard = useCallback(
-    (type: string, item?: any) => {
+    (type: string, item?: any, presetTransportType?: string) => {
       haptics.light();
 
       // ─── Contact ──────────────────────────────────────────────
@@ -986,6 +1081,27 @@ export default function PlannerTab({
               halfWidth: true,
             },
             {
+              key: 'duration',
+              label: 'Duration',
+              icon: 'clock',
+              placeholder: 'e.g. 3h 25m',
+              halfWidth: true,
+            },
+            {
+              key: 'terminal',
+              label: 'Terminal',
+              icon: 'building',
+              placeholder: 'e.g. 2E',
+              halfWidth: true,
+            },
+            {
+              key: 'gate',
+              label: 'Gate',
+              icon: 'map-pin',
+              placeholder: 'e.g. C21',
+              halfWidth: true,
+            },
+            {
               key: 'cost',
               label: 'Cost',
               icon: 'banknote',
@@ -1009,8 +1125,12 @@ export default function PlannerTab({
               to: v.to || '',
               date: v.date || '',
               time: v.time || '',
+              ...(v.duration?.trim() ? { duration: v.duration.trim() } : {}),
+              ...(v.terminal?.trim() ? { terminal: v.terminal.trim() } : {}),
+              ...(v.gate?.trim() ? { gate: v.gate.trim() } : {}),
               cost: parseFloat(v.cost) || 0,
               confirmationNo: v.confirmationNo || '',
+              bookingRef: v.confirmationNo || '',
               status: item?.status || 'confirmed',
             };
             if (isEdit) {
@@ -1035,11 +1155,14 @@ export default function PlannerTab({
                 from: item.from || '',
                 to: item.to || '',
                 time: item.time || '',
+                duration: item.duration || '',
+                terminal: item.terminal || '',
+                gate: item.gate || '',
                 cost:
                   item.cost !== undefined && item.cost !== null
                     ? String(item.cost)
                     : '',
-                confirmationNo: item.confirmationNo || '',
+                confirmationNo: item.bookingRef || item.confirmationNo || '',
               }
             : { type: 'departure' },
         });
@@ -1156,20 +1279,23 @@ export default function PlannerTab({
       // ─── Transport ───────────────────────────────────────────
       if (type === 'transport') {
         const isEdit = !!item?._id;
+        const resolvedMode = item?.type || presetTransportType || 'train';
+        const modeMeta = getTransportMeta(resolvedMode);
         setWizardConfig({
-          title: isEdit ? 'Edit Transport' : 'Add Transport',
-          icon: 'car',
-          iconColor: theme.colors.success,
+          title: isEdit ? `Edit ${modeMeta.label}` : `Add ${modeMeta.label}`,
+          icon: modeMeta.icon,
+          iconColor: modeMeta.accent,
           fields: [
             {
               key: 'type',
-              label: 'Type',
-              icon: 'car',
+              label: 'Travel Mode',
+              icon: modeMeta.icon,
               placeholder: 'Select',
               type: 'select',
               options: [
                 'train',
                 'bus',
+                'cab',
                 'taxi',
                 'ferry',
                 'car-rental',
@@ -1179,22 +1305,22 @@ export default function PlannerTab({
             },
             {
               key: 'operator',
-              label: 'Operator',
+              label: 'Operator / Line',
               icon: 'building',
-              placeholder: 'e.g. Rajdhani',
+              placeholder: 'e.g. Special Express / Eurostar',
             },
             {
               key: 'from',
               label: 'From',
               icon: 'map-pin',
-              placeholder: 'City A',
+              placeholder: 'Origin station or city',
               halfWidth: true,
             },
             {
               key: 'to',
               label: 'To',
               icon: 'map-pin',
-              placeholder: 'City B',
+              placeholder: 'Destination station or city',
               halfWidth: true,
             },
             {
@@ -1215,7 +1341,7 @@ export default function PlannerTab({
             },
             {
               key: 'pnr',
-              label: 'PNR / Ref',
+              label: 'PNR / Ticket #',
               icon: 'hash',
               placeholder: 'Optional',
               halfWidth: true,
@@ -1227,10 +1353,16 @@ export default function PlannerTab({
               placeholder: '0.00',
               halfWidth: true,
             },
+            {
+              key: 'notes',
+              label: 'Seat / Coach / Notes',
+              icon: 'file-text',
+              placeholder: 'e.g. Coach B2 · Seat 12B',
+            },
           ],
           onSave: v => {
             const payload = {
-              type: (v.type as any) || 'train',
+              type: (v.type as any) || resolvedMode,
               operator: v.operator || '',
               pnr: v.pnr || '',
               from: v.from || '',
@@ -1238,7 +1370,7 @@ export default function PlannerTab({
               date: v.date || '',
               time: v.time || '',
               cost: parseFloat(v.cost) || 0,
-              notes: v.notes || item?.notes || '',
+              notes: v.notes || '',
               status: item?.status || 'confirmed',
             };
             if (isEdit) {
@@ -1267,8 +1399,9 @@ export default function PlannerTab({
                   item.cost !== undefined && item.cost !== null
                     ? String(item.cost)
                     : '',
+                notes: item.notes || '',
               }
-            : { type: 'train' },
+            : { type: resolvedMode },
         });
         return;
       }
@@ -2326,503 +2459,653 @@ export default function PlannerTab({
   );
 
   // 3. BOOKINGS VIEW
-  const renderBookings = () => (
-    <Animated.View entering={FadeIn} style={{ gap: 18 }}>
-      {/* Bookings Quick Summary & Add Strip */}
-      <View
-        style={{
-          backgroundColor: theme.colors.card,
-          borderColor: theme.colors.border,
-          borderWidth: 1,
-          borderRadius: 16,
-          padding: 14,
-          gap: 12,
-        }}
-      >
+  const handleSelectBookingOption = (
+    opt: (typeof BOOKING_CHOOSER_OPTIONS)[number],
+  ) => {
+    setBookingChooserVisible(false);
+    if (opt.kind === 'flight') {
+      openWizard('flight');
+      return;
+    }
+    if (opt.kind === 'hotel') {
+      openWizard('hotel');
+      return;
+    }
+    openWizard('transport', undefined, opt.transportType || 'train');
+  };
+
+  const renderBookings = () => {
+    const totalBookingsCount =
+      tripVendorBookings.length +
+      flights.length +
+      hotels.length +
+      transports.length;
+
+    const availableFilters: Array<{
+      id: 'all' | 'passes' | 'flights' | 'hotels' | 'transport';
+      label: string;
+      count: number;
+      icon: string;
+    }> = [
+      { id: 'all', label: 'All', count: totalBookingsCount, icon: 'layers' },
+    ];
+    if (tripVendorBookings.length > 0) {
+      availableFilters.push({
+        id: 'passes',
+        label: 'Passes',
+        count: tripVendorBookings.length,
+        icon: 'ticket',
+      });
+    }
+    if (flights.length > 0) {
+      availableFilters.push({
+        id: 'flights',
+        label: 'Flights',
+        count: flights.length,
+        icon: 'plane-takeoff',
+      });
+    }
+    if (hotels.length > 0) {
+      availableFilters.push({
+        id: 'hotels',
+        label: 'Stays',
+        count: hotels.length,
+        icon: 'bed-double',
+      });
+    }
+    if (transports.length > 0) {
+      availableFilters.push({
+        id: 'transport',
+        label: 'Travel',
+        count: transports.length,
+        icon: 'train-front',
+      });
+    }
+
+    const activeFilter = availableFilters.some(f => f.id === bookingFilter)
+      ? bookingFilter
+      : 'all';
+
+    const showVendorPasses =
+      tripVendorBookings.length > 0 &&
+      (activeFilter === 'all' || activeFilter === 'passes');
+    const showFlights =
+      flights.length > 0 &&
+      (activeFilter === 'all' || activeFilter === 'flights');
+    const showHotels =
+      hotels.length > 0 &&
+      (activeFilter === 'all' || activeFilter === 'hotels');
+    const showTransports =
+      transports.length > 0 &&
+      (activeFilter === 'all' || activeFilter === 'transport');
+
+    return (
+      <Animated.View entering={FadeIn} style={{ gap: 18 }}>
+        {/* Bookings Quick Summary & Unified Add Strip */}
         <View
           style={{
-            flexDirection: 'row',
-            justifyContent: 'space-between',
-            alignItems: 'center',
+            backgroundColor: theme.colors.card,
+            borderColor: theme.colors.border,
+            borderWidth: 1,
+            borderRadius: 18,
+            padding: 14,
+            gap: 12,
           }}
         >
-          <View>
-            <Text
-              style={{
-                fontSize: 15,
-                fontWeight: '800',
-                color: theme.colors.textPrimary,
+          <View
+            style={{
+              flexDirection: 'row',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: 10,
+            }}
+          >
+            <View style={{ flex: 1 }}>
+              <Text
+                style={{
+                  fontSize: 15,
+                  fontWeight: '800',
+                  color: theme.colors.textPrimary,
+                }}
+              >
+                Bookings & Tickets
+              </Text>
+              <Text
+                style={{
+                  fontSize: 12,
+                  color: theme.colors.textSecondary,
+                  marginTop: 2,
+                }}
+              >
+                {totalBookingsCount === 0
+                  ? 'Keep boarding passes, stays & travel tickets here'
+                  : `${totalBookingsCount} ${totalBookingsCount === 1 ? 'ticket' : 'tickets'} saved`}
+              </Text>
+            </View>
+
+            <Pressable
+              onPress={() => {
+                haptics.light();
+                setBookingChooserVisible(true);
               }}
+              style={({ pressed }) => ({
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 6,
+                paddingHorizontal: 13,
+                paddingVertical: 8,
+                borderRadius: 10,
+                backgroundColor: theme.colors.accent,
+                opacity: pressed ? 0.85 : 1,
+              })}
             >
-              Trip Bookings
-            </Text>
-            <Text
-              style={{
-                fontSize: 12,
-                color: theme.colors.textSecondary,
-                marginTop: 2,
-              }}
-            >
-              {tripVendorBookings.length +
-                flights.length +
-                hotels.length +
-                transports.length}{' '}
-              total reservations & passes
-            </Text>
+              <AppIcon name="plus" size={14} color={theme.colors.accentOn} />
+              <Text
+                style={{
+                  fontSize: 12,
+                  fontWeight: '800',
+                  color: theme.colors.accentOn,
+                }}
+              >
+                Add Booking
+              </Text>
+            </Pressable>
           </View>
-        </View>
 
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={{ gap: 8 }}
-        >
-          <Pressable
-            onPress={() => {
-              haptics.light();
-              openWizard('flight');
-            }}
-            style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: 6,
-              paddingHorizontal: 12,
-              paddingVertical: 8,
-              borderRadius: 10,
-              backgroundColor: theme.colors.surface,
-              borderWidth: 1,
-              borderColor: theme.colors.border,
-            }}
-          >
-            <AppIcon name="plus" size={12} color={theme.colors.info} />
-            <Text
-              style={{
-                fontSize: 12,
-                fontWeight: '700',
-                color: theme.colors.textPrimary,
-              }}
+          {availableFilters.length > 2 ? (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={{ gap: 8 }}
             >
-              Flight ({flights.length})
-            </Text>
-          </Pressable>
-
-          <Pressable
-            onPress={() => {
-              haptics.light();
-              openWizard('hotel');
-            }}
-            style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: 6,
-              paddingHorizontal: 12,
-              paddingVertical: 8,
-              borderRadius: 10,
-              backgroundColor: theme.colors.surface,
-              borderWidth: 1,
-              borderColor: theme.colors.border,
-            }}
-          >
-            <AppIcon name="plus" size={12} color={theme.colors.warning} />
-            <Text
-              style={{
-                fontSize: 12,
-                fontWeight: '700',
-                color: theme.colors.textPrimary,
-              }}
-            >
-              Hotel ({hotels.length})
-            </Text>
-          </Pressable>
-
-          <Pressable
-            onPress={() => {
-              haptics.light();
-              openWizard('transport');
-            }}
-            style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: 6,
-              paddingHorizontal: 12,
-              paddingVertical: 8,
-              borderRadius: 10,
-              backgroundColor: theme.colors.surface,
-              borderWidth: 1,
-              borderColor: theme.colors.border,
-            }}
-          >
-            <AppIcon name="plus" size={12} color={theme.colors.success} />
-            <Text
-              style={{
-                fontSize: 12,
-                fontWeight: '700',
-                color: theme.colors.textPrimary,
-              }}
-            >
-              Transit ({transports.length})
-            </Text>
-          </Pressable>
-        </ScrollView>
-      </View>
-
-      {/* ── Trip Bookings & Passes ── */}
-      {tripVendorBookings.length > 0 && (
-        <BookingSection
-          title="Digital Keycards & Stays"
-          icon="ticket"
-          color="#8B5CF6"
-          count={tripVendorBookings.length}
-          onAdd={() => router.push('/(app)/bookings')}
-        >
-          <View style={{ gap: 10 }}>
-            {tripVendorBookings.map((b: any, i: number) => {
-              const statusStr = (b.status || 'CONFIRMED').toUpperCase();
-              const isAccepted =
-                statusStr === 'ACCEPTED' || statusStr === 'CONFIRMED';
-              const isCompleted = statusStr === 'COMPLETED';
-              const isPending =
-                statusStr === 'PENDING' || statusStr === 'REQUESTED';
-              const isDeclined =
-                statusStr === 'DECLINED' || statusStr === 'REJECTED';
-              const isCancelled = statusStr === 'CANCELLED';
-
-              const statusColor =
-                isAccepted || isCompleted
-                  ? '#10B981'
-                  : isPending
-                    ? '#F59E0B'
-                    : '#EF4444';
-              const statusBg =
-                isAccepted || isCompleted
-                  ? 'rgba(16, 185, 129, 0.12)'
-                  : isPending
-                    ? 'rgba(245, 158, 11, 0.12)'
-                    : 'rgba(239, 68, 68, 0.12)';
-
-              const actionLabel = isCompleted
-                ? 'View Receipt →'
-                : isAccepted
-                  ? 'View Pass →'
-                  : isPending
-                    ? 'Review Request →'
-                    : 'View Details →';
-
-              const actionColor = isAccepted
-                ? '#8B5CF6'
-                : isCompleted
-                  ? '#10B981'
-                  : isPending
-                    ? '#F59E0B'
-                    : '#EF4444';
-
-              const reason = b.rejectionReason || b.reason;
-
-              return (
-                <Animated.View
-                  entering={FadeInDown.delay(i * 30)}
-                  key={b.id || i}
-                >
-                  <Card
-                    variant="outlined"
-                    padding={14}
-                    style={{
-                      borderRadius: 16,
-                      borderColor: theme.colors.border,
-                    }}
+              {availableFilters.map(f => {
+                const selected = activeFilter === f.id;
+                return (
+                  <Pressable
+                    key={f.id}
                     onPress={() => {
                       haptics.light();
-                      router.push(`/(app)/bookings/${b.id}`);
+                      setBookingFilter(f.id);
+                    }}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 6,
+                      paddingHorizontal: 12,
+                      paddingVertical: 7,
+                      borderRadius: 999,
+                      backgroundColor: selected
+                        ? theme.colors.accent
+                        : theme.colors.surface,
+                      borderWidth: 1,
+                      borderColor: selected
+                        ? theme.colors.accent
+                        : theme.colors.border,
                     }}
                   >
-                    <View
+                    <AppIcon
+                      name={f.icon as any}
+                      size={12}
+                      color={
+                        selected
+                          ? theme.colors.accentOn
+                          : theme.colors.textSecondary
+                      }
+                    />
+                    <Text
                       style={{
-                        flexDirection: 'row',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        marginBottom: 8,
+                        fontSize: 12,
+                        fontWeight: '700',
+                        color: selected
+                          ? theme.colors.accentOn
+                          : theme.colors.textPrimary,
+                      }}
+                    >
+                      {f.label} ({f.count})
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          ) : null}
+        </View>
+
+        {/* Unified Empty State when NO bookings exist */}
+        {totalBookingsCount === 0 ? (
+          <View
+            style={{
+              backgroundColor: theme.colors.card,
+              borderColor: theme.colors.border,
+              borderWidth: 1,
+              borderStyle: 'dashed',
+              borderRadius: 18,
+              padding: 20,
+              alignItems: 'center',
+              gap: 14,
+            }}
+          >
+            <View
+              style={{
+                width: 48,
+                height: 48,
+                borderRadius: 16,
+                backgroundColor: theme.colors.surfaceElevated,
+                borderWidth: 1,
+                borderColor: theme.colors.border,
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <AppIcon name="ticket" size={22} color={theme.colors.accent} />
+            </View>
+            <View style={{ alignItems: 'center', gap: 4 }}>
+              <Text
+                style={{
+                  fontSize: 15,
+                  fontWeight: '800',
+                  color: theme.colors.textPrimary,
+                }}
+              >
+                No Bookings or Tickets Yet
+              </Text>
+              <Text
+                style={{
+                  fontSize: 12.5,
+                  color: theme.colors.textSecondary,
+                  textAlign: 'center',
+                  lineHeight: 18,
+                }}
+              >
+                Add only what you need — flights, hotel stays, trains, buses,
+                cabs, or ferries.
+              </Text>
+            </View>
+
+            <View
+              style={{
+                flexDirection: 'row',
+                flexWrap: 'wrap',
+                justifyContent: 'center',
+                gap: 8,
+              }}
+            >
+              {BOOKING_CHOOSER_OPTIONS.slice(0, 6).map(opt => (
+                <Pressable
+                  key={opt.id}
+                  onPress={() => {
+                    haptics.light();
+                    handleSelectBookingOption(opt);
+                  }}
+                  style={({ pressed }) => ({
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                    paddingHorizontal: 11,
+                    paddingVertical: 7,
+                    borderRadius: 999,
+                    backgroundColor: theme.colors.surfaceElevated,
+                    borderWidth: 1,
+                    borderColor: theme.colors.border,
+                    opacity: pressed ? 0.78 : 1,
+                  })}
+                >
+                  <AppIcon
+                    name={opt.icon as any}
+                    size={13}
+                    color={opt.accent}
+                  />
+                  <Text
+                    style={{
+                      fontSize: 12,
+                      fontWeight: '700',
+                      color: theme.colors.textPrimary,
+                    }}
+                  >
+                    {opt.label}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          </View>
+        ) : null}
+
+        {/* ── Trip Bookings & Passes ── */}
+        {showVendorPasses && (
+          <BookingSection
+            title="Digital Keycards & Stays"
+            icon="ticket"
+            color="#8B5CF6"
+            count={tripVendorBookings.length}
+            onAdd={() => router.push('/(app)/bookings')}
+          >
+            <View style={{ gap: 10 }}>
+              {tripVendorBookings.map((b: any, i: number) => {
+                const statusStr = (b.status || 'CONFIRMED').toUpperCase();
+                const isAccepted =
+                  statusStr === 'ACCEPTED' || statusStr === 'CONFIRMED';
+                const isCompleted = statusStr === 'COMPLETED';
+                const isPending =
+                  statusStr === 'PENDING' || statusStr === 'REQUESTED';
+                const isDeclined =
+                  statusStr === 'DECLINED' || statusStr === 'REJECTED';
+                const isCancelled = statusStr === 'CANCELLED';
+
+                const statusColor =
+                  isAccepted || isCompleted
+                    ? '#10B981'
+                    : isPending
+                      ? '#F59E0B'
+                      : '#EF4444';
+                const statusBg =
+                  isAccepted || isCompleted
+                    ? 'rgba(16, 185, 129, 0.12)'
+                    : isPending
+                      ? 'rgba(245, 158, 11, 0.12)'
+                      : 'rgba(239, 68, 68, 0.12)';
+
+                const actionLabel = isCompleted
+                  ? 'View Receipt →'
+                  : isAccepted
+                    ? 'View Pass →'
+                    : isPending
+                      ? 'Review Request →'
+                      : 'View Details →';
+
+                const actionColor = isAccepted
+                  ? '#8B5CF6'
+                  : isCompleted
+                    ? '#10B981'
+                    : isPending
+                      ? '#F59E0B'
+                      : '#EF4444';
+
+                const reason = b.rejectionReason || b.reason;
+
+                return (
+                  <Animated.View
+                    entering={FadeInDown.delay(i * 30)}
+                    key={b.id || i}
+                  >
+                    <Card
+                      variant="outlined"
+                      padding={14}
+                      style={{
+                        borderRadius: 16,
+                        borderColor: theme.colors.border,
+                      }}
+                      onPress={() => {
+                        haptics.light();
+                        router.push(`/(app)/bookings/${b.id}`);
                       }}
                     >
                       <View
                         style={{
                           flexDirection: 'row',
+                          justifyContent: 'space-between',
                           alignItems: 'center',
-                          gap: 10,
-                          flex: 1,
-                        }}
-                      >
-                        <View
-                          style={{
-                            width: 34,
-                            height: 34,
-                            borderRadius: 10,
-                            backgroundColor:
-                              isDeclined || isCancelled
-                                ? 'rgba(239, 68, 68, 0.12)'
-                                : 'rgba(139, 92, 246, 0.12)',
-                            justifyContent: 'center',
-                            alignItems: 'center',
-                          }}
-                        >
-                          <AppIcon
-                            name={
-                              isDeclined || isCancelled
-                                ? 'slash'
-                                : isCompleted
-                                  ? 'award'
-                                  : 'key'
-                            }
-                            size={16}
-                            color={
-                              isDeclined || isCancelled
-                                ? '#EF4444'
-                                : isCompleted
-                                  ? '#10B981'
-                                  : '#8B5CF6'
-                            }
-                          />
-                        </View>
-                        <View style={{ flex: 1 }}>
-                          <Text
-                            style={{
-                              fontSize: 15,
-                              fontWeight: '700',
-                              color: theme.colors.textPrimary,
-                            }}
-                            numberOfLines={1}
-                          >
-                            {b.businessName ||
-                              b.serviceName ||
-                              'Stay & Experience'}
-                          </Text>
-                          <Text
-                            style={{
-                              fontSize: 12,
-                              color: theme.colors.textTertiary,
-                              marginTop: 1,
-                            }}
-                          >
-                            {b.bookingDate
-                              ? `Date: ${b.bookingDate}`
-                              : 'Confirmed Pass'}{' '}
-                            · {b.guestCount || 2} Guests
-                          </Text>
-                        </View>
-                      </View>
-
-                      <View
-                        style={{
-                          flexDirection: 'row',
-                          alignItems: 'center',
-                          gap: 5,
-                          paddingHorizontal: 8,
-                          paddingVertical: 4,
-                          borderRadius: 8,
-                          backgroundColor: statusBg,
-                        }}
-                      >
-                        <View
-                          style={{
-                            width: 6,
-                            height: 6,
-                            borderRadius: 3,
-                            backgroundColor: statusColor,
-                          }}
-                        />
-                        <Text
-                          style={{
-                            color: statusColor,
-                            fontSize: 11,
-                            fontWeight: '700',
-                          }}
-                        >
-                          {statusStr}
-                        </Text>
-                      </View>
-                    </View>
-
-                    {(isDeclined || isCancelled) && (
-                      <View
-                        style={{
-                          paddingHorizontal: 10,
-                          paddingVertical: 6,
-                          borderRadius: 8,
-                          backgroundColor: 'rgba(239, 68, 68, 0.08)',
                           marginBottom: 8,
                         }}
                       >
-                        <Text
+                        <View
                           style={{
-                            color: '#EF4444',
-                            fontSize: 11,
-                            fontWeight: '600',
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 10,
+                            flex: 1,
                           }}
-                          numberOfLines={2}
                         >
-                          {isDeclined ? 'Declined: ' : 'Cancelled: '}
-                          {reason || 'Accommodating dates unavailable'}
-                        </Text>
-                      </View>
-                    )}
+                          <View
+                            style={{
+                              width: 34,
+                              height: 34,
+                              borderRadius: 10,
+                              backgroundColor:
+                                isDeclined || isCancelled
+                                  ? 'rgba(239, 68, 68, 0.12)'
+                                  : 'rgba(139, 92, 246, 0.12)',
+                              justifyContent: 'center',
+                              alignItems: 'center',
+                            }}
+                          >
+                            <AppIcon
+                              name={
+                                isDeclined || isCancelled
+                                  ? 'slash'
+                                  : isCompleted
+                                    ? 'award'
+                                    : 'key'
+                              }
+                              size={16}
+                              color={
+                                isDeclined || isCancelled
+                                  ? '#EF4444'
+                                  : isCompleted
+                                    ? '#10B981'
+                                    : '#8B5CF6'
+                              }
+                            />
+                          </View>
+                          <View style={{ flex: 1 }}>
+                            <Text
+                              style={{
+                                fontSize: 15,
+                                fontWeight: '700',
+                                color: theme.colors.textPrimary,
+                              }}
+                              numberOfLines={1}
+                            >
+                              {b.businessName ||
+                                b.serviceName ||
+                                'Stay & Experience'}
+                            </Text>
+                            <Text
+                              style={{
+                                fontSize: 12,
+                                color: theme.colors.textTertiary,
+                                marginTop: 1,
+                              }}
+                            >
+                              {b.bookingDate
+                                ? `Date: ${b.bookingDate}`
+                                : 'Confirmed Pass'}{' '}
+                              · {b.guestCount || 2} Guests
+                            </Text>
+                          </View>
+                        </View>
 
-                    <View
-                      style={{
-                        flexDirection: 'row',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        paddingTop: 8,
-                        borderTopWidth: 1,
-                        borderTopColor: theme.isDark
-                          ? 'rgba(255,255,255,0.06)'
-                          : 'rgba(0,0,0,0.05)',
-                      }}
-                    >
+                        <View
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 5,
+                            paddingHorizontal: 8,
+                            paddingVertical: 4,
+                            borderRadius: 8,
+                            backgroundColor: statusBg,
+                          }}
+                        >
+                          <View
+                            style={{
+                              width: 6,
+                              height: 6,
+                              borderRadius: 3,
+                              backgroundColor: statusColor,
+                            }}
+                          />
+                          <Text
+                            style={{
+                              color: statusColor,
+                              fontSize: 11,
+                              fontWeight: '700',
+                            }}
+                          >
+                            {statusStr}
+                          </Text>
+                        </View>
+                      </View>
+
+                      {(isDeclined || isCancelled) && (
+                        <View
+                          style={{
+                            paddingHorizontal: 10,
+                            paddingVertical: 6,
+                            borderRadius: 8,
+                            backgroundColor: 'rgba(239, 68, 68, 0.08)',
+                            marginBottom: 8,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              color: '#EF4444',
+                              fontSize: 11,
+                              fontWeight: '600',
+                            }}
+                            numberOfLines={2}
+                          >
+                            {isDeclined ? 'Declined: ' : 'Cancelled: '}
+                            {reason || 'Accommodating dates unavailable'}
+                          </Text>
+                        </View>
+                      )}
+
                       <View
                         style={{
                           flexDirection: 'row',
+                          justifyContent: 'space-between',
                           alignItems: 'center',
-                          gap: 5,
+                          paddingTop: 8,
+                          borderTopWidth: 1,
+                          borderTopColor: theme.isDark
+                            ? 'rgba(255,255,255,0.06)'
+                            : 'rgba(0,0,0,0.05)',
                         }}
                       >
-                        <AppIcon
-                          name="lock"
-                          size={12}
-                          color={theme.colors.textSecondary}
-                        />
-                        <Text
+                        <View
                           style={{
-                            color: theme.colors.textSecondary,
-                            fontSize: 12,
-                            fontWeight: '600',
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 5,
                           }}
                         >
-                          Ref:{' '}
-                          {b.bookingReference ||
-                            `#BK-${b.id?.slice(-4) || '8492'}`}
+                          <AppIcon
+                            name="lock"
+                            size={12}
+                            color={theme.colors.textSecondary}
+                          />
+                          <Text
+                            style={{
+                              color: theme.colors.textSecondary,
+                              fontSize: 12,
+                              fontWeight: '600',
+                            }}
+                          >
+                            Ref:{' '}
+                            {b.bookingReference ||
+                              `#BK-${b.id?.slice(-4) || '8492'}`}
+                          </Text>
+                        </View>
+
+                        <Text
+                          style={{
+                            color: actionColor,
+                            fontSize: 12,
+                            fontWeight: '700',
+                          }}
+                        >
+                          {actionLabel}
                         </Text>
                       </View>
+                    </Card>
+                  </Animated.View>
+                );
+              })}
+            </View>
+          </BookingSection>
+        )}
 
-                      <Text
-                        style={{
-                          color: actionColor,
-                          fontSize: 12,
-                          fontWeight: '700',
-                        }}
-                      >
-                        {actionLabel}
-                      </Text>
-                    </View>
-                  </Card>
+        {/* Flights Section (only shown when flights exist) */}
+        {showFlights && (
+          <BookingSection
+            title="Flights & Air Travel"
+            icon="plane-takeoff"
+            color="#0284C7"
+            count={flights.length}
+            onAdd={() => openWizard('flight')}
+          >
+            <View style={{ gap: 12 }}>
+              {flights.map((f: any, i: number) => (
+                <Animated.View
+                  entering={FadeInDown.delay(i * 30)}
+                  key={f._id || i}
+                >
+                  <FlightCard
+                    flight={f}
+                    onEdit={() => openWizard('flight', f)}
+                    onDelete={() => deleteFlight(f._id)}
+                    onShowQr={setQrPassTarget}
+                  />
                 </Animated.View>
-              );
-            })}
-          </View>
-        </BookingSection>
-      )}
-
-      {/* Flights Section */}
-      <BookingSection
-        title="Flights & Air Travel"
-        icon="plane"
-        color={theme.colors.info}
-        count={flights.length}
-        onAdd={() => openWizard('flight')}
-      >
-        {flights.length === 0 ? (
-          <EmptyState
-            icon="plane"
-            title="No Flights Added"
-            description="Keep your flight boarding passes and routes organized."
-            actionLabel="Add Flight"
-            onAction={() => openWizard('flight')}
-          />
-        ) : (
-          <View style={{ gap: 8 }}>
-            {flights.map((f: any, i: number) => (
-              <Animated.View
-                entering={FadeInDown.delay(i * 30)}
-                key={f._id || i}
-              >
-                <FlightCard
-                  flight={f}
-                  onEdit={() => openWizard('flight', f)}
-                  onDelete={() => deleteFlight(f._id)}
-                />
-              </Animated.View>
-            ))}
-          </View>
+              ))}
+            </View>
+          </BookingSection>
         )}
-      </BookingSection>
 
-      {/* Accommodations Section */}
-      <BookingSection
-        title="Hotels & Stays"
-        icon="hotel"
-        color={theme.colors.warning}
-        count={hotels.length}
-        onAdd={() => openWizard('hotel')}
-      >
-        {hotels.length === 0 ? (
-          <EmptyState
-            icon="hotel"
-            title="No Accommodations"
-            description="Add hotel reservations, villas, or host stays."
-            actionLabel="Add Hotel"
-            onAction={() => openWizard('hotel')}
-          />
-        ) : (
-          <View style={{ gap: 8 }}>
-            {hotels.map((h: any, i: number) => (
-              <Animated.View
-                entering={FadeInDown.delay(i * 30)}
-                key={h._id || i}
-              >
-                <HotelCard
-                  hotel={h}
-                  onEdit={() => openWizard('hotel', h)}
-                  onDelete={() => deleteHotel(h._id)}
-                />
-              </Animated.View>
-            ))}
-          </View>
+        {/* Accommodations Section (only shown when stays exist) */}
+        {showHotels && (
+          <BookingSection
+            title="Hotels & Stays"
+            icon="bed-double"
+            color="#D97706"
+            count={hotels.length}
+            onAdd={() => openWizard('hotel')}
+          >
+            <View style={{ gap: 12 }}>
+              {hotels.map((h: any, i: number) => (
+                <Animated.View
+                  entering={FadeInDown.delay(i * 30)}
+                  key={h._id || i}
+                >
+                  <HotelCard
+                    hotel={h}
+                    onEdit={() => openWizard('hotel', h)}
+                    onDelete={() => deleteHotel(h._id)}
+                    onShowQr={setQrPassTarget}
+                  />
+                </Animated.View>
+              ))}
+            </View>
+          </BookingSection>
         )}
-      </BookingSection>
 
-      {/* Transport Section */}
-      <BookingSection
-        title="Ground & Local Transit"
-        icon="car"
-        color={theme.colors.success}
-        count={transports.length}
-        onAdd={() => openWizard('transport')}
-      >
-        {transports.length === 0 ? (
-          <EmptyState
-            icon="car"
-            title="No Ground Transit"
-            description="Add trains, cabs, ferries, or rental car confirmations."
-            actionLabel="Add Transport"
-            onAction={() => openWizard('transport')}
-          />
-        ) : (
-          <View style={{ gap: 8 }}>
-            {transports.map((t: any, i: number) => (
-              <Animated.View
-                entering={FadeInDown.delay(i * 30)}
-                key={t._id || i}
-              >
-                <TransportCard
-                  transport={t}
-                  onEdit={() => openWizard('transport', t)}
-                  onDelete={() => deleteTransport(t._id)}
-                />
-              </Animated.View>
-            ))}
-          </View>
+        {/* Transport Section (only shown when transit tickets exist) */}
+        {showTransports && (
+          <BookingSection
+            title="Trains & Travel Passes"
+            icon="train-front"
+            color="#0F766E"
+            count={transports.length}
+            onAdd={() => setBookingChooserVisible(true)}
+          >
+            <View style={{ gap: 12 }}>
+              {transports.map((t: any, i: number) => (
+                <Animated.View
+                  entering={FadeInDown.delay(i * 30)}
+                  key={t._id || i}
+                >
+                  <TransportCard
+                    transport={t}
+                    onEdit={() => openWizard('transport', t)}
+                    onDelete={() => deleteTransport(t._id)}
+                    onShowQr={setQrPassTarget}
+                  />
+                </Animated.View>
+              ))}
+            </View>
+          </BookingSection>
         )}
-      </BookingSection>
-    </Animated.View>
-  );
+      </Animated.View>
+    );
+  };
 
   // 4. PACKING & TASKS VIEW
   const renderPacking = () => {
@@ -4011,6 +4294,140 @@ export default function PlannerTab({
           {contentBody}
         </View>
       )}
+
+      {/* Booking Type Chooser BottomSheet */}
+      <BottomSheet
+        visible={bookingChooserVisible}
+        onClose={() => setBookingChooserVisible(false)}
+        title="Add Booking or Ticket"
+        subtitle="Choose which type of entry you want to add"
+        snapPoints={['64%', '82%']}
+        scrollable
+      >
+        <View
+          style={{
+            flexDirection: 'row',
+            flexWrap: 'wrap',
+            gap: 10,
+            paddingBottom: 16,
+          }}
+        >
+          {BOOKING_CHOOSER_OPTIONS.map(opt => (
+            <Pressable
+              key={opt.id}
+              onPress={() => {
+                haptics.light();
+                handleSelectBookingOption(opt);
+              }}
+              style={({ pressed }) => ({
+                width: '48%',
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 10,
+                padding: 12,
+                borderRadius: 14,
+                borderWidth: 1,
+                borderColor: theme.colors.border,
+                backgroundColor: theme.colors.surfaceElevated,
+                opacity: pressed ? 0.78 : 1,
+              })}
+            >
+              <View
+                style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: 10,
+                  backgroundColor: `${opt.accent}1A`,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <AppIcon name={opt.icon as any} size={17} color={opt.accent} />
+              </View>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text
+                  style={{
+                    fontSize: 13,
+                    fontWeight: '700',
+                    color: theme.colors.textPrimary,
+                  }}
+                  numberOfLines={1}
+                >
+                  {opt.label}
+                </Text>
+                <Text
+                  style={{
+                    fontSize: 10.5,
+                    color: theme.colors.textSecondary,
+                    marginTop: 1,
+                  }}
+                  numberOfLines={1}
+                >
+                  {opt.subtitle}
+                </Text>
+              </View>
+            </Pressable>
+          ))}
+        </View>
+      </BottomSheet>
+
+      {/* Digital Ticket QR Pass BottomSheet */}
+      <BottomSheet
+        visible={Boolean(qrPassTarget)}
+        onClose={() => setQrPassTarget(null)}
+        title={qrPassTarget?.title || 'Digital Pass'}
+        subtitle={qrPassTarget?.subtitle}
+        snapPoints={['58%']}
+      >
+        {qrPassTarget ? (
+          <View
+            style={{
+              alignItems: 'center',
+              gap: 14,
+              paddingVertical: 12,
+            }}
+          >
+            <View
+              style={{
+                backgroundColor: '#FFFFFF',
+                padding: 16,
+                borderRadius: 18,
+                borderWidth: 1,
+                borderColor: theme.colors.border,
+              }}
+            >
+              <TicketQrSvg code={qrPassTarget.code} size={168} />
+            </View>
+            <TicketBarcodeSvg
+              code={qrPassTarget.code}
+              color={theme.colors.textPrimary}
+              width={210}
+              height={32}
+            />
+            <View
+              style={{
+                paddingHorizontal: 12,
+                paddingVertical: 5,
+                borderRadius: 999,
+                backgroundColor: theme.colors.surfaceElevated,
+                borderWidth: 1,
+                borderColor: theme.colors.border,
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 12,
+                  fontWeight: '700',
+                  color: theme.colors.textPrimary,
+                  fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+                }}
+              >
+                REF: {qrPassTarget.code}
+              </Text>
+            </View>
+          </View>
+        ) : null}
+      </BottomSheet>
 
       {/* Modal Wizard Form */}
       {wizardConfig && (

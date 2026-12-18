@@ -50,9 +50,11 @@ export const settlementsApi = {
   disputePayment: async (
     tripId: string,
     transactionId: string,
+    reason = 'Payment disputed by participant',
   ): Promise<ApiResponse<{ settlement: ISettlement }>> => {
     return apiClient.post(`/settlements/trip/${tripId}/dispute`, {
       transactionId,
+      reason,
     });
   },
 

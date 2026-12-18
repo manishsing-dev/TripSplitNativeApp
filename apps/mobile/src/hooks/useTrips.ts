@@ -306,8 +306,12 @@ export function useCreateTrip() {
       data: any;
     }) => {
       // 1. Create trip locally in SQLite first (offline-first)
-      const localTrip = await tripRepository.createTripLocally(data, false);
-      const clientOpId = (localTrip as any).clientOperationId;
+      const localTrip = await tripRepository.createTripLocally(
+        data,
+        false,
+        template,
+      );
+      const clientOpId = localTrip.clientOperationId;
 
       let parsedTrip: any = null;
       if (localTrip.rawJson) {

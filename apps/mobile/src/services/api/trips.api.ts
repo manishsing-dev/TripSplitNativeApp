@@ -1,3 +1,4 @@
+import { operationKey } from './operationKey';
 import apiClient, { ApiResponse, PaginatedResponse } from './client';
 import { ITrip } from '../../types/trip.types';
 import { IContact, ITravelPlan } from '../../types/travelPlan.types';
@@ -15,11 +16,19 @@ export const tripsApi = {
     template: string,
     data: any,
   ): Promise<ApiResponse<{ trip: ITrip }>> => {
-    return apiClient.post(`/trips/template/${template}`, data);
+    return apiClient.post(
+      `/trips/template/${template}`,
+      data,
+      operationKey(data?.clientOperationId),
+    );
   },
 
   create: async (data: any): Promise<ApiResponse<{ trip: ITrip }>> => {
-    return apiClient.post('/trips', data);
+    return apiClient.post(
+      '/trips',
+      data,
+      operationKey(data?.clientOperationId),
+    );
   },
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -55,20 +64,30 @@ export const tripsApi = {
   updateTrip: async (
     tripId: string,
     data: any,
+    operationId?: string,
   ): Promise<ApiResponse<{ trip: ITrip }>> => {
-    return apiClient.patch(`/trips/${tripId}`, data);
+    return apiClient.patch(`/trips/${tripId}`, data, operationKey(operationId));
   },
 
-  archiveTrip: async (tripId: string): Promise<ApiResponse<void>> => {
-    return apiClient.delete(`/trips/${tripId}`);
+  archiveTrip: async (
+    tripId: string,
+    operationId?: string,
+  ): Promise<ApiResponse<void>> => {
+    return apiClient.delete(`/trips/${tripId}`, operationKey(operationId));
   },
 
   unarchiveTrip: async (tripId: string): Promise<ApiResponse<void>> => {
     return apiClient.post(`/trips/${tripId}/unarchive`);
   },
 
-  deleteTripPermanent: async (tripId: string): Promise<ApiResponse<void>> => {
-    return apiClient.delete(`/trips/${tripId}/permanent`);
+  deleteTripPermanent: async (
+    tripId: string,
+    operationId?: string,
+  ): Promise<ApiResponse<void>> => {
+    return apiClient.delete(
+      `/trips/${tripId}/permanent`,
+      operationKey(operationId),
+    );
   },
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -99,16 +118,26 @@ export const tripsApi = {
   addStop: async (
     tripId: string,
     data: any,
+    operationId?: string,
   ): Promise<ApiResponse<{ stop: any; trip: ITrip }>> => {
-    return apiClient.post(`/trips/${tripId}/stops`, data);
+    return apiClient.post(
+      `/trips/${tripId}/stops`,
+      data,
+      operationKey(operationId),
+    );
   },
 
   updateStop: async (
     tripId: string,
     stopId: string,
     data: any,
+    operationId?: string,
   ): Promise<ApiResponse<{ stop: any }>> => {
-    return apiClient.patch(`/trips/${tripId}/stops/${stopId}`, data);
+    return apiClient.patch(
+      `/trips/${tripId}/stops/${stopId}`,
+      data,
+      operationKey(operationId),
+    );
   },
 
   updateStopRate: async (
@@ -129,8 +158,12 @@ export const tripsApi = {
   deleteStop: async (
     tripId: string,
     stopId: string,
+    operationId?: string,
   ): Promise<ApiResponse<void>> => {
-    return apiClient.delete(`/trips/${tripId}/stops/${stopId}`);
+    return apiClient.delete(
+      `/trips/${tripId}/stops/${stopId}`,
+      operationKey(operationId),
+    );
   },
 
   // ───────────────────────────────────────────────────────────────────────────

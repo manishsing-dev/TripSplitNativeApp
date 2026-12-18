@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AppState, AppStateStatus, Platform } from 'react-native';
 import { showToast } from '../utils/toast';
@@ -70,10 +70,24 @@ const queryClient = new QueryClient({
 
 AppState.addEventListener('change', (state: AppStateStatus) => {
   if (state === 'active' && Platform.OS !== 'web') {
-    // Refetch active queries when app comes to foreground on mobile
-    queryClient.refetchQueries({
-      predicate: query => query.state.data !== undefined,
-    });
+    const isAuthenticated = (() => {
+      try {
+        // Lazy require avoids pulling native/firebase modules when importing QueryProvider in tests
+        return Boolean(
+          require('../stores/auth.store').useAuthStore.getState()
+            .isAuthenticated,
+        );
+      } catch {
+        return true;
+      }
+    })();
+    if (isAuthenticated) {
+      // Only refetch active, stale queries on foreground resume
+      queryClient.refetchQueries({
+        type: 'active',
+        stale: true,
+      });
+    }
   }
 });
 
@@ -86,6 +100,20 @@ interface QueryProviderProps {
 }
 
 export function QueryProvider({ children }: QueryProviderProps) {
+  useEffect(() => {
+    try {
+      const { registerSessionResetListener } = require('../stores/auth.store');
+      if (typeof registerSessionResetListener === 'function') {
+        return registerSessionResetListener(() => {
+          queryClient.clear();
+        });
+      }
+    } catch {
+      // Ignore if auth store cannot be loaded in isolated test environments
+    }
+    return undefined;
+  }, []);
+
   return (
     <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   );

@@ -1,3 +1,7 @@
+import {
+  spendingGroups,
+  dashboardMoney,
+} from '../../formatters/dashboardBalances';
 import React, { useMemo, useState, useCallback } from 'react';
 import {
   View,
@@ -1056,18 +1060,12 @@ export function FinanceAnalytics({
   // ─── Line Chart Data (Daily) ───
   const lineChartData = useMemo(() => {
     if (!dashboardData) return null;
-    const transactions = dashboardData?.recentTransactions || [];
-    const expenses = transactions.filter((t: any) =>
-      ['expense', 'trip_expense', 'settlement_paid'].includes(t.type),
-    );
-
     const dailyTotals: Record<string, number> = {};
-    expenses.forEach((t: any) => {
-      const day = new Date(t.date).getDate().toString();
-      const amount = isDataCorrupted(t.amount) ? 0 : t.amount;
-      dailyTotals[day] = (dailyTotals[day] || 0) + amount;
-    });
-
+    for (const row of analyticsData?.dailyTrend ?? []) {
+      if (Number.isFinite(row.amount))
+        dailyTotals[String(Number(row.date.slice(-2)))] = row.amount;
+    }
+    if (!Object.keys(dailyTotals).length) return null;
     const days = Object.keys(dailyTotals).sort(
       (a, b) => parseInt(a) - parseInt(b),
     );
@@ -1099,7 +1097,7 @@ export function FinanceAnalytics({
         },
       ],
     };
-  }, [dashboardData, theme]);
+  }, [dashboardData, theme, analyticsData]);
 
   // ─── Bar Chart Data ───
   const barChartData = useMemo(() => {
@@ -1227,17 +1225,107 @@ export function FinanceAnalytics({
   }
 
   // ─── Corrupted Data State ───
-  if (!dashboardData) {
+  if (!dashboardData || !analyticsData || !trendsData) {
     return (
       <View style={styles.loadingContainer}>
         <EmptyState
           icon="alert-triangle"
-          title="Data Error"
-          description="The current data exceeds visual limits. Please refresh or contact support."
+          title="Analytics unavailable"
+          description="Check your connection and refresh to load the report."
           actionLabel="Refresh"
           onAction={onRefresh}
         />
       </View>
+    );
+  }
+
+  const groups = spendingGroups(analyticsData, trendsData);
+  const budgetCurrency = dashboardData.monthlyOverview?.currency;
+  if (
+    groups.some(row => row.currency !== 'INR') ||
+    (budgetCurrency && budgetCurrency !== 'INR')
+  ) {
+    return (
+      <ScrollView
+        contentContainerStyle={{ padding: 16, gap: 16 }}
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
+        }
+      >
+        <Typography variant="h3" color="textPrimary">
+          Spending by currency
+        </Typography>
+        <CategoryFilterTabBar
+          categories={categories}
+          selectedCategory={selectedCategory}
+          onSelect={setSelectedCategory}
+        />
+        {!groups.length && (
+          <Typography variant="bodySm" color="textSecondary">
+            No expenses for this selection.
+          </Typography>
+        )}
+        {groups.map(({ currency, summary, months }) => (
+          <View
+            key={currency}
+            style={{
+              padding: 16,
+              gap: 10,
+              borderRadius: 16,
+              backgroundColor: theme.colors.surface,
+            }}
+          >
+            <Typography variant="h3" color="textPrimary">
+              {currency}
+            </Typography>
+            {summary?.overview ? (
+              <>
+                <Typography variant="bodySm" color="textPrimary">
+                  Last 30 days ·{' '}
+                  {dashboardMoney(summary.overview.totalSpent, currency)}
+                </Typography>
+                <Typography variant="caption" color="textSecondary">
+                  {summary.overview.transactionCount} transactions · Daily
+                  average{' '}
+                  {dashboardMoney(summary.overview.averageDaily, currency)}
+                </Typography>
+                {summary.categoryDistribution?.map(row => (
+                  <Typography
+                    key={row.category}
+                    variant="bodySm"
+                    color="textPrimary"
+                  >
+                    {row.category} · {dashboardMoney(row.amount, currency)}
+                  </Typography>
+                ))}
+                {summary.paymentMethods?.map(row => (
+                  <Typography
+                    key={row.method}
+                    variant="caption"
+                    color="textSecondary"
+                  >
+                    {row.method} · {dashboardMoney(row.amount, currency)}
+                  </Typography>
+                ))}
+              </>
+            ) : (
+              <Typography variant="bodySm" color="textSecondary">
+                No spending in the last 30 days.
+              </Typography>
+            )}
+            {months.length > 0 && (
+              <Typography variant="caption" color="textSecondary">
+                Monthly spending
+              </Typography>
+            )}
+            {months.map(row => (
+              <Typography key={row.month} variant="bodySm" color="textPrimary">
+                {row.month} · {dashboardMoney(row.total, currency)}
+              </Typography>
+            ))}
+          </View>
+        ))}
+      </ScrollView>
     );
   }
 

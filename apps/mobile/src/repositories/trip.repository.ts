@@ -178,7 +178,8 @@ export class TripRepository {
       }>;
     },
     autoSync: boolean = true,
-  ): Promise<LocalTrip> {
+    template?: string,
+  ): Promise<LocalTrip & { clientOperationId: string }> {
     if (__DEV__)
       console.log('[SYNC:TRIP_CREATE_START]', { title: input.title });
 
@@ -271,21 +272,24 @@ export class TripRepository {
     };
 
     // Clean payload for the server: no client _id, no internal minor units
-    const queuePayload = {
-      title: input.title,
-      description: input.description,
-      coverImage: input.coverImage,
-      startDate: input.startDate || now,
-      endDate: input.endDate || now,
-      baseCurrency: currency,
-      totalBudget: input.totalBudget,
-      defaultSplitMethod: input.defaultSplitMethod,
-      allowAnyPayer: (input as any).allowAnyPayer,
-      memberIds: (input as any).memberIds,
-      status: input.status || 'planning',
-      initialStop: input.initialStop,
-      clientOperationId,
-    };
+    // Direct requests and retries must have identical route and body fingerprints.
+    const queuePayload = !autoSync
+      ? { ...input, clientOperationId, _queuedTemplate: template }
+      : {
+          title: input.title,
+          description: input.description,
+          coverImage: input.coverImage,
+          startDate: input.startDate || now,
+          endDate: input.endDate || now,
+          baseCurrency: currency,
+          totalBudget: input.totalBudget,
+          defaultSplitMethod: input.defaultSplitMethod,
+          allowAnyPayer: (input as any).allowAnyPayer,
+          memberIds: (input as any).memberIds,
+          status: input.status || 'planning',
+          initialStop: input.initialStop,
+          clientOperationId,
+        };
 
     // Save + enqueue must succeed together. If enqueue fails, roll the local trip
     // back so we never leave a PENDING trip that nothing will ever sync.
@@ -328,7 +332,7 @@ export class TripRepository {
         .catch((e: unknown) => warn('[SYNC:AUTO_SYNC_FAILED]', e));
     }
 
-    return localTrip;
+    return { ...localTrip, clientOperationId };
   }
 
   // ==================================================================

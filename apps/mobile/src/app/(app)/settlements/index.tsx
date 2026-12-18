@@ -24,6 +24,7 @@ import { useTheme } from '../../../providers/ThemeProvider';
 import { useAuthStore } from '../../../stores/auth.store';
 import { useMySettlements } from '../../../hooks';
 import { formatCompactCurrency } from '../../../formatters/currency';
+import { settlementBalances } from '../../../formatters/settlementBalances';
 import { haptics } from '../../../utils/haptics';
 import type { Theme } from '../../../theme';
 
@@ -53,6 +54,7 @@ interface SettlementUI {
 
 interface SummaryUI {
   totalNetFormatted: string;
+  currency: string;
   isPositiveNet: boolean;
   totalReceivableFormatted: string;
   totalPayableFormatted: string;
@@ -130,12 +132,13 @@ function mapSettlementToUI(
   };
 }
 
-function mapSummaryToUI(summary: any, baseCurrency: string = 'INR'): SummaryUI {
-  const receivable = summary?.totalReceivable || 0;
-  const payable = summary?.totalOwed || 0;
+function mapSummaryToUI(summary: any, baseCurrency: string): SummaryUI {
+  const receivable = summary.totalReceivable;
+  const payable = summary.totalOwed;
   const net = receivable - payable;
 
   return {
+    currency: baseCurrency,
     totalNetFormatted: formatCompactCurrency(Math.abs(net), baseCurrency),
     isPositiveNet: net >= 0,
     totalReceivableFormatted: formatCompactCurrency(receivable, baseCurrency),
@@ -329,7 +332,7 @@ function NetPositionHero({ ui }: { ui: SummaryUI }) {
         </View>
       </View>
 
-      <Text style={styles.heroLabel}>Net Position</Text>
+      <Text style={styles.heroLabel}>Net Position · {ui.currency}</Text>
 
       <View style={styles.heroAmountRow}>
         <Text
@@ -432,12 +435,7 @@ export default function GlobalSettlementsScreen() {
   const data = (response as any)?.data || response || {};
   const transactions: any[] = data?.transactions || [];
   const summaryData = data?.summary || {};
-  const primaryCurrency = transactions[0]?.baseCurrency || 'INR';
-
-  const summaryUI = useMemo(
-    () => mapSummaryToUI(summaryData, primaryCurrency),
-    [summaryData, primaryCurrency],
-  );
+  const balances = settlementBalances(summaryData, transactions);
 
   const { receivableUI, payableUI } = useMemo(() => {
     const receivableList: SettlementUI[] = [];
@@ -648,7 +646,22 @@ export default function GlobalSettlementsScreen() {
           >
             {/* ── LEFT COLUMN: NET POSITION & SEGMENT TABS ── */}
             <View style={[styles.bentoCol, isDesktop && { flex: 1.1 }]}>
-              <NetPositionHero ui={summaryUI} />
+              {balances.map(balance => (
+                <NetPositionHero
+                  key={balance.currency}
+                  ui={mapSummaryToUI(
+                    balances.length === 1
+                      ? { ...summaryData, ...balance }
+                      : balance,
+                    balance.currency,
+                  )}
+                />
+              ))}
+              {!balances.length && transactions.length > 0 && (
+                <Text style={{ color: theme.colors.textSecondary }}>
+                  Balance breakdown unavailable
+                </Text>
+              )}
               <PremiumSegmentedControl
                 activeTab={activeTab}
                 onTabChange={setActiveTab}

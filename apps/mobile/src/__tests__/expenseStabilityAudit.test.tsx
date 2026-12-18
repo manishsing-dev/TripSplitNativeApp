@@ -1,4 +1,10 @@
 import React from 'react';
+
+jest.mock('../db/sessionEpoch', () => ({
+  ...jest.requireActual('../db/sessionEpoch'),
+  getSessionEpoch: () => 1,
+  hasSyncAccount: () => true,
+}));
 import { act, renderHook, waitFor } from '@testing-library/react-native';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
@@ -617,13 +623,19 @@ describe('TripSplit Stability, Validation & Sync Regression Suite', () => {
 
       const firstPass = await engine.pushPendingChanges(true);
       expect(archiveTripSpy).toHaveBeenCalledTimes(1);
-      expect(archiveTripSpy).toHaveBeenCalledWith('trip_del_1');
+      expect(archiveTripSpy).toHaveBeenCalledWith(
+        'trip_del_1',
+        tripDelOp.clientOperationId,
+      );
       expect(spyMarkFailed).toHaveBeenCalledWith(
         tripDelOp.id,
         0,
         'Service unavailable',
       );
-      expect(archiveExpSpy).toHaveBeenCalledWith('exp_del_1');
+      expect(archiveExpSpy).toHaveBeenCalledWith(
+        'exp_del_1',
+        expDelOp.clientOperationId,
+      );
       expect(spyMarkSuccess).toHaveBeenCalledWith(expDelOp.id);
       expect(firstPass.pushedCount).toBe(1);
 

@@ -1,3 +1,4 @@
+import { currencyLines } from '../../formatters/dashboardBalances';
 // components/friends/PremiumFriendCard.tsx
 import React, { useMemo } from 'react';
 import { View, Text, StyleSheet, Pressable, Platform } from 'react-native';
@@ -24,7 +25,7 @@ export function PremiumFriendCard({
   const styles = useMemo(() => createStyles(theme), [theme]);
 
   const balance = Number(friend.settlementBalance || 0);
-  const hasBalance = balance !== 0;
+  const hasBalance = balance !== 0 || friend.settlementBalance == null;
   const isOwed = balance > 0;
 
   return (
@@ -132,7 +133,7 @@ export function PremiumFriendCard({
                   { color: isOwed ? '#059669' : '#DC2626' },
                 ]}
               >
-                {isOwed ? '+' : '−'}₹{Math.abs(balance).toLocaleString('en-IN')}
+                {currencyLines(friend, 'settlementBalance')}
               </Text>
             </View>
           ) : (

@@ -15,6 +15,35 @@ export const queryKeys = {
     profile: ['users', 'profile'] as const,
   },
 
+  // Dashboard
+  dashboard: {
+    all: ['dashboard'] as const,
+    full: (filters?: Record<string, any>) =>
+      filters && Object.keys(filters).length > 0
+        ? (['dashboard', filters] as const)
+        : (['dashboard'] as const),
+    summary: (filters?: Record<string, any>) =>
+      filters && Object.keys(filters).length > 0
+        ? (['dashboard', 'summary', filters] as const)
+        : (['dashboard', 'summary'] as const),
+    balances: (filters?: Record<string, any>) =>
+      filters && Object.keys(filters).length > 0
+        ? (['dashboard', 'balances', filters] as const)
+        : (['dashboard', 'balances'] as const),
+    trips: (filters?: Record<string, any>) =>
+      filters && Object.keys(filters).length > 0
+        ? (['dashboard', 'trips', filters] as const)
+        : (['dashboard', 'trips'] as const),
+    analytics: (filters?: Record<string, any>) =>
+      filters && Object.keys(filters).length > 0
+        ? (['dashboard', 'analytics', filters] as const)
+        : (['dashboard', 'analytics'] as const),
+    actions: (filters?: Record<string, any>) =>
+      filters && Object.keys(filters).length > 0
+        ? (['dashboard', 'actions', filters] as const)
+        : (['dashboard', 'actions'] as const),
+  },
+
   // Trips
   trips: {
     all: ['trips'] as const,

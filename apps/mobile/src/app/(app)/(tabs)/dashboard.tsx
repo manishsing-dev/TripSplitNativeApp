@@ -1,3 +1,4 @@
+import { dashboardBalances } from '../../../formatters/dashboardBalances';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   View,
@@ -19,12 +20,7 @@ import Animated, { FadeInDown, FadeInUp } from 'react-native-reanimated';
 
 import { useQueryClient } from '@tanstack/react-query';
 import GlobalLoader from '../../../components/common/GlobalLoader';
-import {
-  useDashboardActions,
-  useDashboardAnalytics,
-  useDashboardBalances,
-  useDashboardTrips,
-} from '../../../hooks/useDashboard';
+import { useDashboard } from '../../../hooks/useDashboard';
 import { dashboardApi } from '../../../services/api/dashboard.api';
 import { queryKeys } from '../../../hooks/queryKeys';
 import { useTheme } from '../../../providers/ThemeProvider';
@@ -380,6 +376,42 @@ function ExecutiveBalanceCard({
   );
 }
 
+const CONSOLIDATED_DASHBOARD_PARAMS = {
+  sections: 'balances,trips,analytics,actions',
+} as const;
+
+interface TrendEntryInput {
+  month?: string;
+  monthName?: string;
+  total?: number;
+}
+
+function buildSixMonthTrend(
+  entries: TrendEntryInput[],
+): Array<{ label: string; value: number }> {
+  const byMonthKey = new Map<string, number>();
+  for (const item of entries) {
+    if (item.month) {
+      byMonthKey.set(String(item.month).slice(0, 7), Number(item.total || 0));
+    }
+  }
+
+  const now = new Date();
+  const points: Array<{ label: string; value: number }> = [];
+  for (let offset = 5; offset >= 0; offset -= 1) {
+    const dt = new Date(now.getFullYear(), now.getMonth() - offset, 1);
+    const yyyy = dt.getFullYear();
+    const mm = String(dt.getMonth() + 1).padStart(2, '0');
+    const key = `${yyyy}-${mm}`;
+    const label = dt.toLocaleString('en-US', { month: 'short' });
+    points.push({
+      label,
+      value: byMonthKey.get(key) ?? 0,
+    });
+  }
+  return points;
+}
+
 function TripCardHorizontal({
   trip,
   onPress,
@@ -391,12 +423,42 @@ function TripCardHorizontal({
 }) {
   const theme = useTheme();
   const dateRange = formatDateRange(trip.startDate, trip.endDate);
-  const daysLeft =
+  const rawDaysLeft =
     trip.daysLeft ??
-    Math.ceil(
-      (new Date(trip.endDate).getTime() - Date.now()) / (1000 * 60 * 60 * 24),
-    );
-  const isEnded = isRecent || daysLeft <= 0;
+    (trip.endDate
+      ? Math.ceil(
+          (new Date(trip.endDate).getTime() - Date.now()) /
+            (1000 * 60 * 60 * 24),
+        )
+      : undefined);
+  const daysLeft =
+    typeof rawDaysLeft === 'number' && Number.isFinite(rawDaysLeft)
+      ? rawDaysLeft
+      : undefined;
+  const rawStatus = String(trip.status || '').toLowerCase();
+  const isPlanning = rawStatus === 'planning' || rawStatus === 'planned';
+  const isEnded =
+    Boolean(isRecent) ||
+    rawStatus === 'completed' ||
+    rawStatus === 'archived' ||
+    (typeof daysLeft === 'number' && daysLeft < 0);
+  const badgeLabel = isEnded
+    ? 'Completed'
+    : isPlanning
+      ? 'Planning'
+      : daysLeft === 0
+        ? 'Last day'
+        : typeof daysLeft === 'number'
+          ? `${daysLeft}d left`
+          : 'Active';
+  const badgeVariant = isEnded
+    ? 'neutral'
+    : isPlanning
+      ? 'info'
+      : typeof daysLeft === 'number' && daysLeft <= 3
+        ? 'warning'
+        : 'success';
+  const tripCurrency = trip.baseCurrency || 'INR';
   const memberAvatars = (trip.memberPreviews || [])
     .map((m: any) => m.photoURL || '')
     .filter(Boolean);
@@ -436,18 +498,7 @@ function TripCardHorizontal({
         />
 
         <View style={tripStyles(theme).badge}>
-          <Badge
-            label={
-              isEnded
-                ? 'Completed'
-                : daysLeft === 0
-                  ? 'Last day'
-                  : `${daysLeft}d left`
-            }
-            variant={
-              isEnded ? 'neutral' : daysLeft <= 3 ? 'warning' : 'success'
-            }
-          />
+          <Badge label={badgeLabel} variant={badgeVariant} />
         </View>
 
         <View style={tripStyles(theme).imageOverlay}>
@@ -477,9 +528,23 @@ function TripCardHorizontal({
               tripStyles(theme).statValue,
               { color: theme.colors.textPrimary },
             ]}
+            numberOfLines={1}
           >
-            ₹{(trip.totalSpent || 0).toLocaleString('en-IN')}
+            {safeFormatCurrency(trip.totalSpent || 0, tripCurrency)}
           </Text>
+          {Number(trip.totalBudget || 0) > 0 ? (
+            <Text
+              style={{
+                fontSize: 10,
+                fontWeight: '600',
+                color: theme.colors.textTertiary,
+                marginTop: 1,
+              }}
+              numberOfLines={1}
+            >
+              of {safeFormatCurrency(trip.totalBudget, tripCurrency)}
+            </Text>
+          ) : null}
         </View>
 
         <View
@@ -522,9 +587,11 @@ function TripCardHorizontal({
 
 function ExpenseRow({
   expense,
+  currency = 'INR',
   onPress,
 }: {
   expense: any;
+  currency?: string;
   onPress: () => void;
 }) {
   const theme = useTheme();
@@ -598,6 +665,7 @@ function ExpenseRow({
 
       <AmountText
         amount={expense.amountBase || expense.amountLocal || 0}
+        currency={expense.baseCurrency || expense.currency || currency}
         showSign={isYouPaid}
         polarity={isYouPaid ? 'positive' : 'neutral'}
         variant="body"
@@ -606,7 +674,13 @@ function ExpenseRow({
   );
 }
 
-function CategoryBreakdown({ categories }: { categories: any[] }) {
+function CategoryBreakdown({
+  categories,
+  currency = 'INR',
+}: {
+  categories: any[];
+  currency?: string;
+}) {
   const theme = useTheme();
 
   return (
@@ -655,6 +729,7 @@ function CategoryBreakdown({ categories }: { categories: any[] }) {
                   </Text>
                   <AmountText
                     amount={cat.totalAmount || 0}
+                    currency={currency}
                     polarity="neutral"
                     variant="caption"
                   />
@@ -680,10 +755,22 @@ function PendingActions({ actions }: { actions: any[] }) {
 
   if (!actions || actions.length === 0) return null;
 
-  const getRoute = (actionType: string) => {
-    switch (actionType) {
-      case 'view_settlements':
-        return '/(app)/settlements';
+  const getRoute = (action: {
+    actionType?: string;
+    actionData?: { tab?: string; filter?: string };
+  }) => {
+    switch (action.actionType) {
+      case 'view_settlements': {
+        const requestedTab = action.actionData?.tab;
+        if (
+          requestedTab === 'payable' ||
+          requestedTab === 'receivable' ||
+          requestedTab === 'pending'
+        ) {
+          return `/(app)/settlements?tab=${requestedTab}`;
+        }
+        return '/(app)/settlements?tab=pending';
+      }
       case 'view_you_owe':
         return '/(app)/settlements?tab=payable';
       case 'view_analytics':
@@ -692,8 +779,12 @@ function PendingActions({ actions }: { actions: any[] }) {
         return '/(app)/friends';
       case 'view_invitations':
         return '/(app)/requests';
-      case 'view_trips':
-        return '/(app)/(tabs)/home';
+      case 'view_trips': {
+        const filterParam = action.actionData?.filter;
+        return filterParam
+          ? `/(app)/(tabs)/home?filter=${encodeURIComponent(filterParam)}&status=active`
+          : '/(app)/(tabs)/home';
+      }
       case 'view_bills':
       case 'view_goals':
         return '/(app)/finance';
@@ -714,7 +805,7 @@ function PendingActions({ actions }: { actions: any[] }) {
         {actions.map((action, i) => (
           <Pressable
             key={i}
-            onPress={() => router.push(getRoute(action.actionType) as any)}
+            onPress={() => router.push(getRoute(action) as any)}
             style={({ pressed }) => [
               actionStyles(theme).item,
               pressed && { opacity: 0.8 },
@@ -796,80 +887,93 @@ export default function DashboardScreen() {
 
   const journey = useUserJourneyState();
   const greeting = getGreeting();
-  const balancesQuery = useDashboardBalances();
-  const tripsQuery = useDashboardTrips();
-  const analyticsQuery = useDashboardAnalytics();
-  const actionsQuery = useDashboardActions();
+  const dashboardQuery = useDashboard(CONSOLIDATED_DASHBOARD_PARAMS);
 
-  const unwrap = (raw: any) => raw?.data || raw || {};
-  const balancesData = unwrap(balancesQuery.data);
-  const tripsData = unwrap(tripsQuery.data);
-  const analyticsData = unwrap(analyticsQuery.data);
-  const actionsData = unwrap(actionsQuery.data);
+  const rawDashboard = dashboardQuery.data as any;
+  const dData = rawDashboard?.data || rawDashboard || {};
 
-  const balances = balancesData?.balances || {};
-  const monthlyTrend = analyticsData?.monthlyTrend || [];
-  const categories = analyticsData?.categories || [];
-  const activeTrips = tripsData?.activeTrips || [];
-  const recentlyCompleted = tripsData?.recentlyCompleted || [];
-  const recentExpenses = analyticsData?.recentExpenses || [];
-  const pendingActions = actionsData?.pendingActions || [];
-  const quickStats = tripsData?.quickStats || {};
+  const balances = dData?.balances || {};
+  const monthlyTrend = Array.isArray(dData?.monthlyTrend)
+    ? dData.monthlyTrend
+    : [];
+  const categories = Array.isArray(dData?.categories) ? dData.categories : [];
+  const activeTrips = Array.isArray(dData?.activeTrips)
+    ? dData.activeTrips
+    : [];
+  const upcomingTrips = Array.isArray(dData?.upcomingTrips)
+    ? dData.upcomingTrips
+    : [];
+  const recentlyCompleted = Array.isArray(dData?.recentlyCompleted)
+    ? dData.recentlyCompleted
+    : [];
+  const recentExpenses = Array.isArray(dData?.recentExpenses)
+    ? dData.recentExpenses
+    : [];
+  const pendingActions = Array.isArray(dData?.pendingActions)
+    ? dData.pendingActions
+    : [];
+  const quickStats = dData?.quickStats || {};
 
-  const totalOwed = balances?.totalOwed || 0;
-  const totalLent = balances?.totalLent || 0;
-  const netBalance = balances?.netBalance || 0;
-  const baseCurrency = balances?.baseCurrency || 'INR';
+  const balanceRows = dashboardBalances(balances);
+  const baseCurrency =
+    balanceRows.length === 1 ? balanceRows[0].baseCurrency : 'INR';
+
+  const visibleTrips =
+    activeTrips.length > 0
+      ? activeTrips
+      : upcomingTrips.length > 0
+        ? upcomingTrips
+        : recentlyCompleted;
+  const tripsSectionTitle =
+    activeTrips.length > 0
+      ? 'Active Expeditions'
+      : upcomingTrips.length > 0
+        ? 'Planned Trips'
+        : 'Recent Trips';
+  const showingRecentTrips =
+    activeTrips.length === 0 && upcomingTrips.length === 0;
 
   const queryClient = useQueryClient();
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     haptics.light();
-    const [balRes, tripsRes, actionsRes, analyticsRes] =
+    try {
+      const response = await dashboardApi.getDashboard({
+        ...CONSOLIDATED_DASHBOARD_PARAMS,
+        refresh: '1',
+      });
+      if (response?.data !== undefined) {
+        queryClient.setQueryData(
+          queryKeys.dashboard.full(CONSOLIDATED_DASHBOARD_PARAMS),
+          response.data,
+        );
+        queryClient.setQueryData(queryKeys.dashboard.full(), response.data);
+      }
       await Promise.allSettled([
-        dashboardApi.getBalances({ refresh: '1' }),
-        dashboardApi.getTrips({ refresh: '1' }),
-        dashboardApi.getActions({ refresh: '1' }),
-        dashboardApi.getAnalytics({ refresh: '1' }),
+        queryClient.refetchQueries({
+          queryKey: queryKeys.trips.all,
+          type: 'active',
+        }),
+        queryClient.refetchQueries({
+          queryKey: ['balances'],
+          type: 'active',
+        }),
+        queryClient.refetchQueries({
+          queryKey: ['finance', 'overview'],
+          type: 'active',
+        }),
       ]);
-    if (balRes.status === 'fulfilled') {
-      queryClient.setQueryData(
-        ['dashboard', 'balances', undefined],
-        balRes.value.data,
-      );
+    } catch {
+      await dashboardQuery.refetch();
+    } finally {
+      setRefreshing(false);
     }
-    if (tripsRes.status === 'fulfilled') {
-      queryClient.setQueryData(
-        ['dashboard', 'trips', undefined],
-        tripsRes.value.data,
-      );
-    }
-    if (actionsRes.status === 'fulfilled') {
-      queryClient.setQueryData(
-        ['dashboard', 'actions', undefined],
-        actionsRes.value.data,
-      );
-    }
-    if (analyticsRes.status === 'fulfilled') {
-      queryClient.setQueryData(
-        ['dashboard', 'analytics', undefined],
-        analyticsRes.value.data,
-      );
-    }
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: queryKeys.trips.all }),
-      queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
-      queryClient.invalidateQueries({ queryKey: ['balances'] }),
-      queryClient.invalidateQueries({ queryKey: ['finance', 'overview'] }),
-    ]);
-    setRefreshing(false);
-  }, [queryClient]);
+  }, [dashboardQuery, queryClient]);
 
-  const isLoading = balancesQuery.isLoading && tripsQuery.isLoading;
-  const hasCriticalData = Boolean(
-    balancesData?.balances || tripsData?.quickStats,
-  );
+  const isLoading =
+    (dashboardQuery.isLoading || journey.isLoading) && !dashboardQuery.data;
+  const hasCriticalData = Boolean(dashboardQuery.data);
   if (isLoading && !refreshing && !hasCriticalData) {
     return (
       <GlobalBackground>
@@ -906,12 +1010,37 @@ export default function DashboardScreen() {
     );
   }
 
+  if (!hasCriticalData && (dashboardQuery.isError || journey.isError)) {
+    return (
+      <GlobalBackground>
+        <View
+          style={{
+            flex: 1,
+            justifyContent: 'center',
+            paddingHorizontal: layout.screenPadding,
+          }}
+        >
+          <EmptyState
+            icon="wifi-off"
+            title="Unable to Load Dashboard"
+            description="Could not load your latest trips and balances. Tap Retry to reconnect."
+            actionLabel="Retry"
+            onAction={() => {
+              onRefresh().catch(() => {});
+            }}
+          />
+        </View>
+      </GlobalBackground>
+    );
+  }
+
   const hasNoData =
     recentExpenses.length === 0 &&
     activeTrips.length === 0 &&
+    upcomingTrips.length === 0 &&
     recentlyCompleted.length === 0 &&
-    totalOwed === 0 &&
-    totalLent === 0;
+    balanceRows.every(row => row.totalOwed === 0 && row.totalLent === 0) &&
+    Number(quickStats?.totalTrips || 0) === 0;
 
   return (
     <View style={mainStyles(theme).root}>
@@ -1042,6 +1171,52 @@ export default function DashboardScreen() {
             </View>
           </View>
 
+          {/* ── NON-BLOCKING STALE REFRESH BANNER ──────────── */}
+          {hasCriticalData && dashboardQuery.isError && (
+            <GlassCard
+              pressable
+              onPress={() => {
+                onRefresh().catch(() => {});
+              }}
+              style={{
+                padding: 12,
+                borderRadius: 14,
+                borderWidth: 1,
+                borderColor: theme.colors.warning,
+              }}
+              intensity={theme.isDark ? 20 : 35}
+            >
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                }}
+              >
+                <Text
+                  style={{
+                    flex: 1,
+                    fontSize: 12,
+                    fontWeight: '600',
+                    color: theme.colors.textSecondary,
+                  }}
+                >
+                  Showing cached dashboard data. Pull down or tap to retry.
+                </Text>
+                <Text
+                  style={{
+                    fontSize: 12,
+                    fontWeight: '700',
+                    color: theme.colors.primary,
+                  }}
+                >
+                  Retry
+                </Text>
+              </View>
+            </GlassCard>
+          )}
+
           {/* ── NEW USER SIMPLIFIED VIEW OR FULL POWER DASHBOARD ── */}
           {journey.isNewUser ? (
             <View style={{ gap: 20 }}>
@@ -1086,13 +1261,25 @@ export default function DashboardScreen() {
                     isDesktop && { flex: 1.4 },
                   ]}
                 >
-                  <ExecutiveBalanceCard
-                    totalOwed={totalOwed}
-                    totalLent={totalLent}
-                    netBalance={netBalance}
-                    currency={baseCurrency}
-                    onPressExplain={() => setShowBreakdownModal(true)}
-                  />
+                  {balanceRows.map(row => (
+                    <ExecutiveBalanceCard
+                      key={row.baseCurrency}
+                      totalOwed={row.totalOwed}
+                      totalLent={row.totalLent}
+                      netBalance={row.netBalance}
+                      currency={row.baseCurrency}
+                      onPressExplain={
+                        balanceRows.length === 1
+                          ? () => setShowBreakdownModal(true)
+                          : undefined
+                      }
+                    />
+                  ))}
+                  {!balanceRows.length && (
+                    <Text style={{ color: theme.colors.textSecondary }}>
+                      Balances unavailable
+                    </Text>
+                  )}
                 </View>
 
                 {/* 4 Quick Actions Bento Grid */}
@@ -1172,19 +1359,12 @@ export default function DashboardScreen() {
               )}
 
               {/* ── EXPEDITIONS CAROUSEL ───────────── */}
-              {(activeTrips.length > 0 || recentlyCompleted.length > 0) && (
+              {visibleTrips.length > 0 && (
                 <View style={mainStyles(theme).section}>
                   <SectionHeader
                     icon="map-pin"
-                    title={
-                      activeTrips.length > 0
-                        ? 'Active Expeditions'
-                        : 'Recent Trips'
-                    }
-                    badge={(activeTrips.length > 0
-                      ? activeTrips.length
-                      : recentlyCompleted.length
-                    ).toString()}
+                    title={tripsSectionTitle}
+                    badge={visibleTrips.length.toString()}
                     action="View All"
                     onAction={() => router.push('/(app)/trips' as any)}
                   />
@@ -1193,20 +1373,19 @@ export default function DashboardScreen() {
                     showsHorizontalScrollIndicator={false}
                     contentContainerStyle={mainStyles(theme).tripScrollList}
                   >
-                    {(activeTrips.length > 0
-                      ? activeTrips
-                      : recentlyCompleted
-                    ).map((trip: any) => (
+                    {visibleTrips.map((trip: any) => (
                       <View
-                        key={trip.tripId}
+                        key={trip.tripId || trip._id || trip.id}
                         style={mainStyles(theme).tripSlide}
                       >
                         <TripCardHorizontal
                           trip={trip}
                           onPress={() =>
-                            router.push(`/(app)/trips/${trip.tripId}` as any)
+                            router.push(
+                              `/(app)/trips/${trip.tripId || trip._id || trip.id}` as any,
+                            )
                           }
-                          isRecent={activeTrips.length === 0}
+                          isRecent={showingRecentTrips}
                         />
                       </View>
                     ))}
@@ -1322,9 +1501,9 @@ export default function DashboardScreen() {
                         title="Monthly Spending Trend"
                       />
                       <SimpleBarChart
-                        data={monthlyTrend.slice(-6).map((m: any) => ({
-                          label: m.monthName || m.month?.slice(5) || '',
-                          value: m.total || 0,
+                        data={buildSixMonthTrend(monthlyTrend).map(m => ({
+                          label: m.label,
+                          value: m.value,
                           color: theme.colors.primary,
                         }))}
                         height={160}
@@ -1352,6 +1531,7 @@ export default function DashboardScreen() {
                             <ExpenseRow
                               key={expense._id || i}
                               expense={expense}
+                              currency={baseCurrency}
                               onPress={() =>
                                 expense._id &&
                                 router.push(
@@ -1370,7 +1550,10 @@ export default function DashboardScreen() {
                   style={[mainStyles(theme).column, isDesktop && { flex: 1 }]}
                 >
                   {categories.length > 0 && (
-                    <CategoryBreakdown categories={categories} />
+                    <CategoryBreakdown
+                      categories={categories}
+                      currency={baseCurrency}
+                    />
                   )}
 
                   {quickStats.favoriteBuddy && (

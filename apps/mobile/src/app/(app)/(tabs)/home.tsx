@@ -38,6 +38,12 @@ import { Container } from '../../../components/ui/Container';
 import { Grid } from '../../../components/ui/Grid';
 import { Card } from '../../../components/ui/Card';
 import { TripCard } from '../../../components/ui/TripCard';
+import {
+  TripsTableView,
+  TripsViewToggle,
+  type TripsViewMode,
+} from '../../../components/trips/TripsTableView';
+import { mapTripToCardUI } from '../../../mappers/trip.mapper';
 import { SponsoredTripCard } from '../../../components/ads/SponsoredTripCard';
 import { AdMobBanner } from '../../../components/ads/AdMobBanner';
 import { useAds } from '../../../hooks/useAds';
@@ -55,8 +61,8 @@ import type { Theme } from '../../../theme';
 
 // ─── Constants ───────────────────────────────────────────────
 const FILTERS = [
-  { key: undefined, label: 'All Trips', icon: 'globe' },
   { key: 'active', label: 'Active', icon: 'zap' },
+  { key: undefined, label: 'All Trips', icon: 'globe' },
   { key: 'planning', label: 'Planning', icon: 'calendar' },
   { key: 'completed', label: 'Completed', icon: 'check-circle' },
   { key: 'archived', label: 'Archived', icon: 'archive' },
@@ -835,7 +841,8 @@ export default function HomeScreen() {
   const { isDesktop, isMobile, width, isLandscape } = useResponsive();
   const styles = homeStyles(theme);
 
-  const [filter, setFilter] = useState<string | undefined>(undefined);
+  const [filter, setFilter] = useState<string | undefined>('active');
+  const [viewMode, setViewMode] = useState<TripsViewMode>('cards');
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [searchFilters, setSearchFilters] = useState<SearchFilters>({
     searchName: '',
@@ -929,8 +936,23 @@ export default function HomeScreen() {
   const { isAdFree } = useAds();
   const greeting = getGreeting();
   const featuredTrip =
-    latestTrip || (trips.length > 0 && !filter ? trips[0] : null);
-  const otherTrips = trips.filter(t => t._id !== featuredTrip?._id);
+    viewMode === 'table'
+      ? null
+      : !filter
+        ? latestTrip || (trips.length > 0 ? trips[0] : null)
+        : filter === 'active'
+          ? latestTrip && (latestTrip.status || '').toLowerCase() === 'active'
+            ? latestTrip
+            : trips[0] || null
+          : null;
+  const otherTrips =
+    viewMode === 'table'
+      ? trips
+      : trips.filter(t => t._id !== featuredTrip?._id);
+  const tableTripsUI = useMemo(
+    () => trips.map(t => mapTripToCardUI(t)),
+    [trips],
+  );
   const otherTripsWithAds = useMemo(() => {
     return insertAdsIntoList(otherTrips, 3, isAdFree);
   }, [otherTrips, isAdFree]);
@@ -1186,24 +1208,32 @@ export default function HomeScreen() {
                 </Text>
               </View>
 
-              <Pressable
-                onPress={() => {
-                  haptics.light();
-                  router.push('/(app)/trips');
-                }}
-                style={styles.viewAllBtn}
+              <View
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}
               >
-                <Text
-                  style={[styles.viewAllText, { color: theme.colors.primary }]}
+                <TripsViewToggle value={viewMode} onChange={setViewMode} />
+                <Pressable
+                  onPress={() => {
+                    haptics.light();
+                    router.push('/(app)/trips');
+                  }}
+                  style={styles.viewAllBtn}
                 >
-                  View All
-                </Text>
-                <AppIcon
-                  name="arrow-right"
-                  size={14}
-                  color={theme.colors.primary}
-                />
-              </Pressable>
+                  <Text
+                    style={[
+                      styles.viewAllText,
+                      { color: theme.colors.primary },
+                    ]}
+                  >
+                    View All
+                  </Text>
+                  <AppIcon
+                    name="arrow-right"
+                    size={14}
+                    color={theme.colors.primary}
+                  />
+                </Pressable>
+              </View>
             </View>
 
             {/* Filter Tab Bar */}
@@ -1274,42 +1304,49 @@ export default function HomeScreen() {
 
             {otherTrips.length > 0 ? (
               <>
-                <Grid cols={gridCols} gap={14}>
-                  {otherTripsWithAds.map((item: any, index: number) => {
-                    if (isAdItem(item)) {
+                {viewMode === 'table' ? (
+                  <TripsTableView
+                    trips={tableTripsUI}
+                    onPressTrip={id => router.push(`/(app)/trips/${id}`)}
+                  />
+                ) : (
+                  <Grid cols={gridCols} gap={14}>
+                    {otherTripsWithAds.map((item: any, index: number) => {
+                      if (isAdItem(item)) {
+                        return (
+                          <Animated.View
+                            key={item.adId}
+                            entering={FadeInDown.delay(index * 30)
+                              .springify()
+                              .damping(18)}
+                            layout={Layout.springify()}
+                            style={{ minWidth: 0, width: '100%' }}
+                          >
+                            <SponsoredTripCard />
+                          </Animated.View>
+                        );
+                      }
                       return (
                         <Animated.View
-                          key={item.adId}
+                          key={item._id}
                           entering={FadeInDown.delay(index * 30)
                             .springify()
                             .damping(18)}
                           layout={Layout.springify()}
-                          style={{ minWidth: 0, width: '100%' }}
+                          style={{ minWidth: 0 }}
                         >
-                          <SponsoredTripCard />
+                          <TripCard
+                            trip={item}
+                            onPress={() => {
+                              haptics.light();
+                              router.push(`/(app)/trips/${item._id}`);
+                            }}
+                          />
                         </Animated.View>
                       );
-                    }
-                    return (
-                      <Animated.View
-                        key={item._id}
-                        entering={FadeInDown.delay(index * 30)
-                          .springify()
-                          .damping(18)}
-                        layout={Layout.springify()}
-                        style={{ minWidth: 0 }}
-                      >
-                        <TripCard
-                          trip={item}
-                          onPress={() => {
-                            haptics.light();
-                            router.push(`/(app)/trips/${item._id}`);
-                          }}
-                        />
-                      </Animated.View>
-                    );
-                  })}
-                </Grid>
+                    })}
+                  </Grid>
+                )}
 
                 {hasNextPage && (
                   <View style={styles.loadMoreWrap}>

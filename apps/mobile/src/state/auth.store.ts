@@ -8,18 +8,7 @@ import { authApi, usersApi } from '@/services/api';
 import { clearApiEtagCache } from '@/services/api/client';
 import { biometricAuth } from '@/services/biometrics/biometricAuth';
 
-function getLocalDbSafe(): {
-  clearUserData?: () => Promise<void>;
-  switchAccount?: (accountId: string | null) => Promise<void>;
-} | null {
-  try {
-    // Lazy require avoids pulling native/ESM sqlite bindings into non-DB Jest suites
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    return require('@/db').getLocalDatabase();
-  } catch {
-    return null;
-  }
-}
+import { bindSyncAccount, getSessionEpoch } from '../db/sessionEpoch';
 
 const sessionResetListeners = new Set<() => void>();
 export function registerSessionResetListener(listener: () => void): () => void {
@@ -400,7 +389,11 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
           throw new Error(response.message || 'Login failed');
         }
         const hydrated = hydrateUserWithPersistedMode(user);
+        bindSyncAccount(null, true);
+        const loginEpoch = getSessionEpoch();
         await storage.saveTokens(tokens);
+        if (loginEpoch !== getSessionEpoch())
+          throw new Error('Sign-in superseded');
         storage.setObject('cached_user', hydrated);
 
         set({
@@ -449,7 +442,11 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       const { user, tokens, usedBackupCode, backupCodesRemaining } =
         response.data;
       const hydrated = hydrateUserWithPersistedMode(user);
+      bindSyncAccount(null, true);
+      const loginEpoch = getSessionEpoch();
       await storage.saveTokens(tokens);
+      if (loginEpoch !== getSessionEpoch())
+        throw new Error('Sign-in superseded');
       storage.setObject('cached_user', hydrated);
 
       set({
@@ -629,7 +626,11 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
           throw new Error(response.message || 'Google login failed');
         }
         const hydrated = hydrateUserWithPersistedMode(user);
+        bindSyncAccount(null, true);
+        const loginEpoch = getSessionEpoch();
         await storage.saveTokens(tokens);
+        if (loginEpoch !== getSessionEpoch())
+          throw new Error('Sign-in superseded');
         storage.setObject('cached_user', hydrated);
 
         set({
@@ -708,7 +709,11 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
           throw new Error(response.message || 'Google login failed');
         }
         const hydrated = hydrateUserWithPersistedMode(user);
+        bindSyncAccount(null, true);
+        const loginEpoch = getSessionEpoch();
         await storage.saveTokens(tokens);
+        if (loginEpoch !== getSessionEpoch())
+          throw new Error('Sign-in superseded');
         storage.setObject('cached_user', hydrated);
 
         set({
@@ -733,6 +738,8 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
   },
 
   logout: async () => {
+    bindSyncAccount(null, true);
+    const logoutEpoch = getSessionEpoch();
     set({ isLoading: true });
     const { tokens } = get();
 
@@ -743,21 +750,19 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       auth().signOut(),
     ]);
 
+    if (logoutEpoch !== getSessionEpoch()) return;
     try {
       clearPersistedActiveMode();
       clearApiEtagCache();
-      const localDb = getLocalDbSafe();
       await Promise.all([
         storage.clearTokens(),
         storage.clearCachedData(),
-        localDb?.clearUserData?.() ?? Promise.resolve(),
         biometricAuth.disableForSecurityChange('logout'),
       ]);
-      await localDb?.switchAccount?.(null);
-      notifySessionReset();
     } catch (e) {
       console.error('Failed to clear storage:', e);
     } finally {
+      if (logoutEpoch !== getSessionEpoch()) return;
       set({
         user: null,
         tokens: null,
@@ -771,25 +776,25 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
   },
 
   logoutAll: async () => {
+    bindSyncAccount(null, true);
+    const logoutEpoch = getSessionEpoch();
     set({ isLoading: true });
 
     await Promise.allSettled([authApi.logoutAll(), auth().signOut()]);
 
+    if (logoutEpoch !== getSessionEpoch()) return;
     try {
       clearPersistedActiveMode();
       clearApiEtagCache();
-      const localDb = getLocalDbSafe();
       await Promise.all([
         storage.clearTokens(),
         storage.clearCachedData(),
-        localDb?.clearUserData?.() ?? Promise.resolve(),
         biometricAuth.disableForSecurityChange('logout'),
       ]);
-      await localDb?.switchAccount?.(null);
-      notifySessionReset();
     } catch (e) {
       console.error('Failed to clear tokens:', e);
     } finally {
+      if (logoutEpoch !== getSessionEpoch()) return;
       set({
         user: null,
         tokens: null,
@@ -1203,19 +1208,18 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
   },
 }));
 
-let lastScopedAccountId: string | null = null;
-useAuthStore.subscribe(state => {
-  const nextId = state.isAuthenticated
-    ? (state.user as any)?._id || (state.user as any)?.id || null
-    : null;
-  if (nextId && nextId !== lastScopedAccountId) {
-    lastScopedAccountId = nextId;
-    void getLocalDbSafe()
-      ?.switchAccount?.(String(nextId))
-      ?.catch(() => {});
-  } else if (!state.isAuthenticated) {
-    lastScopedAccountId = null;
-  }
+function offlineOwner(state: ReturnType<typeof useAuthStore.getState>) {
+  const user = state.user as { _id?: string; id?: string } | null;
+  return state.isAuthenticated ? user?._id || user?.id || null : null;
+}
+
+useAuthStore.subscribe((state, previous) => {
+  const owner = offlineOwner(state);
+  if (owner === offlineOwner(previous) && state.tokens === previous.tokens)
+    return;
+  bindSyncAccount(owner);
+  if (offlineOwner(previous) && owner !== offlineOwner(previous))
+    notifySessionReset();
 });
 
 export default useAuthStore;

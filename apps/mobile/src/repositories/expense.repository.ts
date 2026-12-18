@@ -581,25 +581,28 @@ export class ExpenseRepository {
     }
 
     // Clean payload for server creation: omit client UUID _id and internal minor units
-    const queuePayload = {
-      tripId,
-      stopId: data.stopId,
-      title: trimmedTitle,
-      category: data.category,
-      amountLocal: data.amountLocal,
-      currency,
-      baseCurrency,
-      exchangeRateUsed: exchangeRate,
-      paidBy: data.paidBy,
-      paidByName,
-      date: data.date,
-      notes: data.notes,
-      tags: data.tags,
-      location: data.location,
-      split: data.split,
-      clientOperationId,
-      receiptMetadata: data.receiptMetadata,
-    };
+    // Preserve the direct request body when a timeout requires replay.
+    const queuePayload = !autoSync
+      ? { ...data, clientOperationId, _queuedDirect: true }
+      : {
+          tripId,
+          stopId: data.stopId,
+          title: trimmedTitle,
+          category: data.category,
+          amountLocal: data.amountLocal,
+          currency,
+          baseCurrency,
+          exchangeRateUsed: exchangeRate,
+          paidBy: data.paidBy,
+          paidByName,
+          date: data.date,
+          notes: data.notes,
+          tags: data.tags,
+          location: data.location,
+          split: data.split,
+          clientOperationId,
+          receiptMetadata: data.receiptMetadata,
+        };
 
     // 4. Enqueue into sync queue with clientOperationId for server idempotency
     await syncQueue.enqueue(

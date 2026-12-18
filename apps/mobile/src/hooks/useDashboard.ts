@@ -1,20 +1,27 @@
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import {
   dashboardApi,
   DashboardQueryParams,
 } from '../services/api/dashboard.api';
 import { tripRepository } from '../repositories/trip.repository';
 import { expenseRepository } from '../repositories/expense.repository';
+import { useAuthStore } from '../stores/auth.store';
+import { isTransientOfflineError } from '../utils/networkErrors';
+import { queryKeys } from './queryKeys';
 
 async function buildOfflineDashboardData() {
   const localTrips = await tripRepository.getLocalTrips().catch(() => []);
+  const nowMs = Date.now();
   const activeTripsList = localTrips.filter(
     t => t.status === 'active' || t.status === 'planning',
+  );
+  const upcomingTripsList = activeTripsList.filter(
+    t => t.startDate && new Date(t.startDate).getTime() > nowMs,
   );
   const completedTripsList = localTrips.filter(t => t.status === 'completed');
 
   const allRecentExpenses: any[] = [];
-  for (const trip of localTrips.slice(0, 5)) {
+  for (const trip of localTrips.slice(0, 50)) {
     const tripExpenses = await expenseRepository
       .getTripExpenses(trip.id)
       .catch(() => []);
@@ -29,7 +36,7 @@ async function buildOfflineDashboardData() {
   let grandTotalSpent = 0;
   for (const exp of allRecentExpenses) {
     const cat = exp.category || 'other';
-    const amt = exp.amountBase || exp.amountLocal || 0;
+    const amt = exp.amountBase ?? exp.amountLocal ?? 0;
     categoryTotals[cat] = (categoryTotals[cat] || 0) + amt;
     grandTotalSpent += amt;
   }
@@ -49,10 +56,16 @@ async function buildOfflineDashboardData() {
     startDate: t.startDate,
     endDate: t.endDate,
     status: t.status,
-    totalSpent: (t.totalSpentMinor || 0) / 100,
-    totalBudget: (t.totalBudgetMinor || 0) / 100,
+    totalSpent:
+      typeof t.totalSpent === 'number'
+        ? t.totalSpent
+        : (t.totalSpentMinor || 0) / 100,
+    totalBudget:
+      typeof t.totalBudget === 'number'
+        ? t.totalBudget
+        : (t.totalBudgetMinor || 0) / 100,
     baseCurrency: t.baseCurrency || 'INR',
-    memberPreviews: [],
+    memberPreviews: Array.isArray(t.memberPreviews) ? t.memberPreviews : [],
   });
 
   return {
@@ -65,116 +78,175 @@ async function buildOfflineDashboardData() {
     monthlyTrend: [],
     categories,
     activeTrips: activeTripsList.map(mapTripCard),
+    upcomingTrips: upcomingTripsList.map(mapTripCard),
     recentlyCompleted: completedTripsList.map(mapTripCard),
     recentExpenses: allRecentExpenses.slice(0, 10),
     pendingActions: [],
     quickStats: {
       totalTrips: localTrips.length,
       activeTripsCount: activeTripsList.length,
+      totalExpenses: allRecentExpenses.length,
       totalSpentBase: grandTotalSpent,
     },
   };
 }
 
+type OfflineDashboardPayload = Awaited<
+  ReturnType<typeof buildOfflineDashboardData>
+>;
+
+async function fetchDashboardWithOfflineFallback<T>(
+  fetcher: () => Promise<T>,
+  projectOffline: (offline: OfflineDashboardPayload) => T,
+): Promise<T> {
+  try {
+    return await fetcher();
+  } catch (error) {
+    // Never mask auth/server/timeout errors or empty local caches as zero-balance dashboards
+    if (!isTransientOfflineError(error)) {
+      throw error;
+    }
+    const offline = await buildOfflineDashboardData();
+    const hasLocalData =
+      offline.quickStats.totalTrips > 0 || offline.recentExpenses.length > 0;
+    if (!hasLocalData) {
+      throw error;
+    }
+    return projectOffline(offline);
+  }
+}
+
+function useDashboardAuthEnabled() {
+  const isAuthenticated = useAuthStore(s => s.isAuthenticated);
+  const isInitialized = useAuthStore(s => s.isInitialized);
+  return isInitialized && isAuthenticated;
+}
+
 export function useDashboard(filters?: DashboardQueryParams) {
+  const enabled = useDashboardAuthEnabled();
+
   return useQuery({
-    queryKey: ['dashboard', filters],
-    queryFn: async () => {
-      try {
-        const response = await dashboardApi.getDashboard(filters);
-        return response.data;
-      } catch {
-        return buildOfflineDashboardData();
-      }
-    },
+    queryKey: queryKeys.dashboard.full(filters),
+    enabled,
+    queryFn: () =>
+      fetchDashboardWithOfflineFallback(
+        async () => {
+          const response = await dashboardApi.getDashboard(filters);
+          return response.data;
+        },
+        offline => offline,
+      ),
     staleTime: 30000,
+    refetchOnWindowFocus: false,
+    placeholderData: keepPreviousData,
   });
 }
 
 export function useDashboardSummary(filters?: DashboardQueryParams) {
+  const enabled = useDashboardAuthEnabled();
+
   return useQuery({
-    queryKey: ['dashboard', 'summary', filters],
-    queryFn: async () => {
-      try {
-        const response = await dashboardApi.getSummary(filters);
-        return response.data;
-      } catch {
-        const offline = await buildOfflineDashboardData();
-        return { quickStats: offline.quickStats };
-      }
-    },
+    queryKey: queryKeys.dashboard.summary(filters),
+    enabled,
+    queryFn: () =>
+      fetchDashboardWithOfflineFallback(
+        async () => {
+          const response = await dashboardApi.getSummary(filters);
+          return response.data;
+        },
+        offline => ({ quickStats: offline.quickStats }),
+      ),
     staleTime: 30000,
+    refetchOnWindowFocus: false,
+    placeholderData: keepPreviousData,
   });
 }
 
 export function useDashboardBalances(filters?: DashboardQueryParams) {
+  const enabled = useDashboardAuthEnabled();
+
   return useQuery({
-    queryKey: ['dashboard', 'balances', filters],
-    queryFn: async () => {
-      try {
-        const response = await dashboardApi.getBalances(filters);
-        return response.data;
-      } catch {
-        const offline = await buildOfflineDashboardData();
-        return { balances: offline.balances };
-      }
-    },
-    staleTime: 15000,
+    queryKey: queryKeys.dashboard.balances(filters),
+    enabled,
+    queryFn: () =>
+      fetchDashboardWithOfflineFallback(
+        async () => {
+          const response = await dashboardApi.getBalances(filters);
+          return response.data;
+        },
+        offline => ({ balances: offline.balances }),
+      ),
+    staleTime: 25000,
+    refetchOnWindowFocus: false,
+    placeholderData: keepPreviousData,
   });
 }
 
 export function useDashboardTrips(filters?: DashboardQueryParams) {
+  const enabled = useDashboardAuthEnabled();
+
   return useQuery({
-    queryKey: ['dashboard', 'trips', filters],
-    queryFn: async () => {
-      try {
-        const response = await dashboardApi.getTrips(filters);
-        return response.data;
-      } catch {
-        const offline = await buildOfflineDashboardData();
-        return {
+    queryKey: queryKeys.dashboard.trips(filters),
+    enabled,
+    queryFn: () =>
+      fetchDashboardWithOfflineFallback(
+        async () => {
+          const response = await dashboardApi.getTrips(filters);
+          return response.data;
+        },
+        offline => ({
           activeTrips: offline.activeTrips,
+          upcomingTrips: offline.upcomingTrips,
           recentlyCompleted: offline.recentlyCompleted,
           quickStats: offline.quickStats,
-        };
-      }
-    },
+        }),
+      ),
     staleTime: 30000,
+    refetchOnWindowFocus: false,
+    placeholderData: keepPreviousData,
   });
 }
 
 export function useDashboardAnalytics(filters?: DashboardQueryParams) {
+  const enabled = useDashboardAuthEnabled();
+
   return useQuery({
-    queryKey: ['dashboard', 'analytics', filters],
-    queryFn: async () => {
-      try {
-        const response = await dashboardApi.getAnalytics(filters);
-        return response.data;
-      } catch {
-        const offline = await buildOfflineDashboardData();
-        return {
+    queryKey: queryKeys.dashboard.analytics(filters),
+    enabled,
+    queryFn: () =>
+      fetchDashboardWithOfflineFallback(
+        async () => {
+          const response = await dashboardApi.getAnalytics(filters);
+          return response.data;
+        },
+        offline => ({
           monthlyTrend: offline.monthlyTrend,
           categories: offline.categories,
           recentExpenses: offline.recentExpenses,
-        };
-      }
-    },
+        }),
+      ),
     staleTime: 60000,
+    refetchOnWindowFocus: false,
+    placeholderData: keepPreviousData,
   });
 }
 
 export function useDashboardActions(filters?: DashboardQueryParams) {
+  const enabled = useDashboardAuthEnabled();
+
   return useQuery({
-    queryKey: ['dashboard', 'actions', filters],
-    queryFn: async () => {
-      try {
-        const response = await dashboardApi.getActions(filters);
-        return response.data;
-      } catch {
-        const offline = await buildOfflineDashboardData();
-        return { pendingActions: offline.pendingActions };
-      }
-    },
+    queryKey: queryKeys.dashboard.actions(filters),
+    enabled,
+    queryFn: () =>
+      fetchDashboardWithOfflineFallback(
+        async () => {
+          const response = await dashboardApi.getActions(filters);
+          return response.data;
+        },
+        offline => ({ pendingActions: offline.pendingActions }),
+      ),
     staleTime: 15000,
+    refetchOnWindowFocus: false,
+    placeholderData: keepPreviousData,
   });
 }

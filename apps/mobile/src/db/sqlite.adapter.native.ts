@@ -12,49 +12,36 @@ import {
   SyncOperationType,
 } from './database.interface';
 
-function normalizeAccountDbName(accountId: string | null | undefined): string {
-  if (!accountId) return 'tripsplit.db';
-  const safe = String(accountId)
-    .trim()
-    .replace(/[^a-zA-Z0-9_-]/g, '_')
-    .slice(0, 48);
-  return safe ? `tripsplit_${safe}.db` : 'tripsplit.db';
-}
-
 export class SQLiteDatabaseAdapter implements ILocalDatabase {
-  private db: SQLite.SQLiteDatabase | null = null;
-  private dbName: string = 'tripsplit.db';
-  private initPromise: Promise<void> | null = null;
+  constructor(private readonly dbName: string) {}
 
-  async switchAccount(accountId: string | null): Promise<void> {
-    const targetName = normalizeAccountDbName(accountId);
-    if (this.dbName === targetName) return;
-    if (this.db) {
-      try {
-        await this.db.closeAsync();
-      } catch {}
-      this.db = null;
-    }
-    this.initPromise = null;
-    this.dbName = targetName;
+  async close(): Promise<void> {
+    await this.db?.closeAsync();
   }
 
+  private db: SQLite.SQLiteDatabase | null = null;
+  private initPromise: Promise<void> | null = null;
+
   async initialize(): Promise<void> {
-    if (this.db) return;
     if (this.initPromise) return this.initPromise;
 
     this.initPromise = (async () => {
-      this.db = await SQLite.openDatabaseAsync(this.dbName);
+      this.db = await SQLite.openDatabaseAsync(this.dbName, {
+        useNewConnection: true,
+      });
       await this.runMigrations();
-    })();
+    })().catch(async error => {
+      await this.db?.closeAsync().catch(() => {});
+      this.db = null;
+      this.initPromise = null;
+      throw error;
+    });
 
     return this.initPromise;
   }
 
   private async getDb(): Promise<SQLite.SQLiteDatabase> {
-    if (!this.db) {
-      await this.initialize();
-    }
+    await this.initialize();
     return this.db!;
   }
 
@@ -170,10 +157,8 @@ export class SQLiteDatabaseAdapter implements ILocalDatabase {
       );
 
       CREATE INDEX IF NOT EXISTS idx_expenses_trip ON expenses(trip_id, is_archived, date DESC);
-      CREATE INDEX IF NOT EXISTS idx_expenses_receipt_hash ON expenses(receipt_hash);
       CREATE INDEX IF NOT EXISTS idx_splits_expense ON expense_splits(expense_id);
       CREATE INDEX IF NOT EXISTS idx_sync_queue_status ON sync_queue(status, created_at ASC);
-      CREATE INDEX IF NOT EXISTS idx_sync_queue_parent ON sync_queue(parent_id);
       CREATE INDEX IF NOT EXISTS idx_members_trip ON trip_members(trip_id);
     `);
 
@@ -205,6 +190,11 @@ export class SQLiteDatabaseAdapter implements ILocalDatabase {
         // column already exists, safe to ignore
       }
     }
+    // Older files lack these columns until the additive migrations above.
+    await db.execAsync(`
+      CREATE INDEX IF NOT EXISTS idx_expenses_receipt_hash ON expenses(receipt_hash);
+      CREATE INDEX IF NOT EXISTS idx_sync_queue_parent ON sync_queue(parent_id);
+    `);
   }
 
   // ----------------------------------------------------------

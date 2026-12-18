@@ -1,3 +1,4 @@
+import { getSessionEpoch, hasSyncAccount } from '../db/sessionEpoch';
 // src/sync/syncEngine.ts
 import apiClient from '../services/api/client';
 import { getLocalDatabase } from '../db';
@@ -15,8 +16,6 @@ const getTripRepository = () =>
   require('../repositories/trip.repository').tripRepository;
 const getExpenseRepository = () =>
   require('../repositories/expense.repository').expenseRepository;
-const getSettlementsApi = () =>
-  require('../services/api/settlements.api').settlementsApi;
 
 export interface SyncResult {
   pushedCount: number;
@@ -29,7 +28,14 @@ export type SyncListener = (
   state: 'IDLE' | 'SYNCING' | 'SYNCED' | 'ERROR',
 ) => void;
 
+function assertSession(epoch: number) {
+  if (epoch !== getSessionEpoch() || !hasSyncAccount()) {
+    throw new Error('Sync stopped because the account changed');
+  }
+}
+
 export class SyncEngine {
+  private syncEpoch = -1;
   private db = getLocalDatabase();
   private isSyncing = false;
   private activeSyncPromise: Promise<SyncResult> | null = null;
@@ -52,11 +58,15 @@ export class SyncEngine {
   async pushPendingChanges(
     forceRetry: boolean = false,
   ): Promise<{ pushedCount: number; conflicts: number; errors: string[] }> {
+    if (!hasSyncAccount()) return { pushedCount: 0, conflicts: 0, errors: [] };
+    const epoch = getSessionEpoch();
     // 0. Recover any operations stuck in SYNCING from a previous crash/interruption
     await this.db.resetStaleSyncingOperations().catch(() => {});
+    assertSession(epoch);
 
     // 1. Fetch pending/failed operations (forceRetry bypasses backoff delay)
     const rawOps = await syncQueue.getPendingOperations(forceRetry);
+    assertSession(epoch);
     if (rawOps.length === 0) {
       return { pushedCount: 0, conflicts: 0, errors: [] };
     }
@@ -83,16 +93,14 @@ export class SyncEngine {
     let conflicts = 0;
     const errors: string[] = [];
 
-    // Mark as SYNCING in local DB
-    for (const op of pendingOps) {
-      await syncQueue.markSyncing(op.id);
-    }
-
     const { tripsApi } = require('../services/api/trips.api');
     const { expensesApi } = require('../services/api/expenses.api');
     const idMap = new Map<string, string>();
 
     for (const op of pendingOps) {
+      // A disconnect must leave unattempted operations pending.
+      await syncQueue.markSyncing(op.id);
+      assertSession(epoch);
       const endpoint =
         op.entityType === 'trip'
           ? '/trips'
@@ -106,11 +114,9 @@ export class SyncEngine {
       );
 
       try {
-        let payload: any = {};
-        try {
-          payload = JSON.parse(op.payloadJson);
-        } catch {
-          payload = {};
+        const payload = JSON.parse(op.payloadJson);
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+          throw new Error('Invalid queued mutation payload');
         }
 
         if (op.entityType === 'trip') {
@@ -123,12 +129,19 @@ export class SyncEngine {
               totalSpentMinor,
               ...cleanPayload
             } = payload;
-            const res = await tripsApi.create({
-              ...cleanPayload,
+            const { _queuedTemplate, ...tripData } = cleanPayload;
+            const body = {
+              ...tripData,
               clientOperationId: op.clientOperationId,
-            });
+            };
+            const res = _queuedTemplate
+              ? await tripsApi.createFromTemplate(_queuedTemplate, body)
+              : await tripsApi.create(body);
+            assertSession(epoch);
             const serverTrip = res.data?.trip;
-            const serverId = serverTrip?._id;
+            if (!serverTrip?._id && !serverTrip?.id)
+              throw new Error('Trip creation missing server ID');
+            const serverId = serverTrip._id || serverTrip.id;
             const httpStatus = res.status || 201;
 
             if (serverId) {
@@ -146,6 +159,7 @@ export class SyncEngine {
                 serverTrip,
                 op.clientOperationId,
               );
+              assertSession(epoch);
               console.log(
                 `[CHILD_ID_REMAP] remapped children of ${op.entityId} to ${serverId}`,
               );
@@ -166,6 +180,7 @@ export class SyncEngine {
             }
 
             await syncQueue.markSuccess(op.id);
+            assertSession(epoch);
             console.log(
               `[QUEUE_STATUS_UPDATE] [OPERATION_ID]: ${op.id} status: SUCCESS [OPERATION_STATE]: COMPLETED`,
             );
@@ -175,13 +190,20 @@ export class SyncEngine {
               (await this.db.getCanonicalTripId(op.entityId)) ||
               idMap.get(op.entityId) ||
               op.entityId;
+            assertSession(epoch);
             const { _id, id, ...cleanPayload } = payload;
-            const res = await tripsApi.updateTrip(canonicalId, cleanPayload);
+            const res = await tripsApi.updateTrip(
+              canonicalId,
+              cleanPayload,
+              op.clientOperationId,
+            );
+            assertSession(epoch);
             const httpStatus = res.status || 200;
             console.log(
               `[HTTP_STATUS]: ${httpStatus} [SERVER_ID]: ${canonicalId} [RESPONSE_BODY]: ${JSON.stringify(res.data || {}).slice(0, 200)}`,
             );
             await syncQueue.markSuccess(op.id);
+            assertSession(epoch);
             console.log(
               `[QUEUE_STATUS_UPDATE] [OPERATION_ID]: ${op.id} status: SUCCESS [OPERATION_STATE]: COMPLETED`,
             );
@@ -191,20 +213,29 @@ export class SyncEngine {
               (await this.db.getCanonicalTripId(op.entityId)) ||
               idMap.get(op.entityId) ||
               op.entityId;
+            assertSession(epoch);
             try {
               if (payload?.permanent) {
-                await tripsApi.deleteTripPermanent(canonicalId);
+                await tripsApi.deleteTripPermanent(
+                  canonicalId,
+                  op.clientOperationId,
+                );
+                assertSession(epoch);
               } else {
-                await tripsApi.archiveTrip(canonicalId);
+                await tripsApi.archiveTrip(canonicalId, op.clientOperationId);
+                assertSession(epoch);
               }
             } catch (delErr: any) {
+              assertSession(epoch);
               if (!isHttpNotFoundError(delErr)) {
                 throw delErr;
               }
             }
             await this.db.deleteTrip(canonicalId).catch(() => {});
+            assertSession(epoch);
             queryClient.invalidateQueries({ queryKey: queryKeys.trips.all });
             await syncQueue.markSuccess(op.id);
+            assertSession(epoch);
             console.log(
               `[QUEUE_STATUS_UPDATE] [OPERATION_ID]: ${op.id} status: SUCCESS [OPERATION_STATE]: COMPLETED`,
             );
@@ -216,6 +247,7 @@ export class SyncEngine {
             const canonicalParent =
               (await this.db.getCanonicalTripId(parentTripId)) ||
               idMap.get(parentTripId);
+            assertSession(epoch);
             if (canonicalParent) {
               parentTripId = canonicalParent;
             }
@@ -227,9 +259,16 @@ export class SyncEngine {
 
           if (op.operationType === 'CREATE') {
             const { _id, id, tripId: _tId, ...cleanStop } = payload;
-            const res = await tripsApi.addStop(parentTripId, cleanStop);
+            const res = await tripsApi.addStop(
+              parentTripId,
+              cleanStop,
+              op.clientOperationId,
+            );
+            assertSession(epoch);
             const serverStop = res.data?.stop;
             const serverStopId = serverStop?._id || serverStop?.id;
+            if (!serverStopId)
+              throw new Error('Stop creation missing server ID');
             if (serverStopId) {
               idMap.set(op.entityId, serverStopId);
               await getTripRepository().confirmServerStop(
@@ -238,6 +277,7 @@ export class SyncEngine {
                 serverStop,
                 op.clientOperationId,
               );
+              assertSession(epoch);
               queryClient.invalidateQueries({
                 queryKey: queryKeys.trips.detail(parentTripId),
               });
@@ -246,12 +286,14 @@ export class SyncEngine {
               });
             }
             await syncQueue.markSuccess(op.id);
+            assertSession(epoch);
             pushedCount++;
           } else if (op.operationType === 'UPDATE') {
             const canonicalStopId =
               idMap.get(op.entityId) ||
               (await getTripRepository().getCanonicalStopId(op.entityId)) ||
               op.entityId;
+            assertSession(epoch);
             if (canonicalStopId.startsWith('stop_')) {
               const err: any = new Error(
                 'Stop update waiting for parent stop creation',
@@ -266,21 +308,35 @@ export class SyncEngine {
               stopId: _sId,
               ...cleanStop
             } = payload;
-            await tripsApi.updateStop(parentTripId, canonicalStopId, cleanStop);
+            await tripsApi.updateStop(
+              parentTripId,
+              canonicalStopId,
+              cleanStop,
+              op.clientOperationId,
+            );
+            assertSession(epoch);
             queryClient.invalidateQueries({
               queryKey: queryKeys.trips.detail(parentTripId),
             });
             await syncQueue.markSuccess(op.id);
+            assertSession(epoch);
             pushedCount++;
           } else if (op.operationType === 'DELETE') {
             const canonicalStopId =
               idMap.get(op.entityId) ||
               (await getTripRepository().getCanonicalStopId(op.entityId)) ||
               op.entityId;
+            assertSession(epoch);
             if (!canonicalStopId.startsWith('stop_')) {
               try {
-                await tripsApi.deleteStop(parentTripId, canonicalStopId);
+                await tripsApi.deleteStop(
+                  parentTripId,
+                  canonicalStopId,
+                  op.clientOperationId,
+                );
+                assertSession(epoch);
               } catch (delErr: any) {
+                assertSession(epoch);
                 if (!isHttpNotFoundError(delErr)) {
                   throw delErr;
                 }
@@ -290,6 +346,7 @@ export class SyncEngine {
               queryKey: queryKeys.trips.detail(parentTripId),
             });
             await syncQueue.markSuccess(op.id);
+            assertSession(epoch);
             pushedCount++;
           }
         } else if (op.entityType === 'expense') {
@@ -299,6 +356,7 @@ export class SyncEngine {
             const canonicalParent =
               (await this.db.getCanonicalTripId(parentTripId)) ||
               idMap.get(parentTripId);
+            assertSession(epoch);
             if (canonicalParent) {
               parentTripId = canonicalParent;
               payload.tripId = canonicalParent;
@@ -343,6 +401,7 @@ export class SyncEngine {
                 (await getTripRepository().getCanonicalStopId(
                   expenseData.stopId,
                 ));
+              assertSession(epoch);
               if (canonicalStopId) {
                 expenseData.stopId = canonicalStopId;
               }
@@ -358,12 +417,20 @@ export class SyncEngine {
               delete expenseData.stopId;
             }
 
+            const { _queuedDirect, ...original } = payload;
+            const body = _queuedDirect ? original : expenseData;
+            if (_queuedDirect && original.stopId !== expenseData.stopId) {
+              body.stopId = expenseData.stopId;
+            }
             const res = await expensesApi.create({
-              ...expenseData,
+              ...body,
               clientOperationId: op.clientOperationId,
             });
+            assertSession(epoch);
             const serverExpense = res.data?.expense;
-            const serverId = serverExpense?._id;
+            if (!serverExpense?._id && !serverExpense?.id)
+              throw new Error('Expense creation missing server ID');
+            const serverId = serverExpense._id || serverExpense.id;
             const httpStatus = res.status || 201;
 
             if (serverId) {
@@ -381,6 +448,7 @@ export class SyncEngine {
                 serverExpense,
                 op.clientOperationId,
               );
+              assertSession(epoch);
 
               // Update React Query caches
               queryClient.invalidateQueries({
@@ -405,6 +473,7 @@ export class SyncEngine {
             }
 
             await syncQueue.markSuccess(op.id);
+            assertSession(epoch);
             console.log(
               `[QUEUE_STATUS_UPDATE] [OPERATION_ID]: ${op.id} status: SUCCESS [OPERATION_STATE]: COMPLETED`,
             );
@@ -415,7 +484,9 @@ export class SyncEngine {
             const res = await expensesApi.updateExpense(
               canonicalExpenseId,
               cleanPayload,
+              op.clientOperationId,
             );
+            assertSession(epoch);
             const serverExpense = res.data?.expense;
             const httpStatus = res.status || 200;
             console.log(
@@ -427,6 +498,7 @@ export class SyncEngine {
                 serverExpense,
                 op.clientOperationId,
               );
+              assertSession(epoch);
               if (parentTripId) {
                 queryClient.invalidateQueries({
                   queryKey: queryKeys.expenses.byTrip(parentTripId),
@@ -434,6 +506,7 @@ export class SyncEngine {
               }
             }
             await syncQueue.markSuccess(op.id);
+            assertSession(epoch);
             console.log(
               `[QUEUE_STATUS_UPDATE] [OPERATION_ID]: ${op.id} status: SUCCESS [OPERATION_STATE]: COMPLETED`,
             );
@@ -441,87 +514,59 @@ export class SyncEngine {
           } else if (op.operationType === 'DELETE') {
             const canonicalExpenseId = idMap.get(op.entityId) || op.entityId;
             try {
-              await expensesApi.archiveExpense(canonicalExpenseId);
+              await expensesApi.archiveExpense(
+                canonicalExpenseId,
+                op.clientOperationId,
+              );
+              assertSession(epoch);
             } catch (delErr: any) {
+              assertSession(epoch);
               if (!isHttpNotFoundError(delErr)) {
                 throw delErr;
               }
             }
             await syncQueue.markSuccess(op.id);
+            assertSession(epoch);
             console.log(
               `[QUEUE_STATUS_UPDATE] [OPERATION_ID]: ${op.id} status: SUCCESS [OPERATION_STATE]: COMPLETED`,
             );
             pushedCount++;
           }
         } else if (op.entityType === 'settlement') {
-          let tripId = op.parentId || payload.tripId || op.entityId;
-          if (tripId) {
-            const canonicalTrip =
-              (await this.db.getCanonicalTripId(tripId)) || idMap.get(tripId);
-            if (canonicalTrip) tripId = canonicalTrip;
-          }
-
-          const settlementsApi = getSettlementsApi();
-          const txId = payload.transactionId || op.entityId;
-          const action = String(
-            payload.action || op.operationType || 'settle',
-          ).toLowerCase();
-
-          if (tripId) {
-            if (action === 'confirm' && txId) {
-              await settlementsApi.confirmTransaction(
-                tripId,
-                txId,
-                payload.notes,
-                payload.claimId,
-                op.clientOperationId,
-              );
-            } else if (action === 'dispute' && txId) {
-              await settlementsApi.disputePayment(
-                tripId,
-                txId,
-                op.clientOperationId,
-              );
-            } else if (action === 'reject' && txId) {
-              await settlementsApi.rejectPayment(
-                tripId,
-                txId,
-                payload.reason || 'Rejected offline',
-                payload.claimId,
-                op.clientOperationId,
-              );
-            } else if (action === 'settle_all') {
-              await settlementsApi.settleAll(tripId);
-            } else if (action === 'calculate') {
-              await settlementsApi.calculateSettlement(tripId);
-            } else if (txId) {
-              await settlementsApi.settleSingle(
-                tripId,
-                txId,
-                op.clientOperationId,
-              );
-            } else {
-              await settlementsApi.calculateSettlement(tripId);
-            }
-
-            queryClient.invalidateQueries({
-              queryKey: queryKeys.settlements.detail(tripId),
-            });
-            queryClient.invalidateQueries({
-              queryKey: queryKeys.settlements.summary(tripId),
-            });
-            queryClient.invalidateQueries({
-              queryKey: queryKeys.trips.summary(tripId),
-            });
-          }
-
-          await syncQueue.markSuccess(op.id);
-          console.log(
-            `[QUEUE_STATUS_UPDATE] [OPERATION_ID]: ${op.id} entityType: settlement status: SUCCESS`,
+          const parent = op.parentId || payload.tripId;
+          if (!parent) throw new Error('Queued settlement requires a trip');
+          const tripId =
+            (await this.db.getCanonicalTripId(parent)) ||
+            idMap.get(parent) ||
+            parent;
+          assertSession(epoch);
+          const {
+            replaySettlement,
+          } = require('../services/api/settlements.api');
+          await replaySettlement(
+            tripId,
+            payload.transactionId || op.entityId,
+            op.clientOperationId,
+            payload,
+            op.operationType,
           );
+          assertSession(epoch);
+          await syncQueue.markSuccess(op.id);
+          assertSession(epoch);
           pushedCount++;
+          queryClient.invalidateQueries({
+            queryKey: queryKeys.settlements.detail(tripId),
+          });
+          queryClient.invalidateQueries({
+            queryKey: queryKeys.settlements.summary(tripId),
+          });
+          queryClient.invalidateQueries({
+            queryKey: queryKeys.trips.summary(tripId),
+          });
+          queryClient.invalidateQueries({ queryKey: ['dashboard'] });
         }
       } catch (opErr: any) {
+        assertSession(epoch);
         const httpStatus = opErr?.statusCode || opErr?.response?.status || 0;
         const errCode =
           opErr?.code || (httpStatus ? `HTTP_${httpStatus}` : 'UNKNOWN_ERROR');
@@ -543,6 +588,7 @@ export class SyncEngine {
             status: 'PENDING',
             lastError: 'Offline, will retry when connected',
           });
+          assertSession(epoch);
           errors.push(errMsg);
           break; // Stop iterating through remaining operations while offline
         }
@@ -555,10 +601,12 @@ export class SyncEngine {
           httpStatus !== 429
         ) {
           await syncQueue.markConflict(op.id, errMsg);
+          assertSession(epoch);
           if (op.entityType === 'expense') {
             await this.db
               .updateExpense(op.entityId, { syncStatus: 'CONFLICT' })
               .catch(() => {});
+            assertSession(epoch);
           }
           conflicts++;
           errors.push(errMsg);
@@ -567,6 +615,7 @@ export class SyncEngine {
 
         // Transient 5xx or 408/429 rate-limit error: mark failed once (+1 retryCount via syncQueue.markFailed)
         await syncQueue.markFailed(op.id, op.retryCount, errMsg);
+        assertSession(epoch);
         errors.push(errMsg);
       }
     }
@@ -580,118 +629,227 @@ export class SyncEngine {
   async pullRemoteChanges(
     tripId?: string,
   ): Promise<{ pulledCount: number; errors: string[] }> {
+    if (!hasSyncAccount()) return { pulledCount: 0, errors: [] };
+    const epoch = getSessionEpoch();
     let pulledCount = 0;
     const errors: string[] = [];
 
     try {
-      const lastSync =
+      const globalLastSync =
         (await this.db.getSyncMetadata('last_sync_timestamp')) ||
         '1970-01-01T00:00:00.000Z';
-      let response: any;
-      try {
-        response = await apiClient.post('/sync/pull', {
-          sinceTimestamp: lastSync,
-          tripId,
-        });
-      } catch (pullErr: any) {
-        const status = pullErr?.statusCode || pullErr?.response?.status;
-        if (status === 404 || status === 501) {
-          // Fallback to REST endpoint
-          const { tripsApi } = require('../services/api/trips.api');
-          const res = await tripsApi.getMyTrips({ limit: 50 });
-          if (res.data?.trips) {
-            await getTripRepository().reconcileServerTrips(res.data.trips);
-            pulledCount += res.data.trips.length;
-          }
-          return { pulledCount, errors };
-        }
-        throw pullErr;
-      }
+      assertSession(epoch);
+      const cursorKey = tripId
+        ? `last_sync_timestamp_trip_${tripId}`
+        : 'last_sync_timestamp';
+      const tripLastSync = tripId
+        ? await this.db.getSyncMetadata(cursorKey)
+        : null;
+      assertSession(epoch);
+      const sinceTimestamp =
+        tripLastSync && tripLastSync > globalLastSync
+          ? tripLastSync
+          : globalLastSync;
 
-      const { serverTimestamp, trips, expenses, settlements } =
-        response.data || {};
+      let nextCursor: string | undefined;
+      let pageCount = 0;
+      let latestServerTimestamp: string | undefined;
 
-      // Reconcile Trips
-      if (trips && Array.isArray(trips)) {
-        for (const t of trips) {
-          await this.db.saveTrip({
-            id: t._id,
-            title: t.title,
-            description: t.description,
-            coverImage: t.coverImage,
-            startDate: t.startDate,
-            endDate: t.endDate,
-            status: t.status,
-            baseCurrency: t.baseCurrency,
-            totalBudgetMinor: Math.round((t.totalBudget || 0) * 100),
-            totalSpentMinor: Math.round((t.totalSpentBase || 0) * 100),
-            syncStatus: 'SYNCED',
-            updatedAt: t.updatedAt || new Date().toISOString(),
-            rawJson: JSON.stringify(t),
+      do {
+        pageCount++;
+        let response: any;
+        try {
+          response = await apiClient.post('/sync/pull', {
+            sinceTimestamp,
+            tripId,
+            limit: 100,
+            ...(nextCursor ? { cursor: nextCursor } : {}),
           });
-          pulledCount++;
+          assertSession(epoch);
+        } catch (pullErr: any) {
+          assertSession(epoch);
+          const status = pullErr?.statusCode || pullErr?.response?.status;
+          if ((status === 404 || status === 501) && pageCount === 1) {
+            // Fallback to REST endpoint
+            const { tripsApi } = require('../services/api/trips.api');
+            const res = await tripsApi.getMyTrips({ limit: 50 });
+            assertSession(epoch);
+            if (res.data?.trips) {
+              await getTripRepository().reconcileServerTrips(res.data.trips);
+              assertSession(epoch);
+              pulledCount += res.data.trips.length;
+            }
+            return { pulledCount, errors };
+          }
+          throw pullErr;
         }
-      }
 
-      // Reconcile Expenses
-      if (expenses && Array.isArray(expenses)) {
-        for (const e of expenses) {
-          const local = await this.db.getExpenseById(e._id);
-          const evalResult = ConflictResolver.evaluateExpenseConflict(local, e);
+        const {
+          serverTimestamp,
+          trips,
+          expenses,
+          settlements,
+          revokedTripIds,
+          nextCursor: responseNextCursor,
+          hasMore,
+        } = response.data || {};
+        if (serverTimestamp) {
+          latestServerTimestamp = serverTimestamp;
+        }
 
-          if (evalResult.resolution === 'FLAG_CONFLICT') {
-            await this.db.updateExpense(local!.id, { syncStatus: 'CONFLICT' });
-          } else {
-            await this.db.saveExpense({
-              id: e._id,
-              clientOperationId: e.clientOperationId || `srv_${e._id}`,
-              tripId: e.tripId,
-              stopId: e.stopId,
-              title: e.title,
-              category: e.category,
-              amountMinor: Math.round((e.amountLocal || 0) * 100),
-              currency: e.localCurrency || 'INR',
-              amountBaseMinor: Math.round((e.amountBase || 0) * 100),
-              baseCurrency: e.baseCurrency || 'INR',
-              exchangeRateUsed: e.exchangeRateUsed || 1,
-              paidBy: e.paidBy,
-              paidByName: e.paidByName || '',
-              splitMethod: e.splitMethod || 'equal',
-              date: e.date,
-              notes: e.notes || '',
-              latitude: e.location?.latitude ?? null,
-              longitude: e.location?.longitude ?? null,
-              locationJson: e.location ? JSON.stringify(e.location) : undefined,
-              tagsJson: e.tags ? JSON.stringify(e.tags) : undefined,
-              isSettled: Boolean(e.isSettled),
-              isArchived: Boolean(e.isArchived),
+        // Reconcile Trips
+        if (trips && Array.isArray(trips)) {
+          for (const t of trips) {
+            const tripRowId = t._id || t.id;
+            if (!tripRowId) continue;
+            await this.db.saveTrip({
+              id: tripRowId,
+              title: t.title,
+              description: t.description,
+              coverImage: t.coverImage,
+              startDate: t.startDate,
+              endDate: t.endDate,
+              status: t.status,
+              baseCurrency: t.baseCurrency,
+              totalBudgetMinor: Math.round((t.totalBudget || 0) * 100),
+              totalSpentMinor: Math.round((t.totalSpentBase || 0) * 100),
               syncStatus: 'SYNCED',
-              createdAt: e.createdAt,
-              updatedAt: e.updatedAt || new Date().toISOString(),
-              rawJson: JSON.stringify(e),
+              updatedAt: t.updatedAt || new Date().toISOString(),
+              rawJson: JSON.stringify(t),
             });
+            assertSession(epoch);
             pulledCount++;
           }
         }
-      }
 
-      // Reconcile Settlements
-      if (settlements && Array.isArray(settlements)) {
-        for (const s of settlements) {
-          await this.db.saveSettlement({
-            tripId: s.tripId,
-            netBalancesJson: JSON.stringify(s.netBalances || {}),
-            transactionsJson: JSON.stringify(s.transactions || []),
-            isFullySettled: Boolean(s.isFullySettled),
-            updatedAt: s.updatedAt || new Date().toISOString(),
-          });
+        // Handle explicit revoked trip memberships without silently erasing pending local writes
+        if (Array.isArray(revokedTripIds) && revokedTripIds.length > 0) {
+          const pendingQueue = await this.db
+            .getPendingSyncQueue(true)
+            .catch(() => []);
+          assertSession(epoch);
+          for (const revokedId of revokedTripIds) {
+            if (!revokedId) continue;
+            const localExpenses = await this.db
+              .getExpenses(revokedId)
+              .catch(() => []);
+            assertSession(epoch);
+            const unsyncedExpenseIds = new Set(
+              localExpenses
+                .filter(exp => exp.syncStatus !== 'SYNCED')
+                .map(exp => exp.id),
+            );
+            const matchingPending = pendingQueue.filter(
+              item =>
+                item.parentId === revokedId ||
+                item.entityId === revokedId ||
+                unsyncedExpenseIds.has(item.entityId),
+            );
+            for (const pendingItem of matchingPending) {
+              await this.db
+                .updateSyncQueueItem(pendingItem.id, {
+                  status: 'CONFLICT',
+                  lastError: 'Trip membership was revoked on the server',
+                })
+                .catch(() => {});
+              assertSession(epoch);
+            }
+            for (const exp of localExpenses) {
+              if (exp.syncStatus === 'SYNCED') {
+                await this.db.deleteExpense(exp.id, false).catch(() => {});
+                assertSession(epoch);
+              }
+            }
+            if (matchingPending.length === 0 && unsyncedExpenseIds.size === 0) {
+              await this.db.deleteTrip(revokedId).catch(() => {});
+              assertSession(epoch);
+            }
+          }
         }
-      }
 
-      if (serverTimestamp) {
-        await this.db.setSyncMetadata('last_sync_timestamp', serverTimestamp);
+        // Reconcile Expenses
+        if (expenses && Array.isArray(expenses)) {
+          for (const e of expenses) {
+            const expId = e._id || e.id;
+            if (!expId) continue;
+            const local = await this.db.getExpenseById(expId);
+            assertSession(epoch);
+            const evalResult = ConflictResolver.evaluateExpenseConflict(
+              local,
+              e,
+            );
+
+            if (evalResult.resolution === 'FLAG_CONFLICT') {
+              await this.db.updateExpense(local!.id, {
+                syncStatus: 'CONFLICT',
+              });
+              assertSession(epoch);
+            } else {
+              await this.db.saveExpense({
+                id: expId,
+                clientOperationId: e.clientOperationId || `srv_${expId}`,
+                tripId: e.tripId,
+                stopId: e.stopId,
+                title: e.title,
+                category: e.category,
+                amountMinor: Math.round((e.amountLocal || 0) * 100),
+                currency: e.localCurrency || 'INR',
+                amountBaseMinor: Math.round((e.amountBase || 0) * 100),
+                baseCurrency: e.baseCurrency || 'INR',
+                exchangeRateUsed: e.exchangeRateUsed || 1,
+                paidBy: e.paidBy,
+                paidByName: e.paidByName || '',
+                splitMethod: e.splitMethod || 'equal',
+                date: e.date,
+                notes: e.notes || '',
+                latitude: e.location?.latitude ?? null,
+                longitude: e.location?.longitude ?? null,
+                locationJson: e.location
+                  ? JSON.stringify(e.location)
+                  : undefined,
+                tagsJson: e.tags ? JSON.stringify(e.tags) : undefined,
+                isSettled: Boolean(e.isSettled),
+                isArchived: Boolean(e.isArchived),
+                syncStatus: 'SYNCED',
+                createdAt: e.createdAt,
+                updatedAt: e.updatedAt || new Date().toISOString(),
+                rawJson: JSON.stringify(e),
+              });
+              assertSession(epoch);
+              pulledCount++;
+            }
+          }
+        }
+
+        // Reconcile Settlements
+        if (settlements && Array.isArray(settlements)) {
+          for (const s of settlements) {
+            await this.db.saveSettlement({
+              tripId: s.tripId,
+              netBalancesJson: JSON.stringify(s.netBalances || {}),
+              transactionsJson: JSON.stringify(s.transactions || []),
+              isFullySettled: Boolean(s.isFullySettled),
+              updatedAt: s.updatedAt || new Date().toISOString(),
+            });
+            assertSession(epoch);
+          }
+        }
+
+        nextCursor =
+          hasMore &&
+          typeof responseNextCursor === 'string' &&
+          responseNextCursor
+            ? responseNextCursor
+            : undefined;
+      } while (nextCursor && pageCount < 200);
+
+      // Advance ONLY the matching cursor scope after every page applies cleanly
+      if (latestServerTimestamp) {
+        await this.db.setSyncMetadata(cursorKey, latestServerTimestamp);
+        assertSession(epoch);
       }
     } catch (err: any) {
+      assertSession(epoch);
       errors.push(err?.message || 'Pull sync failure');
     }
 
@@ -705,16 +863,22 @@ export class SyncEngine {
     tripId?: string,
     forceRetry: boolean = false,
   ): Promise<SyncResult> {
-    if (this.isSyncing && this.activeSyncPromise) {
-      // Coalesce concurrent sync triggers rather than corrupting in-flight mutual exclusion
-      return this.activeSyncPromise;
+    const epoch = getSessionEpoch();
+    const idle = {
+      pushedCount: 0,
+      pulledCount: 0,
+      conflictsCount: 0,
+      errors: [],
+    };
+    if (!hasSyncAccount()) return idle;
+    if (this.isSyncing && this.syncEpoch === epoch) {
+      return this.activeSyncPromise ?? idle;
     }
-
     if (this.idleNotifyTimer) {
       clearTimeout(this.idleNotifyTimer);
       this.idleNotifyTimer = null;
     }
-
+    this.syncEpoch = epoch;
     this.isSyncing = true;
     this.notify('SYNCING');
 
@@ -728,11 +892,13 @@ export class SyncEngine {
 
       try {
         const pushRes = await this.pushPendingChanges(forceRetry);
+        assertSession(epoch);
         result.pushedCount = pushRes.pushedCount;
         result.conflictsCount = pushRes.conflicts;
         result.errors.push(...pushRes.errors);
 
         const pullRes = await this.pullRemoteChanges(tripId);
+        assertSession(epoch);
         result.pulledCount = pullRes.pulledCount;
         result.errors.push(...pullRes.errors);
 
@@ -740,6 +906,7 @@ export class SyncEngine {
         await getWidgetService()
           .updateAllWidgets()
           .catch(() => {});
+        assertSession(epoch);
 
         // Invalidate relevant React Query caches
         queryClient.invalidateQueries({ queryKey: queryKeys.trips.all });
@@ -756,16 +923,18 @@ export class SyncEngine {
         this.notify(result.errors.length > 0 ? 'ERROR' : 'SYNCED');
       } catch (err: any) {
         result.errors.push(err?.message || 'Sync error');
-        this.notify('ERROR');
+        if (epoch === getSessionEpoch()) this.notify('ERROR');
       } finally {
-        this.isSyncing = false;
-        this.activeSyncPromise = null;
-        this.idleNotifyTimer = setTimeout(() => {
-          this.idleNotifyTimer = null;
-          if (!this.isSyncing) {
-            this.notify('IDLE');
-          }
-        }, 4000);
+        if (this.syncEpoch === epoch) {
+          this.isSyncing = false;
+          this.activeSyncPromise = null;
+          this.idleNotifyTimer = setTimeout(() => {
+            this.idleNotifyTimer = null;
+            if (!this.isSyncing && epoch === getSessionEpoch()) {
+              this.notify('IDLE');
+            }
+          }, 4000);
+        }
       }
 
       return result;

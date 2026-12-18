@@ -1,3 +1,4 @@
+import { getSessionEpoch } from '../../db/sessionEpoch';
 import axios, {
   AxiosInstance,
   AxiosRequestConfig,
@@ -242,6 +243,28 @@ async function reactNativeFetchAdapter(
   }
 }
 
+// Stamp at invocation, before Axios schedules asynchronous request interceptors.
+function sessionConfig(config: AxiosRequestConfig | undefined, epoch: number) {
+  return { ...config, _sessionEpoch: epoch };
+}
+
+function requestEpoch(config?: AxiosRequestConfig) {
+  return (
+    (config as (AxiosRequestConfig & { _sessionEpoch?: number }) | undefined)
+      ?._sessionEpoch ?? getSessionEpoch()
+  );
+}
+
+function assertApiSession(epoch: number) {
+  if (getSessionEpoch() !== epoch) {
+    throw new ApiError(
+      'Request canceled because the session changed',
+      409,
+      'SESSION_CHANGED',
+    );
+  }
+}
+
 // Lazy getter to avoid circular dependency: client.ts ↔ auth.store.ts ↔ api/index.ts
 const getAuthStore = () => require('../../stores/auth.store').useAuthStore;
 // Lazy getter to avoid circular dependency: client.ts ↔ networkState.ts ↔ syncEngine.ts ↔ client.ts
@@ -313,6 +336,7 @@ export class ApiError extends Error {
 
 class ApiClient {
   private client: AxiosInstance;
+  private refreshEpoch = -1;
   private refreshPromise: Promise<string> | null = null;
   private readonly maxTransientRetries = 2;
   private activeRegionCode: 'IN' | 'EU' | 'US' | 'SEA' = 'IN';
@@ -400,6 +424,8 @@ class ApiClient {
     // ── REQUEST INTERCEPTOR ──────────────────────────────────
     this.client.interceptors.request.use(
       async axiosConfig => {
+        const epoch = requestEpoch(axiosConfig);
+        assertApiSession(epoch);
         const isJest =
           typeof process !== 'undefined' &&
           Boolean(process.env?.JEST_WORKER_ID);
@@ -473,6 +499,7 @@ class ApiClient {
 
         // Attach token if available
         const tokens = await storage.getTokens();
+        assertApiSession(epoch);
         if (tokens?.accessToken) {
           axiosConfig.headers.Authorization = `Bearer ${tokens.accessToken}`;
         }
@@ -498,6 +525,7 @@ class ApiClient {
     // ── RESPONSE INTERCEPTOR ─────────────────────────────────
     this.client.interceptors.response.use(
       response => {
+        assertApiSession(requestEpoch(response.config));
         const reqUrl = response.config.url ?? '';
         const method = (response.config.method ?? 'GET').toUpperCase();
 
@@ -548,6 +576,8 @@ class ApiClient {
         return response;
       },
       async (error: AxiosError) => {
+        const epoch = requestEpoch(error.config);
+        assertApiSession(epoch);
         if (error instanceof ApiError) {
           return Promise.reject(error);
         }
@@ -571,6 +601,7 @@ class ApiClient {
           await new Promise<void>(resolve =>
             setTimeout(() => resolve(), backoffMs),
           );
+          assertApiSession(epoch);
           return this.client(originalRequest!);
         }
 
@@ -595,11 +626,13 @@ class ApiClient {
             originalRequest._retry = true;
             try {
               const newAccessToken = await this.refreshAccessToken();
+              assertApiSession(epoch);
               if (originalRequest.headers) {
                 originalRequest.headers.Authorization = `Bearer ${newAccessToken}`;
               }
               return this.client(originalRequest);
             } catch (refreshError) {
+              assertApiSession(epoch);
               getAuthStore().getState().logout();
               return Promise.reject(refreshError);
             }
@@ -641,13 +674,16 @@ class ApiClient {
 
   private async refreshAccessToken(): Promise<string> {
     // Deduplicate concurrent refresh attempts
-    if (this.refreshPromise) {
+    const epoch = getSessionEpoch();
+    if (this.refreshPromise && this.refreshEpoch === epoch) {
       return this.refreshPromise;
     }
 
+    this.refreshEpoch = epoch;
     this.refreshPromise = (async () => {
       try {
         const tokens = await storage.getTokens();
+        assertApiSession(epoch);
         if (!tokens?.refreshToken) {
           throw new Error('No refresh token available');
         }
@@ -664,7 +700,9 @@ class ApiClient {
         const newTokens = response.data.data?.tokens;
         if (!newTokens) throw new Error('No tokens in response');
 
+        assertApiSession(epoch);
         await storage.saveTokens(newTokens);
+        assertApiSession(epoch);
         try {
           getAuthStore().setState({ tokens: newTokens });
         } catch {
@@ -672,7 +710,7 @@ class ApiClient {
         }
         return newTokens.accessToken;
       } finally {
-        this.refreshPromise = null;
+        if (epoch === this.refreshEpoch) this.refreshPromise = null;
       }
     })();
 
@@ -767,7 +805,12 @@ class ApiClient {
   // ============================================================
 
   async get<T = any>(url: string, config?: AxiosRequestConfig): Promise<T> {
-    const response = await this.client.get<T>(url, config);
+    const epoch = getSessionEpoch();
+    const response = await this.client.get<T>(
+      url,
+      sessionConfig(config, epoch),
+    );
+    assertApiSession(epoch);
     return response.data;
   }
 
@@ -775,7 +818,13 @@ class ApiClient {
     url: string,
     config?: AxiosRequestConfig,
   ): Promise<AxiosResponse<T>> {
-    return this.client.get<T>(url, config);
+    const epoch = getSessionEpoch();
+    const response = await this.client.get<T>(
+      url,
+      sessionConfig(config, epoch),
+    );
+    assertApiSession(epoch);
+    return response;
   }
 
   async post<T = any>(
@@ -783,7 +832,13 @@ class ApiClient {
     data?: any,
     config?: AxiosRequestConfig,
   ): Promise<T> {
-    const response = await this.client.post<T>(url, data, config);
+    const epoch = getSessionEpoch();
+    const response = await this.client.post<T>(
+      url,
+      data,
+      sessionConfig(config, epoch),
+    );
+    assertApiSession(epoch);
     return response.data;
   }
 
@@ -792,7 +847,13 @@ class ApiClient {
     data?: any,
     config?: AxiosRequestConfig,
   ): Promise<T> {
-    const response = await this.client.patch<T>(url, data, config);
+    const epoch = getSessionEpoch();
+    const response = await this.client.patch<T>(
+      url,
+      data,
+      sessionConfig(config, epoch),
+    );
+    assertApiSession(epoch);
     return response.data;
   }
 
@@ -801,12 +862,23 @@ class ApiClient {
     data?: any,
     config?: AxiosRequestConfig,
   ): Promise<T> {
-    const response = await this.client.put<T>(url, data, config);
+    const epoch = getSessionEpoch();
+    const response = await this.client.put<T>(
+      url,
+      data,
+      sessionConfig(config, epoch),
+    );
+    assertApiSession(epoch);
     return response.data;
   }
 
   async delete<T = any>(url: string, config?: AxiosRequestConfig): Promise<T> {
-    const response = await this.client.delete<T>(url, config);
+    const epoch = getSessionEpoch();
+    const response = await this.client.delete<T>(
+      url,
+      sessionConfig(config, epoch),
+    );
+    assertApiSession(epoch);
     return response.data;
   }
 
@@ -819,7 +891,9 @@ class ApiClient {
     formData: FormData,
     onProgress?: (progress: number) => void,
   ): Promise<T> {
-    let tokens = await storage.getTokens();
+    const epoch = getSessionEpoch();
+    const tokens = await storage.getTokens();
+    assertApiSession(epoch);
     const headers: Record<string, string> = {
       Accept: 'application/json',
     };
@@ -843,9 +917,11 @@ class ApiClient {
       body: formData,
     });
 
+    assertApiSession(epoch);
     if (response.status === 401) {
       try {
         const newAccessToken = await this.refreshAccessToken();
+        assertApiSession(epoch);
         headers['Authorization'] = `Bearer ${newAccessToken}`;
         response = await fetch(`${config.API_URL}${url}`, {
           method: 'POST',
@@ -853,6 +929,7 @@ class ApiClient {
           body: formData,
         });
       } catch {
+        assertApiSession(epoch);
         getAuthStore().getState().logout();
         throw new ApiError(
           'Session expired. Please log in again.',
@@ -863,6 +940,7 @@ class ApiClient {
     }
 
     const rawText = await response.text();
+    assertApiSession(epoch);
     let data: any;
     try {
       data = JSON.parse(rawText);

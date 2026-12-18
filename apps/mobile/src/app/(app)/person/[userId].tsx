@@ -1,3 +1,4 @@
+import { currencyLines } from '../../../formatters/dashboardBalances';
 // src/app/(app)/person/[userId].tsx
 // Redesigned Friends Details Page — modern fintech/travel app aesthetic.
 // OpenStreetMap (free) map via WebView, trip cards with curated destination images, KPI stat cards.
@@ -713,6 +714,8 @@ export default function PersonDetailScreen() {
   const friendshipInfo =
     FRIENDSHIP_LABELS[friendshipStatus] || FRIENDSHIP_LABELS.none;
   const netBalance = balance?.netBalance || 0;
+  const groupedBalance = balance?.netBalance == null;
+  const netLabel = currencyLines(balance, 'netBalance');
   const personName = profile?.displayName || 'Person';
 
   // ── MAP MARKERS from expenses AND trips ─────────────────────
@@ -1092,8 +1095,7 @@ export default function PersonDetailScreen() {
                     },
                   ]}
                 >
-                  {netBalance > 0 ? '+' : ''}
-                  {formatCurrency(Math.abs(netBalance))}
+                  {netLabel}
                 </Text>
                 <Text
                   style={[
@@ -1115,11 +1117,13 @@ export default function PersonDetailScreen() {
                 { color: theme.colors.textTertiary },
               ]}
             >
-              {netBalance === 0
-                ? 'ALL SETTLED UP'
-                : netBalance > 0
-                  ? 'THEY OWE YOU'
-                  : 'YOU OWE THEM'}
+              {groupedBalance
+                ? 'BALANCE BY CURRENCY'
+                : netBalance === 0
+                  ? 'ALL SETTLED UP'
+                  : netBalance > 0
+                    ? 'THEY OWE YOU'
+                    : 'YOU OWE THEM'}
             </Text>
             <Text
               style={[
@@ -1134,8 +1138,7 @@ export default function PersonDetailScreen() {
                 },
               ]}
             >
-              {netBalance > 0 ? '+' : netBalance < 0 ? '−' : ''}
-              {formatCurrency(Math.abs(netBalance))}
+              {netLabel}
             </Text>
             <View style={styles.balanceSubRow}>
               <View style={styles.balanceSubItem}>
@@ -1145,7 +1148,7 @@ export default function PersonDetailScreen() {
                     { color: theme.colors.textPrimary },
                   ]}
                 >
-                  {formatCurrency(balance?.youOwe || 0)}
+                  {currencyLines(balance, 'youOwe')}
                 </Text>
                 <Text
                   style={[
@@ -1169,7 +1172,7 @@ export default function PersonDetailScreen() {
                     { color: theme.colors.textPrimary },
                   ]}
                 >
-                  {formatCurrency(balance?.theyOwe || 0)}
+                  {currencyLines(balance, 'theyOwe')}
                 </Text>
                 <Text
                   style={[
@@ -1209,22 +1212,26 @@ export default function PersonDetailScreen() {
 
           {/* ── KPI STAT CARDS ───────────────────────── */}
           <View style={[styles.kpiGrid, isTablet && styles.kpiGridTablet]}>
-            <StatCard
-              title="You Owe"
-              amount={balance?.youOwe || 0}
-              currency="INR"
-              subtitle="Your liability"
-              icon="arrow-up-right"
-              variant={balance?.youOwe > 0 ? 'danger' : 'success'}
-            />
-            <StatCard
-              title="They Owe"
-              amount={balance?.theyOwe || 0}
-              currency="INR"
-              subtitle="Their liability"
-              icon="arrow-down-left"
-              variant={balance?.theyOwe > 0 ? 'success' : 'default'}
-            />
+            {!groupedBalance && (
+              <>
+                <StatCard
+                  title="You Owe"
+                  amount={balance?.youOwe || 0}
+                  currency={balance.baseCurrency}
+                  subtitle="Your liability"
+                  icon="arrow-up-right"
+                  variant={balance?.youOwe > 0 ? 'danger' : 'success'}
+                />
+                <StatCard
+                  title="They Owe"
+                  amount={balance?.theyOwe || 0}
+                  currency={balance.baseCurrency}
+                  subtitle="Their liability"
+                  icon="arrow-down-left"
+                  variant={balance?.theyOwe > 0 ? 'success' : 'default'}
+                />
+              </>
+            )}
             <StatCard
               title="Total Shared"
               amount={totalExpenses}

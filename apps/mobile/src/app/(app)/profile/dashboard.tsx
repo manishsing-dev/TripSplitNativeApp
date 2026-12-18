@@ -1,3 +1,7 @@
+import {
+  dashboardBalances,
+  dashboardMoney,
+} from '../../../formatters/dashboardBalances';
 import GlobalLoader from '../../../components/common/GlobalLoader';
 import AppIcon from '../../../components/common/AppIcon';
 import React, { useState, useMemo, useCallback } from 'react';
@@ -25,6 +29,7 @@ import { GlassCard } from '../../../components/ui/GlassCard';
 import { Badge } from '../../../components/ui/Badge';
 import { GlobalBackground } from '../../../components/ui/GlobalBackground';
 import { SimpleBarChart } from '../../../components/charts/SimpleBarChart';
+import { EmptyState } from '../../../components/ui/EmptyState';
 
 // ============================================================
 // CONSTANTS
@@ -196,6 +201,7 @@ function PersonRow({
   name,
   photoURL,
   amount,
+  currency,
   type,
   expenseCount,
   onPress,
@@ -203,6 +209,7 @@ function PersonRow({
   name: string;
   photoURL?: string;
   amount: number;
+  currency?: string;
   type: 'owe' | 'owed';
   expenseCount: number;
   onPress: () => void;
@@ -271,7 +278,7 @@ function PersonRow({
           minimumFontScale={0.7}
         >
           {isOwe ? '-' : '+'}
-          {formatCurrency(amount)}
+          {dashboardMoney(amount, currency)}
         </Text>
         <Text style={[styles.personAction, { color: theme.colors.primary }]}>
           {isOwe ? 'Pay' : 'Remind'} →
@@ -501,7 +508,12 @@ export default function DashboardScreen() {
   const isTablet = Platform.OS === 'web' && width >= 768 && width < 1024;
   const isWideDesktop = isDesktop && width >= 1280;
 
-  const { data: dashboardData, isLoading, refetch } = useDashboard();
+  const {
+    data: dashboardData,
+    isLoading,
+    isError,
+    refetch,
+  } = useDashboard({ sections: 'balances,trips,analytics,actions' });
   const data = (dashboardData as any)?.data || dashboardData;
 
   const greeting = getGreeting();
@@ -520,24 +532,19 @@ export default function DashboardScreen() {
   const activeGoals = data?.activeGoals || [];
   const recentAchievements = data?.recentAchievements || [];
 
-  const totalOwed = youOwe.reduce(
-    (s: number, p: any) => s + (p.totalAmount || 0),
-    0,
-  );
-  const totalOwedToYou = youAreOwed.reduce(
-    (s: number, p: any) => s + (p.totalAmount || 0),
-    0,
-  );
-  const netBalance = balances.netBalance || totalOwedToYou - totalOwed;
+  const balanceRows = dashboardBalances(balances);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
-    await refetch();
-    setRefreshing(false);
+    try {
+      await refetch();
+    } finally {
+      setRefreshing(false);
+    }
   }, [refetch]);
 
   // Loading State
-  if (isLoading && !refreshing) {
+  if (isLoading && !refreshing && !data) {
     return (
       <GlobalBackground>
         <View style={[styles.loadingContainer, { paddingTop: insets.top }]}>
@@ -551,6 +558,29 @@ export default function DashboardScreen() {
           >
             Crunching your numbers...
           </Text>
+        </View>
+      </GlobalBackground>
+    );
+  }
+
+  if (isError && !data) {
+    return (
+      <GlobalBackground>
+        <View
+          style={[
+            styles.loadingContainer,
+            { paddingTop: insets.top, paddingHorizontal: 20 },
+          ]}
+        >
+          <EmptyState
+            icon="wifi-off"
+            title="Unable to Load Dashboard"
+            description="Could not retrieve your latest stats and trips. Tap Retry to try again."
+            actionLabel="Retry"
+            onAction={() => {
+              refetch().catch(() => {});
+            }}
+          />
         </View>
       </GlobalBackground>
     );
@@ -708,62 +738,69 @@ export default function DashboardScreen() {
         )}
 
         {/* ── NET BALANCE HERO ───────────────────────── */}
-        <LinearGradient
-          colors={
-            netBalance >= 0 ? ['#059669', '#047857'] : ['#DC2626', '#B91C1C']
-          }
-          style={styles.heroCard}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-        >
-          <Text style={styles.heroLabel}>NET BALANCE</Text>
-          <Text
-            style={styles.heroAmount}
-            numberOfLines={1}
-            adjustsFontSizeToFit
-            minimumFontScale={0.5}
-          >
-            {netBalance >= 0 ? '+' : '-'}
-            {formatCurrency(Math.abs(netBalance))}
-          </Text>
-          <View style={styles.heroRow}>
-            <View style={styles.heroItem}>
+        {balanceRows.map(
+          ({ baseCurrency, totalOwed, totalLent, netBalance }) => (
+            <LinearGradient
+              key={baseCurrency}
+              colors={
+                netBalance >= 0
+                  ? ['#059669', '#047857']
+                  : ['#DC2626', '#B91C1C']
+              }
+              style={styles.heroCard}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 1 }}
+            >
+              <Text style={styles.heroLabel}>NET BALANCE</Text>
               <Text
-                style={styles.heroItemValue}
+                style={styles.heroAmount}
                 numberOfLines={1}
                 adjustsFontSizeToFit
-                minimumFontScale={0.6}
+                minimumFontScale={0.5}
               >
-                {formatCurrency(totalOwed)}
+                {netBalance >= 0 ? '+' : '-'}
+                {dashboardMoney(Math.abs(netBalance), baseCurrency)}
               </Text>
-              <Text style={styles.heroItemLabel}>You Owe</Text>
-            </View>
-            <View style={styles.heroDivider} />
-            <View style={styles.heroItem}>
-              <Text
-                style={styles.heroItemValue}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.6}
-              >
-                {formatCurrency(totalOwedToYou)}
-              </Text>
-              <Text style={styles.heroItemLabel}>Owed to You</Text>
-            </View>
-            <View style={styles.heroDivider} />
-            <View style={styles.heroItem}>
-              <Text
-                style={styles.heroItemValue}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.6}
-              >
-                {summary?.activeTrips || 0}
-              </Text>
-              <Text style={styles.heroItemLabel}>Active Trips</Text>
-            </View>
-          </View>
-        </LinearGradient>
+              <View style={styles.heroRow}>
+                <View style={styles.heroItem}>
+                  <Text
+                    style={styles.heroItemValue}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.6}
+                  >
+                    {dashboardMoney(totalOwed, baseCurrency)}
+                  </Text>
+                  <Text style={styles.heroItemLabel}>You Owe</Text>
+                </View>
+                <View style={styles.heroDivider} />
+                <View style={styles.heroItem}>
+                  <Text
+                    style={styles.heroItemValue}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.6}
+                  >
+                    {dashboardMoney(totalLent, baseCurrency)}
+                  </Text>
+                  <Text style={styles.heroItemLabel}>Owed to You</Text>
+                </View>
+                <View style={styles.heroDivider} />
+                <View style={styles.heroItem}>
+                  <Text
+                    style={styles.heroItemValue}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.6}
+                  >
+                    {summary?.activeTrips || 0}
+                  </Text>
+                  <Text style={styles.heroItemLabel}>Active Trips</Text>
+                </View>
+              </View>
+            </LinearGradient>
+          ),
+        )}
 
         {/* ── PENDING ACTIONS ────────────────────────── */}
         {pendingActions.length > 0 && (
@@ -874,6 +911,12 @@ export default function DashboardScreen() {
                 <PersonRow
                   key={i}
                   name={person.name}
+                  currency={
+                    person.baseCurrency ??
+                    (balanceRows.length === 1
+                      ? balanceRows[0].baseCurrency
+                      : undefined)
+                  }
                   amount={person.totalAmount}
                   type="owed"
                   expenseCount={person.expenseCount}
@@ -905,6 +948,12 @@ export default function DashboardScreen() {
                 <PersonRow
                   key={i}
                   name={person.name}
+                  currency={
+                    person.baseCurrency ??
+                    (balanceRows.length === 1
+                      ? balanceRows[0].baseCurrency
+                      : undefined)
+                  }
                   amount={person.totalAmount}
                   type="owe"
                   expenseCount={person.expenseCount}

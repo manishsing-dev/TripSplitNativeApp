@@ -1,3 +1,8 @@
+import {
+  dashboardBalances,
+  dashboardMoney,
+  type DashboardBalance,
+} from '../../../formatters/dashboardBalances';
 import React, { useState, useMemo, useCallback, useEffect } from 'react';
 import {
   View,
@@ -136,7 +141,7 @@ function BentoStatsSummary({
   setFilterType,
 }: {
   totalSpent: number;
-  balances: { totalOwed: number; totalLent: number; netBalance: number };
+  balances: DashboardBalance[];
   pendingCount: number;
   theme: Theme;
   setFilterType?: (v: string) => void;
@@ -194,11 +199,17 @@ function BentoStatsSummary({
         >
           YOU LENT
         </Text>
-        <AmountText
-          amount={balances.totalLent}
-          polarity="positive"
-          variant="body"
-        />
+        {balances.map(row => (
+          <Text
+            key={row.baseCurrency}
+            style={{ color: theme.colors.textSecondary }}
+          >
+            {dashboardMoney(row.totalLent, row.baseCurrency)}
+          </Text>
+        ))}
+        {!balances.length && (
+          <Text style={{ color: theme.colors.textSecondary }}>—</Text>
+        )}
       </Pressable>
 
       <View
@@ -226,11 +237,17 @@ function BentoStatsSummary({
         >
           YOU OWE
         </Text>
-        <AmountText
-          amount={balances.totalOwed}
-          polarity="negative"
-          variant="body"
-        />
+        {balances.map(row => (
+          <Text
+            key={row.baseCurrency}
+            style={{ color: theme.colors.textSecondary }}
+          >
+            {dashboardMoney(row.totalOwed, row.baseCurrency)}
+          </Text>
+        ))}
+        {!balances.length && (
+          <Text style={{ color: theme.colors.textSecondary }}>—</Text>
+        )}
       </Pressable>
     </Card>
   );
@@ -706,11 +723,7 @@ export default function MyExpensesDashboard() {
   }, [rawExpenses, debouncedSearchQuery, user]);
 
   const dashboardData = dashboard?.data;
-  const balances = dashboardData?.balances || {
-    totalOwed: 0,
-    totalLent: 0,
-    netBalance: 0,
-  };
+  const balances = dashboardBalances(dashboardData?.balances);
   const totalSpent = data?.pages?.[0]?.totalAmount || 0;
   const pendingCount = rawExpenses.filter((e: any) => !e.isSettled).length;
 

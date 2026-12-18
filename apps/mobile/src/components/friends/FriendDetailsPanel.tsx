@@ -1,3 +1,4 @@
+import { currencyLines } from '../../formatters/dashboardBalances';
 // components/friends/FriendDetailsPanel.tsx
 import React from 'react';
 import {
@@ -27,7 +28,6 @@ import {
 
 import { Avatar } from '../ui/Avatar';
 import { Card } from '../ui/Card';
-import { AmountText } from '../ui/AmountText';
 import AppIcon from '../common/AppIcon';
 import GlobalLoader from '../common/GlobalLoader';
 import { TravelTimeline } from './TravelTimeline';
@@ -64,7 +64,7 @@ function BentoStatsGrid({ details, theme }: { details: any; theme: Theme }) {
     },
     {
       title: 'SHARED EXPENSES',
-      value: `₹${Number(details.expensesTogether || 0).toLocaleString('en-IN')}`,
+      value: currencyLines(details, 'expensesTogether'),
       icon: 'credit-card',
       color: theme.colors.accent,
       sub: 'Total volume split',
@@ -159,24 +159,22 @@ function SharedFinancesCard({
               COLLABORATIVE LEDGER
             </Text>
           </View>
-          <AmountText
-            amount={balance}
-            showSign={!isSettled}
-            polarity={isSettled ? 'neutral' : isOwed ? 'positive' : 'negative'}
-            variant="display"
-            style={{ marginTop: 4 }}
-          />
+          <Text style={[financeStyles.mainBalance, { color: statusColor }]}>
+            {currencyLines(details, 'settlementBalance')}
+          </Text>
           <Text
             style={[
               financeStyles.balanceSub,
               { color: theme.colors.textSecondary },
             ]}
           >
-            {isSettled
-              ? 'All shared costs are settled'
-              : isOwed
-                ? 'Companion owes you'
-                : 'You owe this companion'}
+            {details.settlementBalance == null
+              ? 'Balance by currency'
+              : isSettled
+                ? 'All shared costs are settled'
+                : isOwed
+                  ? 'Companion owes you'
+                  : 'You owe this companion'}
           </Text>
         </View>
 

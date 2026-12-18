@@ -2,13 +2,12 @@
 import { ILocalDatabase } from './database.interface';
 import { SQLiteDatabaseAdapter } from './sqlite.adapter.native';
 
-let instance: ILocalDatabase | null = null;
+import { scopedDatabase } from './sessionEpoch';
+
+const instance = scopedDatabase(name => new SQLiteDatabaseAdapter(name));
 
 export function getLocalDatabase(): ILocalDatabase {
-  if (!instance) {
-    instance = new SQLiteDatabaseAdapter();
-  }
-  return instance!;
+  return instance;
 }
 
 export * from './database.interface';

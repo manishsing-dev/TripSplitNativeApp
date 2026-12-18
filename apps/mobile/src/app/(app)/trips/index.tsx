@@ -22,6 +22,11 @@ import { ErrorBoundary } from '../../../components/ui/ErrorBoundary';
 import { GlobalBackground } from '../../../components/ui/GlobalBackground';
 import { TripTabs } from '../../../components/ui/TripTabs';
 import { Typography } from '../../../components/ui/Typography';
+import {
+  TripsTableView,
+  TripsViewToggle,
+  type TripsViewMode,
+} from '../../../components/trips/TripsTableView';
 import { useMyTrips } from '../../../hooks';
 import { mapTripToCardUI } from '../../../mappers/trip.mapper';
 import { TripCardUI } from '../../../mappers/trip.presentation';
@@ -32,8 +37,8 @@ import { haptics } from '../../../utils/haptics';
 import { GUARANTEED_FALLBACK_COVER } from '../../../utils/tripImage';
 
 const FILTERS = [
-  { id: 'all', label: 'All Trips' },
   { id: 'active', label: 'Active' },
+  { id: 'all', label: 'All Trips' },
   { id: 'planning', label: 'Planning' },
   { id: 'completed', label: 'Completed' },
   { id: 'archived', label: 'Archived' },
@@ -42,9 +47,9 @@ const FILTERS = [
 const VALID_FILTER_IDS = new Set<string>(FILTERS.map(f => f.id));
 
 function normalizeFilterParam(value: unknown): string {
-  if (typeof value !== 'string') return 'all';
+  if (typeof value !== 'string') return 'active';
   const normalized = value.trim().toLowerCase();
-  return VALID_FILTER_IDS.has(normalized) ? normalized : 'all';
+  return VALID_FILTER_IDS.has(normalized) ? normalized : 'active';
 }
 
 // ============================================================
@@ -516,6 +521,7 @@ export function TripsListScreen() {
     typeof params?.searchName === 'string' ? params.searchName : '';
 
   const [activeFilter, setActiveFilter] = useState<string>(initialFilter);
+  const [viewMode, setViewMode] = useState<TripsViewMode>('cards');
   const [searchQuery, setSearchQuery] = useState<string>(initialSearch);
 
   useEffect(() => {
@@ -542,7 +548,10 @@ export function TripsListScreen() {
     hasNextPage,
     fetchNextPage,
     isFetchingNextPage,
-  } = useMyTrips();
+  } = useMyTrips({
+    status: activeFilter === 'all' ? undefined : activeFilter,
+    includeArchived: activeFilter === 'archived',
+  });
 
   // Dynamic responsive grid calculation
   const contentWidth = Math.min(containerWidth, 1600);
@@ -632,9 +641,69 @@ export function TripsListScreen() {
 
   const showErrorState = isError && tripsUI.length === 0;
   const tripCountLabel =
-    tripsUI.length === 1
-      ? '1 registered trip'
-      : `${tripsUI.length} registered trips`;
+    filteredTrips.length === 1
+      ? '1 trip shown'
+      : `${filteredTrips.length} trips shown`;
+
+  const listHeaderNode = (
+    <View style={styles.headerArea}>
+      <View style={styles.headerTop}>
+        <View style={styles.headerLeft}>
+          <Pressable
+            style={({ pressed }) => [
+              styles.iconBtn,
+              pressed && { opacity: 0.7 },
+            ]}
+            onPress={handleBack}
+            accessibilityRole="button"
+            accessibilityLabel="Go back"
+            hitSlop={8}
+            testID="all-trips-back-btn"
+          >
+            <AppIcon
+              name="arrow-left"
+              size={20}
+              color={theme.colors.textPrimary}
+            />
+          </Pressable>
+          <View>
+            <Typography variant="h2" weight="bold" color="textPrimary">
+              Trips
+            </Typography>
+            <Typography variant="caption" color="textTertiary">
+              {isLoading ? 'Loading your expeditions...' : tripCountLabel}
+            </Typography>
+          </View>
+        </View>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <TripsViewToggle value={viewMode} onChange={setViewMode} />
+          <Pressable
+            style={({ pressed }) => [
+              styles.iconBtn,
+              pressed && { opacity: 0.7 },
+            ]}
+            onPress={handleCreateTrip}
+            accessibilityRole="button"
+            accessibilityLabel="Create trip"
+            hitSlop={8}
+            testID="all-trips-header-add-btn"
+          >
+            <AppIcon name="add" size={22} color={theme.colors.accent} />
+          </Pressable>
+        </View>
+      </View>
+
+      <SearchBar query={searchQuery} setQuery={setSearchQuery} />
+      <FilterChips activeFilter={activeFilter} setFilter={setActiveFilter} />
+    </View>
+  );
+
+  const isTableMode =
+    viewMode === 'table' &&
+    !isLoading &&
+    !showErrorState &&
+    filteredTrips.length > 0;
+  const effectiveCols = isTableMode ? 1 : numColumns;
 
   return (
     <GlobalBackground>
@@ -647,70 +716,24 @@ export function TripsListScreen() {
           }
         }}
       >
-        {/* Fixed Header & Search/Filter Controls (prevents keyboard focus loss on Android) */}
-        <View style={styles.headerArea}>
-          <View style={styles.headerTop}>
-            <View style={styles.headerLeft}>
-              <Pressable
-                style={({ pressed }) => [
-                  styles.iconBtn,
-                  pressed && { opacity: 0.7 },
-                ]}
-                onPress={handleBack}
-                accessibilityRole="button"
-                accessibilityLabel="Go back"
-                hitSlop={8}
-                testID="all-trips-back-btn"
-              >
-                <AppIcon
-                  name="arrow-left"
-                  size={20}
-                  color={theme.colors.textPrimary}
-                />
-              </Pressable>
-              <View>
-                <Typography variant="h2" weight="bold" color="textPrimary">
-                  All Trips
-                </Typography>
-                <Typography variant="caption" color="textTertiary">
-                  {isLoading ? 'Loading your expeditions...' : tripCountLabel}
-                </Typography>
-              </View>
-            </View>
-            <Pressable
-              style={({ pressed }) => [
-                styles.iconBtn,
-                pressed && { opacity: 0.7 },
-              ]}
-              onPress={handleCreateTrip}
-              accessibilityRole="button"
-              accessibilityLabel="Create trip"
-              hitSlop={8}
-              testID="all-trips-header-add-btn"
-            >
-              <AppIcon name="add" size={22} color={theme.colors.accent} />
-            </Pressable>
-          </View>
-
-          <SearchBar query={searchQuery} setQuery={setSearchQuery} />
-          <FilterChips
-            activeFilter={activeFilter}
-            setFilter={setActiveFilter}
-          />
-        </View>
-
         <FlatList
+          ListHeaderComponent={listHeaderNode}
+          keyboardShouldPersistTaps="handled"
           data={
             isLoading
               ? ([1, 2, 3, 4] as unknown as TripCardUI[])
               : showErrorState
                 ? []
-                : filteredTrips
+                : isTableMode
+                  ? ([{ id: '__table__' }] as unknown as TripCardUI[])
+                  : filteredTrips
           }
           keyExtractor={(item, index) =>
             isLoading
               ? `skeleton-${index}`
-              : `${(item as TripCardUI).id || 'trip'}-${index}`
+              : isTableMode
+                ? 'trips-table-row'
+                : `${(item as TripCardUI).id || 'trip'}-${index}`
           }
           ListEmptyComponent={
             isLoading ? null : showErrorState ? (
@@ -719,7 +742,7 @@ export function TripsListScreen() {
                 onRetry={() => refetch()}
                 onCreateTrip={handleCreateTrip}
               />
-            ) : tripsUI.length > 0 ? (
+            ) : tripsUI.length > 0 || activeFilter !== 'all' ? (
               <FilteredEmptyState
                 onReset={() => {
                   setActiveFilter('all');
@@ -745,8 +768,8 @@ export function TripsListScreen() {
             styles.scrollContent,
             { paddingBottom: insets.bottom + 40 },
           ]}
-          numColumns={numColumns}
-          key={`trips-grid-${numColumns}`}
+          numColumns={effectiveCols}
+          key={`trips-${viewMode}-${effectiveCols}`}
           showsVerticalScrollIndicator={false}
           refreshControl={
             <RefreshControl
@@ -756,7 +779,9 @@ export function TripsListScreen() {
               colors={[theme.colors.accent]}
             />
           }
-          columnWrapperStyle={numColumns > 1 ? styles.columnWrapper : undefined}
+          columnWrapperStyle={
+            effectiveCols > 1 ? styles.columnWrapper : undefined
+          }
           onEndReached={() => {
             if (hasNextPage && !isFetchingNextPage) {
               fetchNextPage();
@@ -766,6 +791,14 @@ export function TripsListScreen() {
           renderItem={({ item, index }) => {
             if (isLoading) {
               return <SkeletonLoader width={cardWidth} index={index} />;
+            }
+            if (isTableMode) {
+              return (
+                <TripsTableView
+                  trips={filteredTrips}
+                  onPressTrip={id => router.push(`/(app)/trips/${id}` as any)}
+                />
+              );
             }
             const trip = item as TripCardUI;
             return (

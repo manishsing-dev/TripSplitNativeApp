@@ -1,0 +1,445 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const ts = require('typescript');
+
+// Run the app's real engine, queue and API wrappers. Replace device and transport boundaries.
+const source = new Map();
+function fixture() {
+  const items = new Map();
+  const calls = [];
+  const replies = [];
+  const db = {
+    saveTrip: async () => {},
+    enqueueSync: async row => {
+      const item = {
+        ...row,
+        id: row.clientOperationId,
+        status: 'PENDING',
+        retryCount: 0,
+      };
+      items.set(item.id, item);
+      return item;
+    },
+    resetStaleSyncingOperations: async () => {},
+    getPendingSyncQueue: async () =>
+      [...items.values()].filter(row =>
+        ['PENDING', 'FAILED'].includes(row.status),
+      ),
+    updateSyncQueueItem: async (id, patch) =>
+      Object.assign(items.get(id), patch),
+    removeSyncQueueItem: async id => items.delete(id),
+    getCanonicalTripId: async id => id,
+  };
+  async function send(url, body, config) {
+    calls.push({ url, body, key: config?.headers?.['Idempotency-Key'] });
+    const reply = replies.shift();
+    if (reply instanceof Error) throw reply;
+    return reply;
+  }
+  const client = {
+    post: send,
+    patch: send,
+    delete: (url, config) => send(url, undefined, config),
+  };
+  const session = { active: true, epoch: 1 };
+  const cache = {
+    'db/sessionEpoch': {
+      getSessionEpoch: () => session.epoch,
+      hasSyncAccount: () => session.active,
+    },
+    'utils/money/money': {},
+    'services/widget/widgetService': {
+      widgetService: { updateAllWidgets: async () => {} },
+    },
+    db: { getLocalDatabase: () => db },
+    'services/api/client': { __esModule: true, default: client },
+    'sync/conflictResolver': {},
+    'providers/QueryProvider': {
+      queryClient: { invalidateQueries() {}, setQueryData() {} },
+    },
+    'hooks/queryKeys': {
+      queryKeys: {
+        settlements: { detail() {}, summary() {} },
+        expenses: { all: [], byTrip() {} },
+        trips: { all: [], summary() {}, detail() {} },
+      },
+    },
+    'repositories/expense.repository': {
+      expenseRepository: { confirmServerExpense: async () => {} },
+    },
+  };
+  function load(name) {
+    if (cache[name]) return cache[name];
+    if (!source.has(name)) {
+      const code = fs.readFileSync(
+        path.join(__dirname, '../src', name + '.ts'),
+        'utf8',
+      );
+      source.set(
+        name,
+        ts.transpileModule(code, {
+          compilerOptions: {
+            module: ts.ModuleKind.CommonJS,
+            target: ts.ScriptTarget.ES2022,
+          },
+        }).outputText,
+      );
+    }
+    const result = (cache[name] = {});
+    new Function('exports', 'require', 'console', '__DEV__', source.get(name))(
+      result,
+      request => load(path.posix.join(path.posix.dirname(name), request)),
+      { log() {}, warn() {}, error() {} },
+      false,
+    );
+    return result;
+  }
+  return {
+    session,
+    db,
+    calls,
+    replies,
+    items,
+    load,
+    queue: load('sync/syncQueue').syncQueue,
+    engine: load('sync/syncEngine').syncEngine,
+    api: load('services/api/expenses.api').expensesApi,
+  };
+}
+
+const id = '833a9a65-8593-450a-8978-f8dcb33815f1';
+const timeout = () =>
+  Object.assign(new Error('Timed out'), { code: 'TIMEOUT' });
+
+test('template creation returns the durable key and retries the original endpoint', async () => {
+  const { calls, replies, items, engine, load } = fixture();
+  const input = { title: 'Weekend', baseCurrency: 'USD' };
+  const local = await load(
+    'repositories/trip.repository',
+  ).tripRepository.createTripLocally(input, false, 'weekend');
+  assert.ok(items.has(local.clientOperationId));
+  replies.push(timeout(), timeout());
+  await assert.rejects(
+    load('services/api/trips.api').tripsApi.createFromTemplate('weekend', {
+      ...input,
+      clientOperationId: local.clientOperationId,
+    }),
+  );
+  await engine.pushPendingChanges(true);
+  assert.equal(calls[0].key, local.clientOperationId);
+  assert.equal(calls[0].url, '/trips/template/weekend');
+  assert.deepEqual(calls[1], calls[0]);
+});
+
+test('failed archive keeps the same key and leaves later work pending', async () => {
+  const { calls, replies, queue, items, engine } = fixture();
+  const first = await queue.enqueue(id, 'expense', 'x', 'DELETE', {});
+  const second = await queue.enqueue(
+    '633a9a65-8593-450a-8978-f8dcb33815f1',
+    'expense',
+    'y',
+    'DELETE',
+    {},
+  );
+  replies.push(timeout(), {}, {});
+  assert.equal((await engine.pushPendingChanges(true)).pushedCount, 0);
+  assert.equal(first.status, 'PENDING');
+  assert.equal(first.retryCount, 0);
+  assert.equal(second.status, 'PENDING');
+  assert.equal(second.lastAttemptAt, undefined);
+  assert.equal((await engine.pushPendingChanges(true)).pushedCount, 2);
+  assert.deepEqual(
+    calls.map(x => x.key),
+    [id, id, second.id],
+  );
+  assert.equal(items.size, 0);
+});
+
+test('a server failure increments backoff once and replay reuses the update key', async () => {
+  const { calls, replies, queue, engine } = fixture();
+  const item = await queue.enqueue(id, 'expense', 'x', 'UPDATE', {
+    title: 'Taxi',
+  });
+  replies.push(Object.assign(new Error('busy'), { statusCode: 503 }), {
+    data: {},
+  });
+  await engine.pushPendingChanges();
+  assert.equal(item.retryCount, 1);
+  assert.equal((await queue.getPendingOperations()).length, 0);
+  assert.equal((await engine.pushPendingChanges(true)).pushedCount, 1);
+  assert.equal(calls[0].key, id);
+  assert.deepEqual(calls[1], calls[0]);
+});
+
+test('create timeout and missing server ID retain the original operation until confirmation', async () => {
+  const { calls, replies, queue, items, engine, api } = fixture();
+  const body = {
+    clientOperationId: id,
+    title: 'Taxi',
+    amountLocal: 5,
+    tripId: 't',
+  };
+  await queue.enqueue(
+    id,
+    'expense',
+    'x',
+    'CREATE',
+    { ...body, _queuedDirect: true },
+    't',
+  );
+  replies.push(
+    timeout(),
+    { data: {} },
+    { data: { expense: { _id: 'server' } } },
+  );
+  await assert.rejects(api.create(body));
+  assert.equal((await engine.pushPendingChanges(true)).pushedCount, 0);
+  assert.equal(items.size, 1);
+  assert.equal((await engine.pushPendingChanges(true)).pushedCount, 1);
+  assert.equal(calls[0].key, id);
+  assert.deepEqual(calls[1], calls[0]);
+  assert.deepEqual(calls[2], calls[0]);
+  assert.equal(items.size, 0);
+});
+
+test('settlement confirmation retries the same claim and key after response loss', async () => {
+  const { calls, queue, engine, replies, items } = fixture();
+  await queue.enqueue(id, 'settlement', 'tx', 'UPDATE', {
+    action: 'confirm',
+    tripId: 'trip',
+    claimId: 'claim_123',
+  });
+  replies.push(timeout(), { success: true });
+  await engine.pushPendingChanges(true);
+  assert.equal(items.size, 1);
+  await engine.pushPendingChanges(true);
+  assert.equal(items.size, 0);
+  assert.equal(calls[0].url, '/settlements/trip/trip/transactions/tx/confirm');
+  assert.equal(calls[0].key, id);
+  assert.equal(calls[0].body.claimId, 'claim_123');
+  assert.deepEqual(calls[1], calls[0]);
+});
+
+test('a revert never initiates payment and unknown actions never post', async () => {
+  const { calls, queue, engine, replies, items } = fixture();
+  await queue.enqueue(id, 'settlement', 'tx', 'DELETE', {
+    tripId: 'trip',
+    reason: 'Withdrawn',
+  });
+  replies.push({ success: true });
+  await engine.pushPendingChanges(true);
+  assert.equal(calls[0].url, '/settlements/trip/trip/transactions/tx/revert');
+  assert.equal(calls[0].key, id);
+  await queue.enqueue(id, 'settlement', 'tx', 'UPDATE', {
+    action: 'unknown',
+    tripId: 'trip',
+  });
+  await engine.pushPendingChanges(true);
+  assert.equal(calls.length, 1);
+  assert.equal(items.size, 1);
+});
+
+test('unbound accounts skip storage scans and all network work', async () => {
+  const { queue, engine, session, db, calls } = fixture();
+  session.active = false;
+  db.getPendingSyncQueue = () => assert.fail('unbound read');
+  assert.deepEqual(await queue.getPendingOperations(true), []);
+  assert.equal((await engine.sync()).pushedCount, 0);
+  assert.equal(calls.length, 0);
+});
+
+test('switch during queue scan prevents dispatch', async () => {
+  const { queue, engine, db, calls, session } = fixture();
+  const item = await queue.enqueue(id, 'expense', 'x', 'DELETE', {});
+  db.getPendingSyncQueue = async () => {
+    session.epoch++;
+    return [item];
+  };
+  await assert.rejects(engine.pushPendingChanges(true), /account changed/);
+  assert.equal(calls.length, 0);
+  assert.equal(item.status, 'PENDING');
+});
+
+test('late responses cannot acknowledge, fail, or dispatch another account operation', async () => {
+  for (const failure of [false, true]) {
+    const { queue, engine, items, calls, replies, session } = fixture();
+    await queue.enqueue(id, 'expense', 'x', 'DELETE', {});
+    await queue.enqueue('other', 'expense', 'y', 'DELETE', {});
+    const replacement = { status: 'PENDING' };
+    replies.push({
+      then(resolve, reject) {
+        session.epoch++;
+        items.set(id, replacement);
+        if (failure) reject(timeout());
+        else resolve({ success: true });
+      },
+    });
+    await assert.rejects(engine.pushPendingChanges(true), /account changed/);
+    assert.deepEqual(items.get(id), { status: 'PENDING' });
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('pull response from a previous session never reaches local tables or cursor', async () => {
+  const { engine, db, replies, session } = fixture();
+  let writes = 0;
+  db.getSyncMetadata = async () => null;
+  db.saveTrip = db.setSyncMetadata = async () => {
+    writes++;
+  };
+  replies.push({
+    then(resolve) {
+      session.epoch++;
+      resolve({
+        data: { serverTimestamp: '2026-12-01', trips: [{ _id: 'old' }] },
+      });
+    },
+  });
+  await assert.rejects(engine.pullRemoteChanges(), /account changed/);
+  assert.equal(writes, 0);
+});
+
+function apiFixture() {
+  const session = { epoch: 1 };
+  const callbacks = {};
+  const axios = {
+    create: () => ({
+      interceptors: {
+        request: {
+          use(fn) {
+            callbacks.request = fn;
+          },
+        },
+        response: {
+          use(fn, err) {
+            callbacks.response = fn;
+            callbacks.error = err;
+          },
+        },
+      },
+      async post(url, data, config) {
+        return callbacks.request({
+          ...config,
+          url,
+          headers: {},
+          method: 'post',
+        });
+      },
+    }),
+  };
+  const writes = [];
+  const storage = {
+    getTokens: async () => ({ accessToken: 'old', refreshToken: 'refresh' }),
+    saveTokens: async tokens => writes.push(tokens),
+  };
+  const dependencies = {
+    axios,
+    '../../config': { API_URL: 'https://example.test' },
+    '../../utils/storage': { storage },
+    '../../db/sessionEpoch': { getSessionEpoch: () => session.epoch },
+    '../logger/appLogger': { appLogger: { warn() {}, error() {} } },
+    '../../stores/auth.store': {
+      useAuthStore: {
+        getState: () => ({ logout: () => writes.push('logout') }),
+      },
+    },
+  };
+  const code = fs.readFileSync(
+    path.join(__dirname, '../src/services/api/client.ts'),
+    'utf8',
+  );
+  const out = {};
+  new Function(
+    'exports',
+    'require',
+    '__DEV__',
+    ts.transpileModule(code, {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+        esModuleInterop: true,
+      },
+    }).outputText,
+  )(out, name => dependencies[name], false);
+  return { client: out.default, session, storage, callbacks, axios, writes };
+}
+
+test('account switch while awaiting credentials stops dispatch before token attachment', async () => {
+  const { client, session, storage } = apiFixture();
+  storage.getTokens = async () => {
+    session.epoch++;
+    return { accessToken: 'new' };
+  };
+  await assert.rejects(client.post('/expenses', {}), {
+    code: 'SESSION_CHANGED',
+  });
+});
+
+test('late refresh neither saves previous tokens nor logs out the new user', async () => {
+  const { callbacks, session, axios, writes } = apiFixture();
+  axios.post = async () => {
+    session.epoch++;
+    return { data: { data: { tokens: { accessToken: 'stale' } } } };
+  };
+  await assert.rejects(
+    callbacks.error({
+      config: { _sessionEpoch: 1, url: '/expenses', headers: {} },
+      response: { status: 401 },
+    }),
+    { code: 'SESSION_CHANGED' },
+  );
+  assert.deepEqual(writes, []);
+});
+
+test('a delayed token write cannot overtake logout or the next sign-in', async () => {
+  let release;
+  const paused = new Promise(resolve => {
+    release = resolve;
+  });
+  const values = new Map();
+  async function write(key, value) {
+    if (value.includes('previous')) await paused;
+    values.set(key, value);
+  }
+  const dependencies = {
+    'react-native-keychain': {
+      ACCESSIBLE: {},
+      setGenericPassword: write,
+      getGenericPassword: async () =>
+        values.has('tokens') && { password: values.get('tokens') },
+      resetGenericPassword: async () => values.clear(),
+    },
+  };
+  const code = fs.readFileSync(
+    path.join(__dirname, '../src/core/storage/SecureStorage.ts'),
+    'utf8',
+  );
+  const out = {};
+  new Function(
+    'exports',
+    'require',
+    ts.transpileModule(code, {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+        esModuleInterop: true,
+      },
+    }).outputText,
+  )(out, name => dependencies[name]);
+  const store = out.SecureStorage;
+  const previous = store.saveTokens({
+    accessToken: 'previous',
+    refreshToken: 'previous-refresh',
+  });
+  await Promise.resolve();
+  const logout = store.clearTokens();
+  const cleared = store.getTokens();
+  const next = { accessToken: 'next', refreshToken: 'next-refresh' };
+  const login = store.saveTokens(next);
+  release();
+  await Promise.all([previous, logout, login]);
+  assert.equal(await cleared, null);
+  assert.deepEqual(await store.getTokens(), next);
+});

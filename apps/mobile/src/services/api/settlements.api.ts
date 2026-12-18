@@ -1,3 +1,4 @@
+import { operationKey } from './operationKey';
 import apiClient, { ApiResponse } from './client';
 import { ISettlement } from '../../types/settlement.types';
 
@@ -10,8 +11,13 @@ export const settlementsApi = {
 
   calculateSettlement: async (
     tripId: string,
+    operationId?: string,
   ): Promise<ApiResponse<{ settlement: ISettlement }>> => {
-    return apiClient.post(`/settlements/trip/${tripId}/calculate`);
+    return apiClient.post(
+      `/settlements/trip/${tripId}/calculate`,
+      undefined,
+      operationKey(operationId),
+    );
   },
 
   initiatePayment: async (
@@ -137,10 +143,15 @@ export const settlementsApi = {
   /** Payer initiates all outstanding payments for this trip */
   settleAll: async (
     tripId: string,
+    operationId?: string,
   ): Promise<
     ApiResponse<{ settlement: ISettlement; isFullySettled: boolean }>
   > => {
-    return apiClient.post(`/settlements/trip/${tripId}/settle-all`);
+    return apiClient.post(
+      `/settlements/trip/${tripId}/settle-all`,
+      undefined,
+      operationKey(operationId),
+    );
   },
 
   /** Payer initiates a selected subset of their outstanding payments */
@@ -185,3 +196,76 @@ export const settlementsApi = {
     return apiClient.get(`/settlements/trip/${tripId}/history`);
   },
 };
+
+// Never turn an unknown queued operation into a payment.
+export async function replaySettlement(
+  tripId: string,
+  transactionId: string,
+  key: string,
+  payload: Record<string, unknown>,
+  operation: string,
+) {
+  const action = String(
+    payload.action || (operation === 'DELETE' ? 'revert' : ''),
+  ).toLowerCase();
+  if (
+    !tripId ||
+    !key ||
+    (!transactionId && !['settle_all', 'calculate'].includes(action))
+  ) {
+    throw new Error('Missing settlement operation identity');
+  }
+  const root = '/settlements/trip/' + encodeURIComponent(tripId);
+  const tx = root + '/transactions/' + encodeURIComponent(transactionId);
+  const config = { headers: { 'Idempotency-Key': key } };
+  const { claimId, notes, reason, paymentMethod, partialAmount } = payload;
+  switch (action) {
+    case 'confirm':
+      return apiClient.post(tx + '/confirm', { notes, claimId }, config);
+    case 'reject':
+      return apiClient.post(
+        tx + '/reject',
+        { reason: reason || 'Rejected offline', claimId },
+        config,
+      );
+    case 'dispute':
+      return apiClient.post(
+        root + '/dispute',
+        { transactionId, reason: reason || 'Payment disputed by participant' },
+        config,
+      );
+    case 'revert':
+      return apiClient.post(tx + '/revert', { reason }, config);
+    case 'calculate':
+    case 'settle_all':
+      return apiClient.post(
+        root + (action === 'calculate' ? '/calculate' : '/settle-all'),
+        undefined,
+        config,
+      );
+    case 'initiate':
+    case 'settle':
+    case 'settle_single':
+      if (
+        paymentMethod === 'upi' ||
+        (action === 'initiate' && !paymentMethod)
+      ) {
+        return apiClient.post(
+          root + '/pay',
+          { transactionId, partialAmount },
+          config,
+        );
+      }
+      if (partialAmount != null)
+        throw new Error('Manual settlement requires the full amount');
+      return apiClient.post(
+        tx + '/settle',
+        paymentMethod || notes ? { paymentMethod, notes } : undefined,
+        config,
+      );
+    default:
+      throw new Error(
+        'Unrecognized settlement operation. Review the pending payment.',
+      );
+  }
+}

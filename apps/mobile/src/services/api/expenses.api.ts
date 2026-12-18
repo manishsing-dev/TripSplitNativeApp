@@ -1,9 +1,14 @@
+import { operationKey } from './operationKey';
 import apiClient, { ApiResponse, PaginatedResponse } from './client';
 import { IExpense } from '../../types/expense.types';
 
 export const expensesApi = {
   create: async (data: any): Promise<ApiResponse<{ expense: IExpense }>> => {
-    return apiClient.post('/expenses', data);
+    return apiClient.post(
+      '/expenses',
+      data,
+      operationKey(data?.clientOperationId),
+    );
   },
 
   getStopExpenses: async (
@@ -39,12 +44,23 @@ export const expensesApi = {
   updateExpense: async (
     expenseId: string,
     data: any,
+    operationId?: string,
   ): Promise<ApiResponse<{ expense: IExpense }>> => {
-    return apiClient.patch(`/expenses/${expenseId}`, data);
+    return apiClient.patch(
+      `/expenses/${expenseId}`,
+      data,
+      operationKey(operationId),
+    );
   },
 
-  archiveExpense: async (expenseId: string): Promise<ApiResponse<void>> => {
-    return apiClient.delete(`/expenses/${expenseId}`);
+  archiveExpense: async (
+    expenseId: string,
+    operationId?: string,
+  ): Promise<ApiResponse<void>> => {
+    return apiClient.delete(
+      `/expenses/${expenseId}`,
+      operationKey(operationId),
+    );
   },
 
   unarchiveExpense: async (expenseId: string): Promise<ApiResponse<void>> => {
