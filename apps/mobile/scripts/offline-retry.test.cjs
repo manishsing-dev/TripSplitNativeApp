@@ -400,6 +400,7 @@ test('a delayed token write cannot overtake logout or the next sign-in', async (
   });
   const values = new Map();
   async function write(key, value) {
+    if (value.includes('refused')) return false;
     if (value.includes('previous')) await paused;
     values.set(key, value);
   }
@@ -441,5 +442,9 @@ test('a delayed token write cannot overtake logout or the next sign-in', async (
   release();
   await Promise.all([previous, logout, login]);
   assert.equal(await cleared, null);
+  await assert.rejects(
+    store.saveTokens({ accessToken: 'refused' }),
+    /Unable to save/,
+  );
   assert.deepEqual(await store.getTokens(), next);
 });

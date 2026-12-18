@@ -24,12 +24,13 @@ export const SecureStorage = {
     tokenOperation(async () => {
       try {
         const credentials = JSON.stringify(tokens);
-        await Keychain.setGenericPassword('tokens', credentials, {
+        const saved = await Keychain.setGenericPassword('tokens', credentials, {
           service: SERVICE_NAME,
           accessible: Keychain.ACCESSIBLE.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
         });
-      } catch (error) {
-        console.error('[SecureStorage] Error saving tokens:', error);
+        if (saved === false) throw new Error('Credential write refused');
+      } catch {
+        throw new Error('Unable to save sign-in credentials');
       }
     }),
 

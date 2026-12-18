@@ -391,6 +391,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         const hydrated = hydrateUserWithPersistedMode(user);
         bindSyncAccount(null, true);
         const loginEpoch = getSessionEpoch();
+        storage.delete('cached_user');
         await storage.saveTokens(tokens);
         if (loginEpoch !== getSessionEpoch())
           throw new Error('Sign-in superseded');
@@ -444,6 +445,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       const hydrated = hydrateUserWithPersistedMode(user);
       bindSyncAccount(null, true);
       const loginEpoch = getSessionEpoch();
+      storage.delete('cached_user');
       await storage.saveTokens(tokens);
       if (loginEpoch !== getSessionEpoch())
         throw new Error('Sign-in superseded');
@@ -628,6 +630,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         const hydrated = hydrateUserWithPersistedMode(user);
         bindSyncAccount(null, true);
         const loginEpoch = getSessionEpoch();
+        storage.delete('cached_user');
         await storage.saveTokens(tokens);
         if (loginEpoch !== getSessionEpoch())
           throw new Error('Sign-in superseded');
@@ -711,6 +714,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         const hydrated = hydrateUserWithPersistedMode(user);
         bindSyncAccount(null, true);
         const loginEpoch = getSessionEpoch();
+        storage.delete('cached_user');
         await storage.saveTokens(tokens);
         if (loginEpoch !== getSessionEpoch())
           throw new Error('Sign-in superseded');
