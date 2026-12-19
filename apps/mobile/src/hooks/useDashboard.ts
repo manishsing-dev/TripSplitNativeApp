@@ -1,3 +1,4 @@
+import { toMajorUnits, toMinorUnits } from '../utils/money/money';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import {
   dashboardApi,
@@ -32,22 +33,41 @@ async function buildOfflineDashboardData() {
     (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
   );
 
-  const categoryTotals: Record<string, number> = {};
-  let grandTotalSpent = 0;
+  const categoryTotals = new Map<string, Map<string, number>>();
   for (const exp of allRecentExpenses) {
+    const useBase = exp.amountBase != null && exp.baseCurrency;
+    const currency = String(
+      useBase ? exp.baseCurrency : exp.localCurrency || exp.currency || '',
+    ).toUpperCase();
+    const value = useBase ? exp.amountBase : exp.amountLocal;
+    if (!currency || value == null) continue;
+    const totals = categoryTotals.get(currency) ?? new Map<string, number>();
     const cat = exp.category || 'other';
-    const amt = exp.amountBase ?? exp.amountLocal ?? 0;
-    categoryTotals[cat] = (categoryTotals[cat] || 0) + amt;
-    grandTotalSpent += amt;
+    totals.set(cat, (totals.get(cat) ?? 0) + toMinorUnits(value, currency));
+    categoryTotals.set(currency, totals);
   }
+  const categories = Array.from(categoryTotals).flatMap(
+    ([currency, totals]) => {
+      const subtotal = Array.from(totals.values()).reduce(
+        (sum, n) => sum + n,
+        0,
+      );
+      return Array.from(totals, ([category, minor]) => ({
+        category,
+        currency,
+        totalAmount: toMajorUnits(minor, currency),
+        percentage: subtotal > 0 ? Math.round((minor / subtotal) * 100) : 0,
+      }));
+    },
+  );
 
-  const categories = Object.entries(categoryTotals).map(([cat, total]) => ({
-    category: cat,
-    totalAmount: total,
-    percentage:
-      grandTotalSpent > 0 ? Math.round((total / grandTotalSpent) * 100) : 0,
+  const spentByCurrency = Array.from(categoryTotals, ([currency, values]) => ({
+    currency,
+    total: toMajorUnits(
+      Array.from(values.values()).reduce((sum, n) => sum + n, 0),
+      currency,
+    ),
   }));
-
   const mapTripCard = (t: any) => ({
     tripId: t.id,
     _id: t.id,
@@ -59,11 +79,11 @@ async function buildOfflineDashboardData() {
     totalSpent:
       typeof t.totalSpent === 'number'
         ? t.totalSpent
-        : (t.totalSpentMinor || 0) / 100,
+        : toMajorUnits(t.totalSpentMinor ?? 0, t.baseCurrency),
     totalBudget:
       typeof t.totalBudget === 'number'
         ? t.totalBudget
-        : (t.totalBudgetMinor || 0) / 100,
+        : toMajorUnits(t.totalBudgetMinor ?? 0, t.baseCurrency),
     baseCurrency: t.baseCurrency || 'INR',
     memberPreviews: Array.isArray(t.memberPreviews) ? t.memberPreviews : [],
   });
@@ -86,7 +106,13 @@ async function buildOfflineDashboardData() {
       totalTrips: localTrips.length,
       activeTripsCount: activeTripsList.length,
       totalExpenses: allRecentExpenses.length,
-      totalSpentBase: grandTotalSpent,
+      spentByCurrency,
+      ...(spentByCurrency.length === 1
+        ? {
+            totalSpentBase: spentByCurrency[0]!.total,
+            baseCurrency: spentByCurrency[0]!.currency,
+          }
+        : {}),
     },
   };
 }

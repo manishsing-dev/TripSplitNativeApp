@@ -49,13 +49,27 @@ function fixture() {
       getSessionEpoch: () => session.epoch,
       hasSyncAccount: () => session.active,
     },
-    'utils/money/money': {},
+    'hooks/@tanstack/react-query': { useQuery: options => options },
+    'stores/auth.store': { useAuthStore: () => true },
+
+    'services/api/dashboard.api': {
+      dashboardApi: {
+        getDashboard: async () => {
+          throw Error('Offline');
+        },
+      },
+    },
+    'utils/money/@tripsplit/domain': {},
     'services/widget/widgetService': {
       widgetService: { updateAllWidgets: async () => {} },
     },
     db: { getLocalDatabase: () => db },
     'services/api/client': { __esModule: true, default: client },
-    'sync/conflictResolver': {},
+    'sync/conflictResolver': {
+      ConflictResolver: {
+        evaluateExpenseConflict: () => ({ resolution: 'APPLY' }),
+      },
+    },
     'providers/QueryProvider': {
       queryClient: { invalidateQueries() {}, setQueryData() {} },
     },
@@ -447,4 +461,114 @@ test('a delayed token write cannot overtake logout or the next sign-in', async (
     /Unable to save/,
   );
   assert.deepEqual(await store.getTokens(), next);
+});
+
+for (const [currency, major, minor] of [
+  ['JPY', 1500, 1500],
+  ['KWD', 1.234, 1234],
+  ['INR', 12.34, 1234],
+]) {
+  test(
+    'IMP-17 repeats pull and pushes minor-only amount for ' + currency,
+    async () => {
+      const { engine, db, calls, replies, queue } = fixture();
+      const records = new Map();
+      db.getSyncMetadata = async () => null;
+      db.setSyncMetadata = async () => {};
+      db.getExpenseById = async key => records.get(key);
+      db.saveExpense = async row => records.set(row.id, row);
+      let trip;
+      db.saveTrip = async row => {
+        trip = row;
+      };
+      for (let i = 0; i < 2; i++) {
+        replies.push({
+          data: {
+            serverTimestamp: '2026-12-01T00:00:00Z',
+            trips: [
+              {
+                _id: 't',
+                baseCurrency: currency,
+                totalBudget: major,
+                totalSpentBase: major,
+              },
+            ],
+            expenses: [
+              {
+                _id: 'x',
+                tripId: 't',
+                amountLocal: major,
+                localCurrency: currency,
+                amountBase: 1.234,
+                baseCurrency: 'KWD',
+              },
+            ],
+          },
+        });
+        const result = await engine.pullRemoteChanges();
+        assert.deepEqual(result.errors, []);
+        assert.equal(trip.totalBudgetMinor, minor);
+        assert.equal(trip.totalSpentMinor, minor);
+        assert.equal(records.size, 1);
+        assert.equal(records.get('x').amountMinor, minor);
+        assert.equal(records.get('x').amountBaseMinor, 1234);
+      }
+      await queue.enqueue(
+        id,
+        'expense',
+        'x',
+        'CREATE',
+        { amountMinor: minor, currency, tripId: 't', title: 'Fare' },
+        't',
+      );
+      replies.push({ data: { expense: { _id: 'server' } } });
+      assert.equal((await engine.pushPendingChanges(true)).pushedCount, 1);
+      assert.equal(calls.at(-1).body.amountLocal, major);
+    },
+  );
+}
+
+test('IMP-17 offline dashboard groups currencies without an invented grand total', async () => {
+  const { load } = fixture();
+  const trips = [
+    {
+      id: 'j',
+      status: 'active',
+      baseCurrency: 'JPY',
+      totalBudgetMinor: 1500,
+      totalSpentMinor: 1500,
+    },
+    {
+      id: 'k',
+      status: 'active',
+      baseCurrency: 'KWD',
+      totalBudgetMinor: 1234,
+      totalSpentMinor: 1234,
+    },
+  ];
+  load('repositories/trip.repository').tripRepository.getLocalTrips =
+    async () => trips;
+  load('repositories/expense.repository').expenseRepository.getTripExpenses =
+    async id => [
+      {
+        category: 'food',
+        amountBase: id === 'j' ? 1500 : 1.234,
+        baseCurrency: id === 'j' ? 'JPY' : 'KWD',
+      },
+    ];
+  load('hooks/queryKeys').queryKeys.dashboard = { full: () => [] };
+  const dashboard = await load('hooks/useDashboard').useDashboard().queryFn();
+  assert.deepEqual(
+    dashboard.activeTrips.map(t => t.totalSpent),
+    [1500, 1.234],
+  );
+  assert.deepEqual(
+    dashboard.categories.map(c => [c.currency, c.totalAmount, c.percentage]),
+    [
+      ['JPY', 1500, 100],
+      ['KWD', 1.234, 100],
+    ],
+  );
+  assert.equal(dashboard.quickStats.totalSpentBase, undefined);
+  assert.equal(dashboard.quickStats.spentByCurrency.length, 2);
 });

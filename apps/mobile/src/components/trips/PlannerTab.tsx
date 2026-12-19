@@ -1,3 +1,5 @@
+import { queryKeys } from '../../hooks/queryKeys';
+import { readBudget } from './planner/budgetDisplay';
 // src/components/trips/PlannerTab.tsx
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
@@ -619,6 +621,24 @@ export default function PlannerTab({
   const trip = (tripRes?.data as any)?.trip || (tripRes?.data as any);
 
   const { data: plan, isLoading, refetch } = useTravelPlan(tripId);
+  const budgetCurrency = plan?.budgetOverview?.currency;
+  const analysis = useQuery({
+    queryKey: [
+      ...queryKeys.trips.detail(tripId),
+      'plan',
+      'budget-analysis',
+      budgetCurrency,
+    ],
+    enabled: Boolean(tripId && budgetCurrency),
+    queryFn: async () =>
+      readBudget(
+        (await tripsApi.getBudgetAnalysis(tripId)).data,
+        budgetCurrency!,
+      ),
+    retry: false,
+  });
+  const liveBudget =
+    analysis.isError || analysis.isPlaceholderData ? undefined : analysis.data;
   const { data: tripReminders = [], isLoading: isLoadingReminders } =
     useTripReminders(tripId);
   const {
@@ -2100,8 +2120,8 @@ export default function PlannerTab({
 
       {/* Budget Card */}
       <BudgetSummaryCard
-        total={budget.total}
-        spent={budget.spent}
+        total={liveBudget?.totalBudget ?? budget.total}
+        spent={liveBudget?.totalSpent ?? null}
         currency={budget.currency}
         onEdit={() => openWizard('budget')}
         onSetReminder={() => {
@@ -4154,8 +4174,8 @@ export default function PlannerTab({
 
           {/* Quick Budget Tile */}
           <BudgetSummaryCard
-            total={budget.total}
-            spent={budget.spent}
+            total={liveBudget?.totalBudget ?? budget.total}
+            spent={liveBudget?.totalSpent ?? null}
             currency={budget.currency}
             onEdit={() => openWizard('budget')}
             onSetReminder={() => {}}

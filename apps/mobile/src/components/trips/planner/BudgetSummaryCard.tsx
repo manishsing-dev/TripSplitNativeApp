@@ -3,7 +3,7 @@ import React, { useMemo } from 'react';
 import { View, Text, StyleSheet, Pressable, Platform } from 'react-native';
 import { useTheme } from '../../../providers/ThemeProvider';
 import AppIcon from '../../common/AppIcon';
-import { formatCompactCurrency } from '../../../formatters/currency';
+import { budgetDisplay } from './budgetDisplay';
 import { haptics } from '../../../utils/haptics';
 import type { Theme } from '../../../theme';
 
@@ -16,7 +16,7 @@ interface BudgetBreakdownItem {
 
 interface BudgetSummaryCardProps {
   total: number;
-  spent: number;
+  spent: number | null;
   currency: string;
   breakdown: BudgetBreakdownItem[];
   onEdit?: () => void;
@@ -26,6 +26,7 @@ interface BudgetSummaryCardProps {
 export function BudgetSummaryCard({
   total,
   spent,
+  currency,
   breakdown,
   onEdit,
   onSetReminder,
@@ -33,13 +34,11 @@ export function BudgetSummaryCard({
   const theme = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
 
-  const remaining = Math.max(0, total - spent);
-  const utilization =
-    total > 0 ? Math.min(Math.round((spent / total) * 100), 100) : 0;
-  const isOverBudget = spent > total;
+  const { amount, remaining, utilization, progress, isOverBudget } =
+    budgetDisplay(total, spent, currency);
   const budgetStatusColor = isOverBudget
     ? '#EF4444'
-    : utilization > 80
+    : (utilization ?? 0) > 80
       ? '#F59E0B'
       : '#10B981';
 
@@ -61,7 +60,11 @@ export function BudgetSummaryCard({
           <View>
             <Text style={styles.cardTitle}>Budget Overview</Text>
             <Text style={styles.cardSubtitle}>
-              {utilization}% of {formatCompactCurrency(total)} utilized
+              {spent === null
+                ? 'Spend unavailable'
+                : utilization === null
+                  ? 'No budget limit'
+                  : `${utilization}% of ${amount(total)} utilized`}
             </Text>
           </View>
         </View>
@@ -115,7 +118,7 @@ export function BudgetSummaryCard({
           style={[
             styles.progressFill,
             {
-              width: `${Math.max(utilization, 2)}%`,
+              width: `${progress}%`,
               backgroundColor: budgetStatusColor,
             },
           ]}
@@ -126,21 +129,19 @@ export function BudgetSummaryCard({
       <View style={styles.kpiRow}>
         <View style={styles.kpiTile}>
           <Text style={styles.kpiLabel}>TOTAL LIMIT</Text>
-          <Text style={styles.kpiValue}>{formatCompactCurrency(total)}</Text>
+          <Text style={styles.kpiValue}>{amount(total)}</Text>
         </View>
         <View style={styles.kpiDivider} />
         <View style={styles.kpiTile}>
           <Text style={styles.kpiLabel}>SPENT</Text>
           <Text style={[styles.kpiValue, { color: budgetStatusColor }]}>
-            {formatCompactCurrency(spent)}
+            {amount(spent)}
           </Text>
         </View>
         <View style={styles.kpiDivider} />
         <View style={styles.kpiTile}>
           <Text style={styles.kpiLabel}>REMAINING</Text>
-          <Text style={styles.kpiValue}>
-            {formatCompactCurrency(remaining)}
-          </Text>
+          <Text style={styles.kpiValue}>{amount(remaining)}</Text>
         </View>
       </View>
 
@@ -153,9 +154,7 @@ export function BudgetSummaryCard({
                 style={[styles.categoryDot, { backgroundColor: item.color }]}
               />
               <Text style={styles.categoryName}>{item.label}</Text>
-              <Text style={styles.categoryAmount}>
-                {formatCompactCurrency(item.value)}
-              </Text>
+              <Text style={styles.categoryAmount}>{amount(item.value)}</Text>
             </View>
           ))}
         </View>

@@ -104,7 +104,11 @@ describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Paginatio
       },
     });
 
-    await engine.pullRemoteChanges();
+    const globalPull = await engine.pullRemoteChanges();
+    expect(globalPull.errors).toEqual([]);
+    expect(mockDb.saveTrip).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'trip_B', title: 'Trip B Modified' }),
+    );
     expect(mockPost).toHaveBeenLastCalledWith('/sync/pull', {
       sinceTimestamp: '2026-12-17T01:00:00.000Z',
       tripId: undefined,

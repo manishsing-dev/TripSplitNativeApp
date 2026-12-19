@@ -1,3 +1,4 @@
+import { toMajorUnits, toMinorUnits } from '../utils/money/money';
 import { getSessionEpoch, hasSyncAccount } from '../db/sessionEpoch';
 // src/sync/syncEngine.ts
 import apiClient from '../services/api/client';
@@ -377,7 +378,14 @@ export class SyncEngine {
             // Ensure amountLocal is present and is a clean number
             const amountLocal =
               cleanExpense.amountLocal ??
-              (amountMinor != null ? amountMinor / 100 : 0);
+              (amountMinor != null
+                ? toMajorUnits(
+                    amountMinor,
+                    cleanExpense.localCurrency ||
+                      cleanExpense.currency ||
+                      cleanExpense.baseCurrency,
+                  )
+                : 0);
             const expenseData = {
               ...cleanExpense,
               tripId: parentTripId,
@@ -711,8 +719,14 @@ export class SyncEngine {
               endDate: t.endDate,
               status: t.status,
               baseCurrency: t.baseCurrency,
-              totalBudgetMinor: Math.round((t.totalBudget || 0) * 100),
-              totalSpentMinor: Math.round((t.totalSpentBase || 0) * 100),
+              totalBudgetMinor: toMinorUnits(
+                t.totalBudget ?? 0,
+                t.baseCurrency,
+              ),
+              totalSpentMinor: toMinorUnits(
+                t.totalSpentBase ?? 0,
+                t.baseCurrency,
+              ),
               syncStatus: 'SYNCED',
               updatedAt: t.updatedAt || new Date().toISOString(),
               rawJson: JSON.stringify(t),
@@ -792,9 +806,16 @@ export class SyncEngine {
                 stopId: e.stopId,
                 title: e.title,
                 category: e.category,
-                amountMinor: Math.round((e.amountLocal || 0) * 100),
-                currency: e.localCurrency || 'INR',
-                amountBaseMinor: Math.round((e.amountBase || 0) * 100),
+                amountMinor: toMinorUnits(
+                  e.amountLocal ?? 0,
+                  e.localCurrency || e.currency || e.baseCurrency,
+                ),
+                currency:
+                  e.localCurrency || e.currency || e.baseCurrency || 'INR',
+                amountBaseMinor: toMinorUnits(
+                  e.amountBase ?? 0,
+                  e.baseCurrency,
+                ),
                 baseCurrency: e.baseCurrency || 'INR',
                 exchangeRateUsed: e.exchangeRateUsed || 1,
                 paidBy: e.paidBy,

@@ -33,6 +33,7 @@ import { PlanLimitModal } from '../../../../components/subscription/PlanLimitMod
 import { useTheme } from '../../../../providers/ThemeProvider';
 import { useThemeStore } from '../../../../stores/theme.store';
 import { haptics } from '../../../../utils/haptics';
+import { showConfirmDialog } from '../../../../utils/dialog';
 import { showToast } from '../../../../utils/toast';
 import { LeafletMap } from '../../../../components/map/LeafletMap';
 import { GlassCard } from '../../../../components/ui/GlassCard';
@@ -242,6 +243,36 @@ export default function AddStopScreen() {
     setShowCountries(false);
   };
 
+  const isDirty = Boolean(
+    name.trim() ||
+    city.trim() ||
+    country.trim() ||
+    coverImage.trim() ||
+    budget.trim() ||
+    notes.trim() ||
+    location ||
+    (hasInitializedCurrency && currency !== baseTripCurrency) ||
+    (exchangeRate.trim() &&
+      exchangeRate.trim() !== '1.0' &&
+      exchangeRate.trim() !== '1'),
+  );
+
+  const handleRequestClose = () => {
+    haptics.light();
+    if (!isDirty || isPending) {
+      router.back();
+      return;
+    }
+    showConfirmDialog({
+      title: 'Discard unsaved destination?',
+      message: 'Your unsaved destination details will be lost if you go back.',
+      cancelLabel: 'Keep editing',
+      confirmLabel: 'Discard changes',
+      destructive: true,
+      onConfirm: () => router.back(),
+    });
+  };
+
   const handleSubmit = () => {
     if (isPending) return;
     haptics.medium();
@@ -351,10 +382,7 @@ export default function AddStopScreen() {
         ]}
       >
         <Pressable
-          onPress={() => {
-            haptics.light();
-            router.back();
-          }}
+          onPress={handleRequestClose}
           style={({ hovered }: WebPressableState) => [
             styles.headerBtn,
             Platform.OS === 'web' && hovered && ({ opacity: 0.6 } as any),
