@@ -75,6 +75,53 @@ export class SyncQueueManager {
     });
   }
 
+  async getConflicts(): Promise<LocalSyncQueueItem[]> {
+    if (!hasSyncAccount()) return [];
+    const epoch = getSessionEpoch();
+    const items = await this.db.getConflictSyncQueue();
+    if (epoch !== getSessionEpoch() || !hasSyncAccount()) return [];
+    return items.filter(item => item.status === 'CONFLICT');
+  }
+
+  async retryConflict(id: string): Promise<boolean> {
+    if (!hasSyncAccount()) return false;
+    const epoch = getSessionEpoch();
+    const items = await this.db.getConflictSyncQueue();
+    if (epoch !== getSessionEpoch() || !hasSyncAccount()) return false;
+    const item = items.find(
+      entry => entry.id === id && entry.status === 'CONFLICT',
+    );
+    if (!item) return false;
+    await this.db.updateSyncQueueItem(id, {
+      status: 'PENDING',
+      retryCount: 0,
+      lastError: '',
+    });
+    if (epoch !== getSessionEpoch() || !hasSyncAccount()) return false;
+    if (item.entityType === 'expense') {
+      await this.db
+        .updateExpense(item.entityId, { syncStatus: 'PENDING' })
+        .catch(() => {});
+    }
+    this.listeners.forEach(listener => listener());
+    return true;
+  }
+
+  async discardConflict(id: string): Promise<boolean> {
+    if (!hasSyncAccount()) return false;
+    const epoch = getSessionEpoch();
+    const items = await this.db.getConflictSyncQueue();
+    if (epoch !== getSessionEpoch() || !hasSyncAccount()) return false;
+    const item = items.find(
+      entry => entry.id === id && entry.status === 'CONFLICT',
+    );
+    if (!item) return false;
+    await this.db.removeSyncQueueItem(id);
+    if (epoch !== getSessionEpoch() || !hasSyncAccount()) return false;
+    this.listeners.forEach(listener => listener());
+    return true;
+  }
+
   async resetStaleSyncing(): Promise<void> {
     if (!hasSyncAccount()) return;
     await this.db.resetStaleSyncingOperations();

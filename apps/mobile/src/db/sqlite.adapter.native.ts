@@ -826,6 +826,17 @@ export class SQLiteDatabaseAdapter implements ILocalDatabase {
     return rows;
   }
 
+  async getConflictSyncQueue(): Promise<LocalSyncQueueItem[]> {
+    const db = await this.getDb();
+    return db.getAllAsync<LocalSyncQueueItem>(
+      `SELECT id, client_operation_id as clientOperationId, entity_type as entityType,
+              entity_id as entityId, parent_id as parentId, operation_type as operationType, payload_json as payloadJson,
+              retry_count as retryCount, last_attempt_at as lastAttemptAt, last_error as lastError,
+              status, created_at as createdAt
+       FROM sync_queue WHERE status = 'CONFLICT' ORDER BY created_at ASC`,
+    );
+  }
+
   async updateSyncQueueItem(
     id: string,
     updates: Partial<LocalSyncQueueItem>,

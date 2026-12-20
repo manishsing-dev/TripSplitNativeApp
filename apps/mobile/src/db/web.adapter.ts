@@ -606,6 +606,13 @@ export class WebDatabaseAdapter implements ILocalDatabase {
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }
 
+  async getConflictSyncQueue(): Promise<LocalSyncQueueItem[]> {
+    const map = await this.getMap<LocalSyncQueueItem>(KEYS.SYNC_QUEUE);
+    return Array.from(map.values())
+      .filter(q => q.status === 'CONFLICT')
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
   async updateSyncQueueItem(
     id: string,
     updates: Partial<LocalSyncQueueItem>,

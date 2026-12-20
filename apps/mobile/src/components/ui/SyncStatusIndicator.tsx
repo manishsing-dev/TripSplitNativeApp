@@ -14,7 +14,41 @@ import {
 } from 'react-native';
 import { useNetworkState } from '../../hooks/useNetworkState';
 import { useTheme } from '../../providers/ThemeProvider';
+import { syncQueue } from '../../sync/syncQueue';
+import { getSessionEpoch, onSyncAccountChange } from '../../db/sessionEpoch';
+import type { LocalSyncQueueItem } from '../../db/database.interface';
 import AppIcon from '../common/AppIcon';
+
+function summarizeConflictPayload(payloadJson: string): string | null {
+  try {
+    const parsed = JSON.parse(payloadJson) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null;
+    }
+    const parts: string[] = [];
+    const label = parsed.title ?? parsed.name ?? parsed.description;
+    if (typeof label === 'string' && label.trim()) {
+      parts.push(label.trim());
+    }
+    if (
+      typeof parsed.amount === 'number' ||
+      (typeof parsed.amount === 'string' && parsed.amount.trim())
+    ) {
+      const currency =
+        typeof parsed.currency === 'string' && parsed.currency.trim()
+          ? `${parsed.currency.trim().toUpperCase()} `
+          : '';
+      parts.push(`${currency}${String(parsed.amount).trim()}`);
+    }
+    if (typeof parsed.note === 'string' && parsed.note.trim()) {
+      parts.push(parsed.note.trim());
+    }
+    if (parts.length === 0) return null;
+    return parts.join(' · ').slice(0, 160);
+  } catch {
+    return null;
+  }
+}
 
 interface SyncStatusIndicatorProps {
   style?: ViewStyle;
@@ -37,6 +71,13 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
     queueUnavailable,
   } = useNetworkState();
   const [details, setDetails] = useState(false);
+  const [conflictItems, setConflictItems] = useState<LocalSyncQueueItem[]>([]);
+  const [conflictsLoading, setConflictsLoading] = useState(false);
+  const [conflictNotice, setConflictNotice] = useState<string | null>(null);
+  const [confirmingDiscardId, setConfirmingDiscardId] = useState<string | null>(
+    null,
+  );
+  const [busyConflictId, setBusyConflictId] = useState<string | null>(null);
   const conflicts = groups
     .filter(g => g.status === 'CONFLICT')
     .reduce((n, g) => n + g.count, 0);
@@ -48,9 +89,95 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
     syncState !== 'SYNCING' &&
     (retryable || queueUnavailable || syncState === 'ERROR');
   useEffect(() => {
+    return onSyncAccountChange(() => {
+      setConflictItems([]);
+      setConfirmingDiscardId(null);
+      setConflictNotice(null);
+      setBusyConflictId(null);
+      setDetails(false);
+    });
+  }, []);
+  useEffect(() => {
+    if (!details || conflicts === 0 || queueUnavailable) {
+      setConflictItems([]);
+      setConfirmingDiscardId(null);
+      return;
+    }
+    let active = true;
+    const epoch = getSessionEpoch();
+    setConflictsLoading(true);
+    void syncQueue
+      .getConflicts()
+      .then(items => {
+        if (!active || epoch !== getSessionEpoch()) return;
+        setConflictItems(items);
+      })
+      .catch(() => {
+        if (!active || epoch !== getSessionEpoch()) return;
+        setConflictItems([]);
+      })
+      .finally(() => {
+        if (active && epoch === getSessionEpoch()) setConflictsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [details, conflicts, queueUnavailable]);
+  useEffect(() => {
     if (!pendingCount && !queueUnavailable && syncState === 'IDLE')
       setDetails(false);
   }, [pendingCount, queueUnavailable, syncState]);
+  const handleRetryConflict = async (item: LocalSyncQueueItem) => {
+    setBusyConflictId(item.id);
+    setConflictNotice(null);
+    const epoch = getSessionEpoch();
+    try {
+      const updated = await syncQueue.retryConflict(item.id);
+      if (epoch !== getSessionEpoch()) return;
+      if (!updated) {
+        setConflictNotice('Conflict is no longer available.');
+        return;
+      }
+      setConflictItems(prev => prev.filter(entry => entry.id !== item.id));
+      setConfirmingDiscardId(null);
+      if (isOnline) {
+        void triggerSync(tripId, true);
+      } else {
+        setConflictNotice(
+          'Queued to retry automatically when you are back online.',
+        );
+      }
+    } finally {
+      if (epoch === getSessionEpoch()) setBusyConflictId(null);
+    }
+  };
+  const handleConfirmDiscardConflict = async (item: LocalSyncQueueItem) => {
+    setBusyConflictId(item.id);
+    setConflictNotice(null);
+    const epoch = getSessionEpoch();
+    try {
+      const removed = await syncQueue.discardConflict(item.id);
+      if (epoch !== getSessionEpoch()) return;
+      if (!removed) {
+        setConflictNotice('Conflict is no longer available.');
+        return;
+      }
+      setConflictItems(prev => prev.filter(entry => entry.id !== item.id));
+      setConfirmingDiscardId(null);
+      if (isOnline) {
+        void triggerSync(tripId, false);
+        setConflictNotice(
+          'Draft discarded. Refreshing the latest server copy.',
+        );
+      } else {
+        setConflictNotice(
+          'Draft discarded. Reconnect to refresh the latest server copy.',
+        );
+      }
+    } finally {
+      if (epoch === getSessionEpoch()) setBusyConflictId(null);
+    }
+  };
   const theme = useTheme();
 
   // Animation for fading / sliding indicator
@@ -229,9 +356,139 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
                 <Text style={{ color: theme.colors.textSecondary }}>
                   Review the latest trip details and your access before making
                   changes. Conflicts stay on this device and are excluded from
-                  retries.
+                  automatic retries.
                 </Text>
               )}
+              {conflictsLoading && (
+                <ActivityIndicator size="small" color={theme.colors.info} />
+              )}
+              {conflictNotice && (
+                <Text
+                  accessibilityLiveRegion="polite"
+                  style={{ color: theme.colors.info, fontSize: 12 }}
+                >
+                  {conflictNotice}
+                </Text>
+              )}
+              {conflictItems.map(item => {
+                const summary = summarizeConflictPayload(item.payloadJson);
+                const isFinancial =
+                  item.entityType === 'expense' ||
+                  item.entityType === 'settlement';
+                const isConfirming = confirmingDiscardId === item.id;
+                const isBusy = busyConflictId === item.id;
+                return (
+                  <View
+                    key={item.id}
+                    style={[
+                      styles.conflictCard,
+                      {
+                        borderColor: `${theme.colors.danger}44`,
+                        backgroundColor: theme.colors.dangerBg,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={{
+                        fontWeight: '700',
+                        color: theme.colors.textPrimary,
+                      }}
+                    >
+                      {item.entityType} · {item.operationType}
+                    </Text>
+                    {summary && (
+                      <Text
+                        style={{
+                          color: theme.colors.textPrimary,
+                          fontSize: 13,
+                        }}
+                      >
+                        {summary}
+                      </Text>
+                    )}
+                    <Text style={{ color: theme.colors.danger, fontSize: 12 }}>
+                      {item.lastError || 'Server rejected this change.'}
+                    </Text>
+                    {isFinancial && (
+                      <Text
+                        style={{ color: theme.colors.warning, fontSize: 12 }}
+                      >
+                        Financial item — verify live trip balances before
+                        retrying or discarding.
+                      </Text>
+                    )}
+                    {isConfirming ? (
+                      <View style={styles.conflictActions}>
+                        <Text
+                          style={{
+                            color: theme.colors.textSecondary,
+                            fontSize: 12,
+                            width: '100%',
+                          }}
+                        >
+                          Keep server copy and permanently remove this local
+                          draft?
+                        </Text>
+                        <TouchableOpacity
+                          accessibilityRole="button"
+                          disabled={isBusy}
+                          style={styles.conflictButton}
+                          onPress={() =>
+                            void handleConfirmDiscardConflict(item)
+                          }
+                        >
+                          <Text
+                            style={{
+                              color: theme.colors.danger,
+                              fontWeight: '700',
+                            }}
+                          >
+                            Confirm discard
+                          </Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          accessibilityRole="button"
+                          disabled={isBusy}
+                          style={styles.conflictButton}
+                          onPress={() => setConfirmingDiscardId(null)}
+                        >
+                          <Text style={{ color: theme.colors.textPrimary }}>
+                            Cancel
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+                    ) : (
+                      <View style={styles.conflictActions}>
+                        <TouchableOpacity
+                          accessibilityRole="button"
+                          disabled={isBusy}
+                          style={styles.conflictButton}
+                          onPress={() => void handleRetryConflict(item)}
+                        >
+                          <Text
+                            style={{
+                              color: theme.colors.textPrimary,
+                              fontWeight: '600',
+                            }}
+                          >
+                            Retry local change
+                          </Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          accessibilityRole="button"
+                          disabled={isBusy}
+                          style={styles.conflictButton}
+                          onPress={() => setConfirmingDiscardId(item.id)}
+                        >
+                          <Text style={{ color: theme.colors.danger }}>
+                            Discard local draft
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+                    )}
+                  </View>
+                );
+              })}
             </ScrollView>
             {canRetry && (
               <TouchableOpacity
@@ -275,6 +532,23 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   action: { minHeight: 44, justifyContent: 'center', alignItems: 'center' },
+  conflictCard: {
+    marginTop: 8,
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    gap: 4,
+  },
+  conflictActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 12,
+    marginTop: 6,
+  },
+  conflictButton: {
+    minHeight: 36,
+    justifyContent: 'center',
+  },
   container: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -933,6 +933,15 @@ export class SQLiteDatabaseAdapter implements ILocalDatabase {
     return rows.map(mapQueue);
   }
 
+  async getConflictSyncQueue(): Promise<LocalSyncQueueItem[]> {
+    const db = await this.getDb();
+    const rows = await db.getAllAsync<any>(
+      `SELECT ${QUEUE_COLS} FROM sync_queue
+       WHERE status = 'CONFLICT' ORDER BY created_at ASC, rowid ASC`,
+    );
+    return rows.map(mapQueue);
+  }
+
   async updateSyncQueueItem(
     id: string,
     updates: Partial<LocalSyncQueueItem>,

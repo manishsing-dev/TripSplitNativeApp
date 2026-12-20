@@ -162,6 +162,7 @@ export interface ILocalDatabase {
     payloadJson: string;
   }): Promise<LocalSyncQueueItem>;
   getPendingSyncQueue(forceAll?: boolean): Promise<LocalSyncQueueItem[]>;
+  getConflictSyncQueue(): Promise<LocalSyncQueueItem[]>;
   updateSyncQueueItem(
     id: string,
     updates: Partial<LocalSyncQueueItem>,

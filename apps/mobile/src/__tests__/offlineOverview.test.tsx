@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, fireEvent, render } from '@testing-library/react-native';
+import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import NetInfo from '@react-native-community/netinfo';
 import { bindSyncAccount } from '../db/sessionEpoch';
 import { networkStateService } from '../services/network/networkState';
@@ -8,7 +8,13 @@ import { syncQueue } from '../sync/syncQueue';
 import { syncEngine } from '../sync/syncEngine';
 
 jest.mock('../sync/syncQueue', () => ({
-  syncQueue: { subscribe: jest.fn(), overview: jest.fn() },
+  syncQueue: {
+    subscribe: jest.fn(),
+    overview: jest.fn(),
+    getConflicts: jest.fn(async () => []),
+    retryConflict: jest.fn(async () => true),
+    discardConflict: jest.fn(async () => true),
+  },
 }));
 jest.mock('../sync/syncEngine', () => ({
   syncEngine: { subscribe: jest.fn(), sync: jest.fn(async () => ({})) },
@@ -23,6 +29,9 @@ jest.mock('../providers/ThemeProvider', () => ({
 jest.mock('../components/common/AppIcon', () => () => null);
 
 const overview = jest.mocked(syncQueue.overview);
+const getConflicts = jest.mocked(syncQueue.getConflicts);
+const retryConflict = jest.mocked(syncQueue.retryConflict);
+const discardConflict = jest.mocked(syncQueue.discardConflict);
 const conflict = {
   groups: [
     { count: 2, status: 'CONFLICT' as const, entityType: 'expense' as const },
@@ -31,7 +40,15 @@ const conflict = {
 };
 
 beforeEach(async () => {
+  overview.mockClear();
+  getConflicts.mockClear();
+  retryConflict.mockClear();
+  discardConflict.mockClear();
+  jest.mocked(syncEngine.sync).mockClear();
   overview.mockResolvedValue(conflict);
+  getConflicts.mockResolvedValue([]);
+  retryConflict.mockResolvedValue(true);
+  discardConflict.mockResolvedValue(true);
   bindSyncAccount('customer-a', true);
   await Promise.resolve();
   await networkStateService.refreshPendingCount();
@@ -99,4 +116,89 @@ it('retries on reconnect but ignores reconnect work from an old account', async 
   bindSyncAccount('different-customer');
   await pending;
   expect(syncEngine.sync).toHaveBeenCalledTimes(1);
+});
+
+it('displays conflict summary safely and requires confirmation before discarding financial drafts', async () => {
+  getConflicts.mockResolvedValue([
+    {
+      id: 'q-1',
+      clientOperationId: 'op-1',
+      entityType: 'expense',
+      entityId: 'exp-1',
+      operationType: 'UPDATE',
+      payloadJson: JSON.stringify({
+        title: 'Airport Taxi',
+        amount: 450,
+        currency: 'inr',
+        secretToken: 'should-not-render',
+      }),
+      retryCount: 2,
+      lastError: 'Trip was updated on another device',
+      status: 'CONFLICT',
+      createdAt: '2026-12-20T09:00:00Z',
+    },
+  ]);
+
+  const screen = render(<SyncStatusIndicator tripId="trip-1" />);
+  fireEvent.press(screen.getByLabelText(/2 changes need review/));
+
+  await waitFor(() => {
+    expect(screen.getByText('expense · UPDATE')).toBeTruthy();
+  });
+  expect(screen.getByText('Airport Taxi · INR 450')).toBeTruthy();
+  expect(screen.queryByText(/should-not-render/)).toBeNull();
+  expect(
+    screen.getByText(/Financial item — verify live trip balances/),
+  ).toBeTruthy();
+
+  fireEvent.press(screen.getByText('Discard local draft'));
+  expect(discardConflict).not.toHaveBeenCalled();
+  expect(
+    screen.getByText(
+      'Keep server copy and permanently remove this local draft?',
+    ),
+  ).toBeTruthy();
+
+  fireEvent.press(screen.getByText('Cancel'));
+  expect(discardConflict).not.toHaveBeenCalled();
+
+  fireEvent.press(screen.getByText('Discard local draft'));
+  await act(async () => {
+    fireEvent.press(screen.getByText('Confirm discard'));
+  });
+  expect(discardConflict).toHaveBeenCalledWith('q-1');
+  expect(syncEngine.sync).toHaveBeenCalledWith('trip-1', false);
+});
+
+it('retries a single conflict item explicitly when online', async () => {
+  getConflicts.mockResolvedValue([
+    {
+      id: 'q-2',
+      clientOperationId: 'op-2',
+      entityType: 'expense',
+      entityId: 'exp-2',
+      operationType: 'CREATE',
+      payloadJson: JSON.stringify({
+        title: 'Lunch',
+        amount: 300,
+        currency: 'INR',
+      }),
+      retryCount: 1,
+      lastError: 'Conflict detected',
+      status: 'CONFLICT',
+      createdAt: '2026-12-20T09:10:00Z',
+    },
+  ]);
+
+  const screen = render(<SyncStatusIndicator tripId="trip-2" />);
+  fireEvent.press(screen.getByLabelText(/2 changes need review/));
+
+  await waitFor(() => {
+    expect(screen.getByText('Retry local change')).toBeTruthy();
+  });
+  await act(async () => {
+    fireEvent.press(screen.getByText('Retry local change'));
+  });
+  expect(retryConflict).toHaveBeenCalledWith('q-2');
+  expect(syncEngine.sync).toHaveBeenCalledWith('trip-2', true);
 });
