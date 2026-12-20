@@ -827,3 +827,53 @@ test('SEC-07 identical URL and header cannot reuse a previous session response',
   await assert.rejects(late, /session changed/);
   assert.deepEqual((await callbacks.adapter(req)).data, {});
 });
+
+test('IMP-17 restores server precision and groups missing FX by source currency without changing pending rows', async () => {
+  const { load, db } = fixture(true);
+  db.getSyncMetadata = async () => null;
+  load('repositories/trip.repository').tripRepository.getLocalTrips =
+    async () => [{ id: 't', baseCurrency: 'INR' }];
+  const base = {
+    tripId: 't',
+    paidBy: 'me',
+    currency: 'JPY',
+    baseCurrency: 'KWD',
+    amountMinor: 150000,
+    amountBaseMinor: 0,
+    category: 'food',
+    date: '2026-12-18',
+    syncStatus: 'SYNCED',
+  };
+  const source = {
+    amountLocal: 1500,
+    localCurrency: 'JPY',
+    baseCurrency: 'KWD',
+  };
+  db.getExpenses = async () => [
+    { ...base, id: 'local', rawJson: JSON.stringify(source) },
+    {
+      ...base,
+      id: 'converted',
+      amountBaseMinor: 123,
+      rawJson: JSON.stringify({ ...source, amountBase: 1.234 }),
+    },
+    {
+      ...base,
+      id: 'pending',
+      amountBaseMinor: 1,
+      syncStatus: 'PENDING',
+      rawJson: JSON.stringify(source),
+    },
+  ];
+  load('hooks/queryKeys').queryKeys.dashboard = { full: () => [] };
+  const fetch = currency =>
+    load('hooks/useDashboard').useDashboard({ currency }).queryFn();
+  const result = await fetch();
+  assert.deepEqual(result.quickStats.spentByCurrency, [
+    { currency: 'JPY', total: 1500 },
+    { currency: 'KWD', total: 1.235 },
+  ]);
+  assert.equal(result.quickStats.totalSpentBase, undefined);
+  assert.equal((await fetch('JPY')).quickStats.totalExpenses, 1);
+  assert.equal((await fetch('KWD')).quickStats.totalExpenses, 2);
+});

@@ -12,6 +12,10 @@ import { useAuthStore } from '../stores/auth.store';
 import { isTransientOfflineError } from '../utils/networkErrors';
 import { queryKeys } from './queryKeys';
 
+type ReportExpense = Awaited<
+  ReturnType<typeof expenseRepository.getDashboardExpenses>
+>[number];
+
 function offlineExpenseFilter(filters: DashboardQueryParams) {
   const type = String(filters.type ?? 'default')
     .trim()
@@ -49,10 +53,12 @@ function offlineExpenseFilter(filters: DashboardQueryParams) {
     ].filter((id): id is string => typeof id === 'string' && !!id),
   );
   if (!ids.size) throw new Error('Dashboard requires a signed-in user');
-  const matches = (expense: import('../types/expense.types').IExpense) => {
+  const matches = (expense: ReportExpense) => {
     if (
       expense.isArchived ||
-      (currency && expense.baseCurrency?.toUpperCase() !== currency)
+      (currency &&
+        (expense.reportCurrency ?? expense.baseCurrency)?.toUpperCase() !==
+          currency)
     )
       return false;
     if (filters.startDate || filters.endDate) {
@@ -100,9 +106,7 @@ async function buildOfflineDashboardData(
   );
   const completedTripsList = localTrips.filter(t => t.status === 'completed');
 
-  const recentExpenses: Awaited<
-    ReturnType<typeof expenseRepository.getTripExpenses>
-  > = [];
+  const recentExpenses: ReportExpense[] = [];
   const categoryTotals = new Map<string, Map<string, number>>();
   let totalExpenses = 0;
   for (const trip of localTrips) {
@@ -120,9 +124,11 @@ async function buildOfflineDashboardData(
     for (const exp of tripExpenses) {
       const useBase = exp.amountBase != null && exp.baseCurrency;
       const currency = String(
-        useBase ? exp.baseCurrency : exp.localCurrency || '',
+        exp.reportCurrency ??
+          (useBase ? exp.baseCurrency : exp.localCurrency || ''),
       ).toUpperCase();
-      const value = useBase ? exp.amountBase : exp.amountLocal;
+      const value =
+        exp.reportAmount ?? (useBase ? exp.amountBase : exp.amountLocal);
       if (!currency || value == null) continue;
       const totals = categoryTotals.get(currency) ?? new Map<string, number>();
       const cat = exp.category || 'other';

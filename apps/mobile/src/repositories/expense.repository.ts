@@ -326,16 +326,19 @@ export class ExpenseRepository {
   async getDashboardExpenses(tripId: string, owners: ReadonlySet<string>) {
     const epoch = getSessionEpoch();
     const rows = await this.db.getExpenses(tripId);
-    const results: IExpense[] = [];
+    const results: Array<
+      IExpense & { reportAmount: number; reportCurrency: string }
+    > = [];
     for (const row of rows) {
       if (row.isArchived) continue;
       if (epoch !== getSessionEpoch())
         throw new Error('Dashboard account changed');
       // Pull stores embedded splits in rawJson. Pending edits use local split rows.
-      const embedded =
+      const snapshot =
         row.syncStatus === 'SYNCED'
-          ? parseJsonSafe<{ splits?: ISplit[] }>(row.rawJson)?.splits
+          ? parseJsonSafe<Partial<IExpense>>(row.rawJson)
           : undefined;
+      const embedded = snapshot?.splits;
       const payer = owners.has(row.paidBy);
       const local =
         payer || Array.isArray(embedded)
@@ -348,7 +351,30 @@ export class ExpenseRepository {
       if (!payer && !share) continue;
       expense.youArePayer = payer;
       expense.splits = share ? [share] : [];
-      results.push(expense);
+      // Synced server amounts are major units. Older caches may have scaled
+      // minor columns incorrectly or written zero for a missing conversion.
+      const hasSource =
+        snapshot &&
+        Number.isFinite(snapshot.amountLocal) &&
+        snapshot.localCurrency;
+      const hasBase =
+        snapshot &&
+        Number.isFinite(snapshot.amountBase) &&
+        snapshot.baseCurrency;
+      const localOnly = hasSource && !hasBase;
+      results.push({
+        ...expense,
+        reportAmount: localOnly
+          ? snapshot!.amountLocal!
+          : hasBase
+            ? snapshot!.amountBase!
+            : expense.amountBase,
+        reportCurrency: localOnly
+          ? snapshot!.localCurrency!
+          : hasBase
+            ? snapshot!.baseCurrency!
+            : expense.baseCurrency,
+      });
     }
     return results.sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
   }

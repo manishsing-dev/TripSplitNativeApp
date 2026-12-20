@@ -664,8 +664,16 @@ function ExpenseRow({
       </View>
 
       <AmountText
-        amount={expense.amountBase || expense.amountLocal || 0}
-        currency={expense.baseCurrency || expense.currency || currency}
+        amount={
+          expense.reportAmount ?? expense.amountBase ?? expense.amountLocal ?? 0
+        }
+        currency={
+          expense.reportCurrency ||
+          expense.baseCurrency ||
+          expense.localCurrency ||
+          expense.currency ||
+          currency
+        }
         showSign={isYouPaid}
         polarity={isYouPaid ? 'positive' : 'neutral'}
         variant="body"
@@ -692,7 +700,7 @@ function CategoryBreakdown({
           const config = CATEGORY_CONFIG[cat.category] || CATEGORY_CONFIG.other;
           return (
             <View
-              key={cat.category}
+              key={`${cat.currency || currency}:${cat.category}`}
               style={[
                 categoryStyles(theme).row,
                 i < categories.length - 1 && categoryStyles(theme).rowBorder,
@@ -729,7 +737,7 @@ function CategoryBreakdown({
                   </Text>
                   <AmountText
                     amount={cat.totalAmount || 0}
-                    currency={currency}
+                    currency={cat.currency || currency}
                     polarity="neutral"
                     variant="caption"
                   />

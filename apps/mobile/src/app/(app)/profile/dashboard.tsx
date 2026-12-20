@@ -338,7 +338,10 @@ function ExpenseRow({
         adjustsFontSizeToFit
         minimumFontScale={0.7}
       >
-        {formatCurrency(expense.amountBase)}
+        {dashboardMoney(
+          expense.reportAmount ?? expense.amountBase,
+          expense.reportCurrency ?? expense.baseCurrency,
+        )}
       </Text>
     </Pressable>
   );
@@ -431,7 +434,7 @@ function TripCard({ trip, onPress }: { trip: any; onPress: () => void }) {
               adjustsFontSizeToFit
               minimumFontScale={0.7}
             >
-              {formatCurrency(trip.totalSpent || 0)}
+              {dashboardMoney(trip.totalSpent, trip.baseCurrency)}
             </Text>
             {daysLeft > 0 && (
               <Text style={styles.tripCardDays}>
@@ -1003,7 +1006,10 @@ export default function DashboardScreen() {
               ]}
             >
               {categories.slice(0, 5).map((cat: any) => (
-                <View key={cat.category} style={styles.categoryRow}>
+                <View
+                  key={`${cat.currency}:${cat.category}`}
+                  style={styles.categoryRow}
+                >
                   <View style={styles.categoryLeft}>
                     <Text style={styles.categoryEmoji}>
                       {CATEGORY_EMOJIS[cat.category] || '📦'}
@@ -1028,7 +1034,13 @@ export default function DashboardScreen() {
                       adjustsFontSizeToFit
                       minimumFontScale={0.7}
                     >
-                      {formatCurrency(cat.totalAmount)}
+                      {dashboardMoney(
+                        cat.totalAmount,
+                        cat.currency ||
+                          (balanceRows.length === 1
+                            ? balanceRows[0].baseCurrency
+                            : undefined),
+                      )}
                     </Text>
                     <View
                       style={[
