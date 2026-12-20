@@ -103,7 +103,14 @@ export interface LocalSyncQueueItem {
   createdAt: string;
 }
 
+export interface QueueGroup {
+  entityType: SyncEntityType;
+  status: LocalSyncQueueItem['status'];
+  count: number;
+}
+
 export interface ILocalDatabase {
+  getQueueGroups(): Promise<QueueGroup[]>;
   initialize(): Promise<void>;
 
   // Trips

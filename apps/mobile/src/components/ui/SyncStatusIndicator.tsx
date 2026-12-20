@@ -1,7 +1,9 @@
 // src/components/ui/SyncStatusIndicator.tsx
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
+  Modal,
+  ScrollView,
   Text,
   StyleSheet,
   TouchableOpacity,
@@ -25,14 +27,42 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
   tripId,
   compact = false,
 }) => {
-  const { isOnline, syncState, pendingCount, triggerSync } = useNetworkState();
+  const {
+    isOnline,
+    syncState,
+    pendingCount,
+    triggerSync,
+    groups,
+    lastPull,
+    queueUnavailable,
+  } = useNetworkState();
+  const [details, setDetails] = useState(false);
+  const conflicts = groups
+    .filter(g => g.status === 'CONFLICT')
+    .reduce((n, g) => n + g.count, 0);
+  const retryable = groups.some(
+    g => g.status === 'FAILED' || g.status === 'PENDING',
+  );
+  const canRetry =
+    isOnline &&
+    syncState !== 'SYNCING' &&
+    (retryable || queueUnavailable || syncState === 'ERROR');
+  useEffect(() => {
+    if (!pendingCount && !queueUnavailable && syncState === 'IDLE')
+      setDetails(false);
+  }, [pendingCount, queueUnavailable, syncState]);
   const theme = useTheme();
 
   // Animation for fading / sliding indicator
   const fadeAnim = useRef(new Animated.Value(1)).current;
 
   useEffect(() => {
-    if (isOnline && syncState === 'SYNCED' && pendingCount === 0) {
+    if (
+      !queueUnavailable &&
+      isOnline &&
+      syncState === 'SYNCED' &&
+      pendingCount === 0
+    ) {
       // Fade out after 3 seconds of being in SYNCED state
       const timer = setTimeout(() => {
         Animated.timing(fadeAnim, {
@@ -49,10 +79,15 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
         useNativeDriver: Platform.OS !== 'web',
       }).start();
     }
-  }, [isOnline, syncState, pendingCount]);
+  }, [isOnline, syncState, pendingCount, queueUnavailable, fadeAnim]);
 
   // If online, idle, and no pending changes, don't show anything intrusive
-  if (isOnline && syncState === 'IDLE' && pendingCount === 0) {
+  if (
+    !queueUnavailable &&
+    isOnline &&
+    syncState === 'IDLE' &&
+    pendingCount === 0
+  ) {
     return null;
   }
 
@@ -61,9 +96,17 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
   let message = 'All changes synced';
   let bgColor = theme.colors.successBg;
   let textColor = theme.colors.success;
-  let isActionable = false;
 
-  if (!isOnline) {
+  if (queueUnavailable || conflicts > 0) {
+    iconName = 'alert-circle';
+    message = queueUnavailable
+      ? 'Sync status unavailable'
+      : (isOnline ? '' : 'Offline · ') +
+        conflicts +
+        (conflicts === 1 ? ' change needs review' : ' changes need review');
+    bgColor = theme.colors.dangerBg;
+    textColor = theme.colors.danger;
+  } else if (!isOnline) {
     iconName = 'wifi-off';
     message =
       pendingCount > 0
@@ -81,10 +124,14 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
     textColor = theme.colors.info;
   } else if (syncState === 'ERROR') {
     iconName = 'alert-circle';
-    message = 'Sync issue · Tap to retry';
+    message = 'Sync issue · View details';
     bgColor = theme.colors.dangerBg;
     textColor = theme.colors.danger;
-    isActionable = true;
+  } else if (pendingCount > 0) {
+    iconName = 'refresh-cw';
+    message = pendingCount + ' waiting to sync';
+    bgColor = theme.colors.warningBg;
+    textColor = theme.colors.warning;
   }
 
   const content = (
@@ -114,23 +161,120 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
     </Animated.View>
   );
 
-  if (isActionable) {
-    return (
+  if (syncState === 'SYNCED' && !queueUnavailable && !pendingCount && isOnline)
+    return content;
+  return (
+    <>
       <TouchableOpacity
-        activeOpacity={0.7}
-        onPress={() => triggerSync(tripId)}
         accessibilityRole="button"
-        accessibilityLabel="Retry syncing"
+        accessibilityLabel={message + '. Sync details'}
+        onPress={() => setDetails(true)}
       >
         {content}
       </TouchableOpacity>
-    );
-  }
-
-  return content;
+      <Modal
+        visible={details}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setDetails(false)}
+      >
+        <View style={styles.backdrop}>
+          <View
+            style={[
+              styles.sheet,
+              { backgroundColor: theme.colors.surfaceElevated },
+            ]}
+          >
+            <Text
+              accessibilityRole="header"
+              style={{
+                fontWeight: '700',
+                fontSize: 20,
+                color: theme.colors.textPrimary,
+              }}
+            >
+              Offline changes
+            </Text>
+            <Text accessibilityLiveRegion="polite" style={{ color: textColor }}>
+              {message}
+            </Text>
+            <Text style={{ color: theme.colors.textSecondary }}>
+              Last account refresh ·{' '}
+              {lastPull && Number.isFinite(Date.parse(lastPull))
+                ? new Date(lastPull).toLocaleString()
+                : 'Unavailable'}
+            </Text>
+            <ScrollView>
+              {!queueUnavailable &&
+                groups.map(group => (
+                  <Text
+                    key={group.entityType + group.status}
+                    style={{
+                      paddingVertical: 6,
+                      color: theme.colors.textPrimary,
+                    }}
+                  >
+                    {group.count} · {group.entityType} ·{' '}
+                    {
+                      {
+                        PENDING: 'Waiting',
+                        SYNCING: 'In progress',
+                        FAILED: 'Retry needed',
+                        CONFLICT: 'Needs review',
+                      }[group.status]
+                    }
+                  </Text>
+                ))}
+              {conflicts > 0 && (
+                <Text style={{ color: theme.colors.textSecondary }}>
+                  Review the latest trip details and your access before making
+                  changes. Conflicts stay on this device and are excluded from
+                  retries.
+                </Text>
+              )}
+            </ScrollView>
+            {canRetry && (
+              <TouchableOpacity
+                accessibilityRole="button"
+                style={styles.action}
+                onPress={() => void triggerSync(tripId)}
+              >
+                <Text style={{ color: theme.colors.textPrimary }}>
+                  Retry sync
+                </Text>
+              </TouchableOpacity>
+            )}
+            <TouchableOpacity
+              accessibilityRole="button"
+              style={styles.action}
+              onPress={() => setDetails(false)}
+            >
+              <Text style={{ color: theme.colors.textPrimary }}>Close</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+    </>
+  );
 };
 
 const styles = StyleSheet.create({
+  backdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.48)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
+  sheet: {
+    width: '100%',
+    maxWidth: 460,
+    maxHeight: '85%',
+    padding: 22,
+    borderRadius: 22,
+    gap: 12,
+  },
+  action: { minHeight: 44, justifyContent: 'center', alignItems: 'center' },
   container: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -9,6 +9,22 @@ import {
 
 export class SyncQueueManager {
   private db = getLocalDatabase();
+  private listeners = new Set<() => void>();
+
+  subscribe(listener: () => void) {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  async overview() {
+    const [groups, lastPull] = await Promise.all([
+      this.db.getQueueGroups(),
+      this.db.getSyncMetadata('last_sync_timestamp'),
+    ]);
+    return { groups, lastPull };
+  }
 
   /**
    * Calculates exponential backoff delay in milliseconds.
@@ -26,7 +42,7 @@ export class SyncQueueManager {
     parentId?: string,
   ): Promise<LocalSyncQueueItem> {
     if (!hasSyncAccount()) throw new Error('No active sync account');
-    return this.db.enqueueSync({
+    const saved = await this.db.enqueueSync({
       clientOperationId,
       entityType,
       entityId,
@@ -34,6 +50,8 @@ export class SyncQueueManager {
       operationType,
       payloadJson: JSON.stringify(payload),
     });
+    this.listeners.forEach(listener => listener());
+    return saved;
   }
 
   async getPendingOperations(

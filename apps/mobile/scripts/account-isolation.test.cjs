@@ -132,6 +132,15 @@ for (const web of [false, true]) {
         rows.map(r => [r.clientOperationId, r.status]),
         [['operation', 'PENDING']],
       );
+      await restart.db.updateSyncQueueItem(op.id, { status: 'CONFLICT' });
+      assert.deepEqual(await restart.db.getPendingSyncQueue(true), []);
+      assert.deepEqual(await restart.db.getQueueGroups(), [
+        { entityType: input.entityType, status: 'CONFLICT', count: 1 },
+      ]);
+      const stale = restart.db.getQueueGroups();
+      restart.bind('a_b');
+      await assert.rejects(stale, /account changed/);
+      assert.deepEqual(await restart.db.getQueueGroups(), []);
       if (!web) files.forEach(file => file.close());
     },
   );

@@ -6,6 +6,13 @@ export const getSessionEpoch = () => epoch;
 export const hasSyncAccount = () => account !== null;
 const detach = new Set<() => void>();
 
+export function onSyncAccountChange(listener: () => void) {
+  detach.add(listener);
+  return () => {
+    detach.delete(listener);
+  };
+}
+
 export function bindSyncAccount(id: string | null, force = false) {
   if (id === account && !force) return;
   account = id;

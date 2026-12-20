@@ -1,4 +1,5 @@
 // src/hooks/useNetworkState.ts
+import type { QueueGroup } from '../db/database.interface';
 import { useState, useEffect, useCallback } from 'react';
 import {
   networkStateService,
@@ -10,6 +11,9 @@ export interface NetworkStateHook {
   isOnline: boolean;
   syncState: SyncStatusState;
   pendingCount: number;
+  groups: QueueGroup[];
+  lastPull: string | null;
+  queueUnavailable: boolean;
   isPending: boolean;
   triggerSync: (tripId?: string, forceRetry?: boolean) => Promise<any>;
 }
@@ -33,9 +37,7 @@ export function useNetworkState(): NetworkStateHook {
   );
 
   return {
-    isOnline: state.isOnline,
-    syncState: state.syncState,
-    pendingCount: state.pendingCount,
+    ...state,
     isPending: state.pendingCount > 0,
     triggerSync,
   };

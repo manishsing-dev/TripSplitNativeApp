@@ -802,6 +802,13 @@ export class SQLiteDatabaseAdapter implements ILocalDatabase {
     return queueItem;
   }
 
+  async getQueueGroups() {
+    const db = await this.getDb();
+    return db.getAllAsync<import('./database.interface').QueueGroup>(
+      'SELECT entity_type AS entityType, status, COUNT(*) AS count FROM sync_queue GROUP BY entity_type, status',
+    );
+  }
+
   async getPendingSyncQueue(
     forceAll: boolean = false,
   ): Promise<LocalSyncQueueItem[]> {

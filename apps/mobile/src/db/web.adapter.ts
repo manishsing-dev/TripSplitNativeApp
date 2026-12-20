@@ -579,6 +579,21 @@ export class WebDatabaseAdapter implements ILocalDatabase {
     });
   }
 
+  async getQueueGroups() {
+    const rows = await this.getMap<LocalSyncQueueItem>(KEYS.SYNC_QUEUE);
+    const groups = new Map<string, import('./database.interface').QueueGroup>();
+    for (const { entityType, status } of rows.values()) {
+      const key = entityType + ':' + status;
+      const previous = groups.get(key);
+      groups.set(key, {
+        entityType,
+        status,
+        count: (previous?.count ?? 0) + 1,
+      });
+    }
+    return [...groups.values()];
+  }
+
   async getPendingSyncQueue(
     forceAll: boolean = false,
   ): Promise<LocalSyncQueueItem[]> {
