@@ -2,16 +2,23 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { usersApi } from '../services/api/users.api';
 import { queryKeys } from './queryKeys';
 import { useAuthStore } from '../stores/auth.store';
+import { useDebouncedValue } from './useDebouncedValue';
 
-export function useSearchUsers(query: string) {
+export function useSearchUsers(query: string, delayMs = 300) {
+  const debouncedQuery = useDebouncedValue(query.trim(), delayMs);
   return useQuery({
-    queryKey: ['users', 'search', query],
-    queryFn: async () => {
-      if (!query || query.length < 2) return [];
-      const response = await usersApi.searchUsers(query);
+    queryKey: ['users', 'search', debouncedQuery],
+    queryFn: async ({ signal }) => {
+      if (debouncedQuery.length < 2) return [];
+      const response = await usersApi.searchUsers(
+        debouncedQuery,
+        1,
+        10,
+        signal,
+      );
       return response.data?.users || [];
     },
-    enabled: query.length >= 2,
+    enabled: debouncedQuery.length >= 2,
     staleTime: 1000 * 60 * 5, // 5 minutes
   });
 }

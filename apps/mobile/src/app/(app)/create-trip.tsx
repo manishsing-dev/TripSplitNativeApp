@@ -704,8 +704,10 @@ export default function CreateTripScreen() {
   // Search state
   const [searchQuery, setSearchQuery] = useState('');
   const debouncedSearchQuery = useDebounce(searchQuery.trim(), 250);
-  const { data: searchResults = [], isFetching: isSearching } =
-    useSearchUsers(debouncedSearchQuery);
+  const { data: searchResults = [], isFetching: isSearching } = useSearchUsers(
+    debouncedSearchQuery,
+    0,
+  );
   const { data: friendsList = [] } = useFriends();
   const [selectedUsers, setSelectedUsers] = useState<any[]>([]);
 

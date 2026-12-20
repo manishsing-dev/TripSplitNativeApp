@@ -18,8 +18,11 @@ export const friendsApi = {
 
   getPendingRequests: () => apiClient.get('/friends/requests'),
 
-  searchUsers: (query: string) =>
-    apiClient.get('/friends/search', { params: { query } }),
+  searchUsers: (query: string, signal?: AbortSignal) =>
+    apiClient.get('/friends/search', {
+      params: { query },
+      ...(signal ? { signal } : {}),
+    }),
 
   getSuggestions: () => apiClient.get('/friends/suggestions'),
 

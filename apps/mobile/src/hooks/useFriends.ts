@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { friendsApi } from '../services/api/friends.api';
 import { showToast } from '../utils/toast';
+import { useDebouncedValue } from './useDebouncedValue';
 
 // ============================================================
 // Get Friends List
@@ -152,14 +153,16 @@ export function useRemoveFriend() {
 // Search Users
 // ============================================================
 
-export function useSearchUsers(query: string) {
+export function useSearchUsers(query: string, delayMs = 300) {
+  const debouncedQuery = useDebouncedValue(query.trim(), delayMs);
   return useQuery({
-    queryKey: ['friends', 'search', query],
-    queryFn: async () => {
-      const response = await friendsApi.searchUsers(query);
+    queryKey: ['friends', 'search', debouncedQuery],
+    queryFn: async ({ signal }) => {
+      if (debouncedQuery.length < 2) return [];
+      const response = await friendsApi.searchUsers(debouncedQuery, signal);
       return response.data?.users || [];
     },
-    enabled: query.length >= 2,
+    enabled: debouncedQuery.length >= 2,
     staleTime: 10000,
   });
 }

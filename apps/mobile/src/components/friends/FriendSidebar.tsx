@@ -52,6 +52,7 @@ import {
   useMuteFriend,
 } from '../../hooks/useFriends';
 import { useAuthStore } from '../../stores/auth.store';
+import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 
 import type { Theme } from '../../theme';
 
@@ -66,15 +67,6 @@ type TabId = 0 | 1 | 2;
 const DANGER = '#EF4444';
 
 // ─── Helpers ─────────────────────────────────────────────────
-function useDebouncedValue<T>(value: T, delay = 300): T {
-  const [debounced, setDebounced] = useState(value);
-  useEffect(() => {
-    const timer = setTimeout(() => setDebounced(value), delay);
-    return () => clearTimeout(timer);
-  }, [value, delay]);
-  return debounced;
-}
-
 function hairlineFor(theme: Theme) {
   return theme.colors.border;
 }
@@ -512,7 +504,7 @@ export function FriendSidebar({
     enabled: activeTab === 2,
   });
   const { data: searchResults = [], isFetching: searchFetching } =
-    useSearchUsers(debouncedFindQuery);
+    useSearchUsers(debouncedFindQuery, 0);
 
   // Mutations
   const accept = useAcceptFriendRequest();
