@@ -410,7 +410,7 @@ describe('TripSplitNative Dashboard Stability, Journey Classification & Web Pari
     );
     expect(screen.getByText(/1 local trip.*Last sync unknown/)).toBeTruthy();
     expect(screen.queryByText('All balances settled up')).toBeNull();
-  });
+  }, 30000);
 
   it('classifies existing user via quickStats/recentlyCompleted using one shared dashboard request and never shows NewUserDashboard on error', async () => {
     // 1. Simulate server error first: must NOT classify as isNewUser

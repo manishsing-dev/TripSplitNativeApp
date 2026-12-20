@@ -328,7 +328,9 @@ function apiFixture() {
   const session = { epoch: 1 };
   const callbacks = {};
   const axios = {
-    create: () => ({
+    getUri: config => config.url,
+    create: options => ({
+      capture: (callbacks.adapter = options.adapter),
       interceptors: {
         request: {
           use(fn) {
@@ -386,7 +388,15 @@ function apiFixture() {
       },
     }).outputText,
   )(out, name => dependencies[name], false);
-  return { client: out.default, session, storage, callbacks, axios, writes };
+  return {
+    client: out.default,
+    clear: out.clearApiEtagCache,
+    session,
+    storage,
+    callbacks,
+    axios,
+    writes,
+  };
 }
 
 test('account switch while awaiting credentials stops dispatch before token attachment', async () => {
@@ -776,4 +786,44 @@ test('IMP-14 v1 equal and exact expense vectors through local split creation', (
       ),
     /precision/,
   );
+});
+
+test('SEC-07 identical URL and header cannot reuse a previous session response', async t => {
+  const { callbacks, session, clear } = apiFixture();
+  const req = {
+    url: 'https://example.test/dashboard',
+    method: 'get',
+    headers: {},
+  };
+  let pending;
+  let signal;
+  const calls = [];
+  const original = global.fetch;
+  t.after(() => {
+    global.fetch = original;
+  });
+  global.fetch = async (_, options) => {
+    calls.push(options.headers);
+    signal = options.signal;
+    if (calls.length === 4)
+      await new Promise(resolve => {
+        pending = resolve;
+      });
+    return calls.length === 1 || calls.length === 4
+      ? new Response('{"owner":"A"}', { headers: { etag: 'private' } })
+      : new Response(null, { status: 304 });
+  };
+  assert.deepEqual((await callbacks.adapter(req)).data, { owner: 'A' });
+  assert.deepEqual((await callbacks.adapter(req)).data, { owner: 'A' });
+  assert.equal(calls[1]['If-None-Match'], 'private');
+  session.epoch++;
+  assert.deepEqual((await callbacks.adapter(req)).data, {});
+  assert.equal(calls[2]['If-None-Match'], undefined);
+  const late = callbacks.adapter(req);
+  session.epoch++;
+  clear();
+  assert.equal(signal.aborted, true);
+  pending();
+  await assert.rejects(late, /session changed/);
+  assert.deepEqual((await callbacks.adapter(req)).data, {});
 });

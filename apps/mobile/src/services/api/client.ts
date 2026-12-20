@@ -18,6 +18,7 @@ interface CachedGetEntry {
 
 const MAX_GET_ETAG_CACHE_ENTRIES = 120;
 const getEtagCache = new Map<string, CachedGetEntry>();
+const pendingReads = new Set<AbortController>();
 
 function hashScopeToken(raw: string): string {
   let hash = 2166136261;
@@ -30,6 +31,8 @@ function hashScopeToken(raw: string): string {
 
 export function clearApiEtagCache(): void {
   getEtagCache.clear();
+  for (const read of pendingReads) read.abort();
+  pendingReads.clear();
 }
 
 function buildGetCacheKey(
@@ -40,7 +43,7 @@ function buildGetCacheKey(
     headers['X-Region-Code'] || headers['x-region-code'] || 'DEFAULT';
   const authHeader = readHeaderCaseInsensitive(headers, 'authorization');
   const authScope = authHeader ? hashScopeToken(authHeader) : 'anon';
-  return `${authScope}:${region}:${url}`;
+  return `${getSessionEpoch()}:${authScope}:${region}:${url}`;
 }
 
 function readHeaderCaseInsensitive(
@@ -92,6 +95,8 @@ export function clearApiResponseCache(): void {
 async function reactNativeFetchAdapter(
   reqConfig: AxiosRequestConfig,
 ): Promise<AxiosResponse> {
+  const epoch = requestEpoch(reqConfig);
+  assertApiSession(epoch);
   const fullUrl = axios.getUri(reqConfig);
   const method = (reqConfig.method ?? 'GET').toUpperCase();
   const timeoutMs = reqConfig.timeout ?? 45000;
@@ -137,6 +142,7 @@ async function reactNativeFetchAdapter(
 
   const controller =
     typeof AbortController !== 'undefined' ? new AbortController() : null;
+  if (method === 'GET' && controller) pendingReads.add(controller);
   let timedOut = false;
   const timer =
     controller && timeoutMs > 0
@@ -155,6 +161,14 @@ async function reactNativeFetchAdapter(
     });
 
     const rawText = await res.text();
+    assertApiSession(epoch);
+    if (controller?.signal.aborted && !timedOut) {
+      throw new AxiosError(
+        'Read canceled',
+        AxiosError.ERR_CANCELED,
+        reqConfig as any,
+      );
+    }
     let parsedData: any = rawText;
     if (rawText) {
       try {
@@ -223,6 +237,14 @@ async function reactNativeFetchAdapter(
 
     return axiosRes;
   } catch (err: any) {
+    assertApiSession(epoch);
+    if (controller?.signal.aborted && !timedOut) {
+      throw new AxiosError(
+        'Read canceled',
+        AxiosError.ERR_CANCELED,
+        reqConfig as any,
+      );
+    }
     if (err instanceof AxiosError) {
       throw err;
     }
@@ -239,6 +261,7 @@ async function reactNativeFetchAdapter(
       reqConfig as any,
     );
   } finally {
+    if (controller) pendingReads.delete(controller);
     if (timer) clearTimeout(timer);
   }
 }
