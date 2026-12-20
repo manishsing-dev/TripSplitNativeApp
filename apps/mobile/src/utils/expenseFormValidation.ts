@@ -1,3 +1,5 @@
+import { getCurrencyConfig } from './money/money';
+import { exactExpenseV1, exactMinorV1 } from './money/exactExpenseV1';
 import * as Location from 'expo-location';
 import { IExpenseLocation } from '../types/expense.types';
 
@@ -21,7 +23,10 @@ export function sanitizeMoneyInput(text: string): string {
   return `${intPart}.${decPart}`;
 }
 
-export function validateExpenseAmount(raw: string): {
+export function validateExpenseAmount(
+  raw: string,
+  currency = 'INR',
+): {
   valid: boolean;
   value: number;
   title?: string;
@@ -36,12 +41,18 @@ export function validateExpenseAmount(raw: string): {
       message: 'Please enter a valid expense amount.',
     };
   }
-  if (!/^\d+(\.\d{1,2})?$/.test(trimmed)) {
+  const digits = getCurrencyConfig(currency).decimals;
+  if (
+    !/^\d+(\.\d+)?$/.test(trimmed) ||
+    (trimmed.split('.')[1]?.length ?? 0) > digits
+  ) {
     return {
       valid: false,
       value: 0,
       title: 'Invalid Precision',
-      message: 'Amount can have at most two decimal places.',
+      message: digits
+        ? 'Use up to ' + digits + ' decimal places for ' + currency + '.'
+        : 'Use whole units for ' + currency + '.',
     };
   }
   const value = parseFloat(trimmed);
@@ -53,10 +64,18 @@ export function validateExpenseAmount(raw: string): {
       message: 'Expense amount must be greater than zero.',
     };
   }
+  if (exactMinorV1(value, digits) === null)
+    return {
+      valid: false,
+      value: 0,
+      title: 'Invalid Amount',
+      message: 'Check the amount and currency precision.',
+    };
   return { valid: true, value };
 }
 
 export function validateAndBuildSplitPayload(params: {
+  currency?: string;
   splitMethod: SplitMethod;
   amountLocal: number;
   memberIds?: string[];
@@ -149,16 +168,29 @@ export function validateAndBuildSplitPayload(params: {
         };
       }
     }
-    const expectedMinor = Math.round(amountLocal * 100);
-    const actualMinor = members.reduce(
-      (sum, m) => sum + Math.round((m.amountLocal || 0) * 100),
-      0,
+    const currency = params.currency ?? 'INR';
+    const decimals = getCurrencyConfig(currency).decimals;
+    const valid = exactExpenseV1(
+      {
+        currency,
+        amountLocal,
+        members: members.map(m => ({
+          userId: m.userId,
+          amountLocal: m.amountLocal ?? 0,
+        })),
+      },
+      decimals,
     );
-    if (actualMinor !== expectedMinor) {
+    if (!valid) {
       return {
         valid: false,
         title: 'Amount Mismatch',
-        message: `Split amounts must sum to ${(expectedMinor / 100).toFixed(2)}. (Current sum: ${(actualMinor / 100).toFixed(2)})`,
+        message:
+          'Use each member once and split exactly ' +
+          amountLocal.toFixed(decimals) +
+          ' ' +
+          currency +
+          '.',
       };
     }
     return {

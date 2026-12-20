@@ -1,5 +1,15 @@
-import { calculateSplits } from '@tripsplit/domain';
-import { getCurrencyConfig as getMoneyCurrencyConfig } from '@/utils/money/money';
+import {
+  previewExpense,
+  CATEGORIES,
+  SPLIT_METHODS,
+  type ExpenseDraft,
+} from '../../../../utils/expenseDraft';
+import {
+  ExactAmountInput,
+  StepIndicator,
+  SplitPreview,
+} from '../../../../components/expenses/ExpenseDraftControls';
+import type { SplitMethod } from '../../../../utils/expenseFormValidation';
 import GlobalLoader from '../../../../components/common/GlobalLoader';
 import AppIcon from '../../../../components/common/AppIcon';
 // app/(app)/trips/[id]/add-expense.tsx
@@ -40,7 +50,6 @@ import { getCurrencySymbol } from '../../../../formatters/currency';
 import { showToast } from '../../../../utils/toast';
 import { receiptImageService } from '../../../../services/image/receiptImageService';
 import {
-  sanitizeMoneyInput,
   validateExpenseAmount,
   validateAndBuildSplitPayload,
   captureCurrentExpenseLocation,
@@ -55,241 +64,8 @@ const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 // ============================================================
 // Types & Constants
 // ============================================================
-type SplitMethod = 'equal' | 'percentage' | 'exact' | 'shares' | 'personal';
-type Step = 'basic' | 'split' | 'review';
+type ExpenseFormData = ExpenseDraft & { tags: string[] };
 
-interface ExpenseFormData {
-  stopId: string;
-  title: string;
-  category: string;
-  amountLocal: string;
-  paidBy: string;
-  date: Date;
-  notes: string;
-  tags: string[];
-  location?: IExpenseLocation;
-  splitMethod: SplitMethod;
-  splitData: any;
-}
-
-const CATEGORIES = [
-  { key: 'food', emoji: '🍽️', label: 'Food' },
-  { key: 'stay', emoji: '🏨', label: 'Stay' },
-  { key: 'transport', emoji: '🚗', label: 'Transport' },
-  { key: 'activity', emoji: '🎯', label: 'Activity' },
-  { key: 'shopping', emoji: '🛍️', label: 'Shopping' },
-  { key: 'health', emoji: '💊', label: 'Health' },
-  { key: 'other', emoji: '📌', label: 'Other' },
-];
-
-const SPLIT_METHODS: { key: SplitMethod; label: string; desc: string }[] = [
-  {
-    key: 'equal',
-    label: 'Equal',
-    desc: 'Split equally among selected members',
-  },
-  { key: 'percentage', label: 'Percentage', desc: 'Assign custom percentages' },
-  {
-    key: 'exact',
-    label: 'Exact amounts',
-    desc: 'Set exact amounts per person',
-  },
-  { key: 'shares', label: 'Shares', desc: 'Split by shares/ratio' },
-  {
-    key: 'personal',
-    label: 'Personal',
-    desc: 'No split — you paid for yourself',
-  },
-];
-
-// ============================================================
-// Components
-// ============================================================
-function StepIndicator({ currentStep }: { currentStep: number }) {
-  const styles = useStyles();
-  const theme = useTheme();
-  const steps = ['Details', 'Split', 'Review'];
-
-  return (
-    <View style={styles.stepRow}>
-      {steps.map((step, index) => {
-        const isActive = index === currentStep;
-        const isCompleted = index < currentStep;
-
-        return (
-          <React.Fragment key={step}>
-            <View style={styles.stepDotContainer}>
-              <View
-                style={[
-                  styles.stepDot,
-                  isActive && [
-                    styles.stepDotActive,
-                    { backgroundColor: theme.colors.primary },
-                  ],
-                  isCompleted && [
-                    styles.stepDotCompleted,
-                    { backgroundColor: theme.colors.success },
-                  ],
-                ]}
-              >
-                {isCompleted ? (
-                  <AppIcon name="check" size={12} color="#FFF" />
-                ) : (
-                  <Text
-                    style={[
-                      styles.stepNumber,
-                      isActive && styles.stepNumberActive,
-                    ]}
-                  >
-                    {index + 1}
-                  </Text>
-                )}
-              </View>
-              <Text
-                style={[
-                  styles.stepName,
-                  isActive && [
-                    styles.stepNameActive,
-                    { color: theme.colors.textPrimary },
-                  ],
-                ]}
-              >
-                {step}
-              </Text>
-            </View>
-            {index < steps.length - 1 && (
-              <View
-                style={[
-                  styles.stepConnector,
-                  isCompleted && [
-                    styles.stepConnectorActive,
-                    { backgroundColor: theme.colors.success },
-                  ],
-                ]}
-              />
-            )}
-          </React.Fragment>
-        );
-      })}
-    </View>
-  );
-}
-
-function SplitPreview({
-  splits,
-  currency,
-  baseCurrency,
-}: {
-  splits: any[];
-  currency: string;
-  baseCurrency: string;
-}) {
-  const styles = useStyles();
-  const theme = useTheme();
-
-  return (
-    <Animated.View entering={FadeInDown.duration(400).springify()}>
-      <GlassCard
-        style={styles.splitPreviewCardWrapper}
-        intensity={theme.isDark ? 15 : 8}
-      >
-        <View style={styles.splitPreviewCard}>
-          <Text
-            style={[
-              styles.splitPreviewTitle,
-              { color: theme.colors.textSecondary },
-            ]}
-          >
-            Split Breakdown
-          </Text>
-          <View style={styles.splitPreviewList}>
-            {splits.map((split, index) => (
-              <View
-                key={index}
-                style={[
-                  styles.splitRow,
-                  index === splits.length - 1 && { borderBottomWidth: 0 },
-                ]}
-              >
-                <View style={styles.splitUser}>
-                  <View
-                    style={[
-                      styles.splitAvatar,
-                      { backgroundColor: theme.colors.primaryBg },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.splitInitial,
-                        { color: theme.colors.primary },
-                      ]}
-                    >
-                      {split.displayName?.charAt(0)?.toUpperCase() || '?'}
-                    </Text>
-                  </View>
-                  <View>
-                    <Text
-                      style={[
-                        styles.splitName,
-                        { color: theme.colors.textPrimary },
-                      ]}
-                    >
-                      {split.displayName}
-                    </Text>
-                    {split.percentage !== undefined && split.percentage > 0 && (
-                      <Text
-                        style={[
-                          styles.splitPercent,
-                          { color: theme.colors.textTertiary },
-                        ]}
-                      >
-                        {split.percentage}% share
-                      </Text>
-                    )}
-                    {split.shares !== undefined && split.shares > 0 && (
-                      <Text
-                        style={[
-                          styles.splitPercent,
-                          { color: theme.colors.textTertiary },
-                        ]}
-                      >
-                        {split.shares} shares
-                      </Text>
-                    )}
-                  </View>
-                </View>
-                <View style={styles.splitAmounts}>
-                  <Text
-                    style={[
-                      styles.splitAmount,
-                      { color: theme.colors.textPrimary },
-                    ]}
-                  >
-                    {split.amountLocal?.toLocaleString()} {currency}
-                  </Text>
-                  {currency !== baseCurrency && (
-                    <Text
-                      style={[
-                        styles.splitAmountBase,
-                        { color: theme.colors.textTertiary },
-                      ]}
-                    >
-                      ≈ {split.amountBase?.toLocaleString()} {baseCurrency}
-                    </Text>
-                  )}
-                </View>
-              </View>
-            ))}
-          </View>
-        </View>
-      </GlassCard>
-    </Animated.View>
-  );
-}
-
-// ============================================================
-// MAIN SCREEN
-// ============================================================
 export default function AddExpenseScreen({
   initialTripId,
 }: {
@@ -529,30 +305,17 @@ export default function AddExpenseScreen({
     return 28;
   }, [formData.amountLocal]);
 
-  const previewSplits = useMemo(() => {
-    const amount = parseFloat(formData.amountLocal) || 0;
-    return calculateSplits({
-      amountLocal: amount,
-      exchangeRate,
-      localDecimals: getMoneyCurrencyConfig(currency).decimals,
-      baseDecimals: getMoneyCurrencyConfig(baseCurrency).decimals,
-      splitMethod: formData.splitMethod,
-      payerId: formData.paidBy,
-      memberIds: formData.splitData.memberIds || [],
-      members: (formData.splitData.members || []).map((member: any) => ({
-        ...member,
-        displayName:
-          member.displayName ||
-          activeMembers.find((m: any) => m.userId === member.userId)
-            ?.displayName ||
-          'Member',
-      })),
-      allTripMembers: activeMembers.map((member: any) => ({
-        userId: member.userId,
-        displayName: member.displayName || 'Member',
-      })),
-    });
-  }, [formData, activeMembers, exchangeRate, currency, baseCurrency]);
+  const previewSplits = useMemo(
+    () =>
+      previewExpense(
+        formData,
+        activeMembers,
+        exchangeRate,
+        currency,
+        baseCurrency,
+      ),
+    [formData, activeMembers, exchangeRate, currency, baseCurrency],
+  );
 
   const handleUpdate = (field: keyof ExpenseFormData, value: any) => {
     haptics.light();
@@ -669,10 +432,11 @@ export default function AddExpenseScreen({
         return;
       }
       if (!validateExpenseTitle()) return;
-      if (!formData.amountLocal || parseFloat(formData.amountLocal) <= 0) {
+      const check = validateExpenseAmount(formData.amountLocal, currency);
+      if (!check.valid) {
         showToast.warning(
-          'Invalid Amount',
-          'Please enter a valid expense amount.',
+          check.title || 'Invalid Amount',
+          check.message || 'Check the amount.',
         );
         return;
       }
@@ -690,6 +454,7 @@ export default function AddExpenseScreen({
     } else if (currentStep === 1) {
       const amount = parseFloat(formData.amountLocal) || 0;
       const splitCheck = validateAndBuildSplitPayload({
+        currency,
         splitMethod: formData.splitMethod,
         amountLocal: amount,
         memberIds: formData.splitData?.memberIds,
@@ -758,7 +523,7 @@ export default function AddExpenseScreen({
     }
     const title = validateExpenseTitle();
     if (!title) return;
-    const amountCheck = validateExpenseAmount(formData.amountLocal);
+    const amountCheck = validateExpenseAmount(formData.amountLocal, currency);
     if (!amountCheck.valid) {
       showToast.warning(
         amountCheck.title || 'Invalid Amount',
@@ -768,6 +533,7 @@ export default function AddExpenseScreen({
     }
     haptics.medium();
     const splitCheck = validateAndBuildSplitPayload({
+      currency,
       splitMethod: formData.splitMethod,
       amountLocal: amountCheck.value,
       memberIds: formData.splitData?.memberIds,
@@ -1062,7 +828,8 @@ export default function AddExpenseScreen({
                       placeholderTextColor={theme.colors.textTertiary}
                       value={formData.amountLocal}
                       onChangeText={text =>
-                        handleUpdate('amountLocal', sanitizeMoneyInput(text))
+                        /^\d*(?:\.\d*)?$/.test(text) &&
+                        handleUpdate('amountLocal', text)
                       }
                       onFocus={() => {
                         haptics.light();
@@ -2013,7 +1780,7 @@ export default function AddExpenseScreen({
                               >
                                 {currency === 'INR' ? '₹' : ''}
                               </Text>
-                              <TextInput
+                              <ExactAmountInput
                                 style={[
                                   styles.numericInput,
                                   {
@@ -2022,12 +1789,10 @@ export default function AddExpenseScreen({
                                     textAlign: 'right',
                                   },
                                 ]}
-                                value={m.amountLocal?.toString() || '0'}
-                                onChangeText={text =>
-                                  handleExactChange(
-                                    m.userId,
-                                    parseFloat(sanitizeMoneyInput(text)) || 0,
-                                  )
+                                amount={m.amountLocal ?? 0}
+                                currency={currency}
+                                onAmount={amount =>
+                                  handleExactChange(m.userId, amount)
                                 }
                                 keyboardType="decimal-pad"
                                 placeholder="0.00"
@@ -2869,45 +2634,6 @@ const useStyles = () => {
         headerBtn: { width: 40, alignItems: 'flex-start' },
         headerTitle: { fontSize: 16, fontWeight: '800' },
 
-        // Step Indicator
-        stepRow: {
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'center',
-          paddingVertical: 20,
-          borderBottomWidth: 1,
-          borderBottomColor: 'rgba(255,255,255,0.05)',
-        },
-        stepDotContainer: { alignItems: 'center' },
-        stepDot: {
-          width: 24,
-          height: 24,
-          borderRadius: 12,
-          alignItems: 'center',
-          justifyContent: 'center',
-        },
-        stepDotActive: {},
-        stepDotCompleted: {},
-        stepNumber: { fontSize: 11, fontWeight: '800' },
-        stepNumberActive: { color: '#FFF' },
-        stepName: {
-          fontSize: 10,
-          fontWeight: '700',
-          marginTop: 6,
-          textTransform: 'uppercase',
-          letterSpacing: 0.5,
-        },
-        stepNameActive: {},
-        stepConnector: {
-          flex: 1,
-          maxWidth: 40,
-          height: 2,
-          marginHorizontal: 8,
-          marginBottom: 18,
-          backgroundColor: 'rgba(255,255,255,0.1)',
-        },
-        stepConnectorActive: {},
-
         // Content
         scrollContent: {
           paddingHorizontal: 20,
@@ -3166,46 +2892,6 @@ const useStyles = () => {
           fontWeight: '800',
           marginTop: 16,
         },
-
-        // Split Preview
-        splitPreviewCardWrapper: {
-          borderRadius: 24,
-          overflow: 'hidden',
-          borderWidth: 1,
-          borderColor: 'rgba(255,255,255,0.06)',
-          marginTop: 8,
-        },
-        splitPreviewCard: { padding: 20 },
-        splitPreviewTitle: {
-          fontSize: 11,
-          fontWeight: '800',
-          textTransform: 'uppercase',
-          letterSpacing: 1,
-          marginBottom: 16,
-        },
-        splitPreviewList: { gap: 4 },
-        splitRow: {
-          flexDirection: 'row',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          paddingVertical: 12,
-          borderBottomWidth: 1,
-          borderBottomColor: 'rgba(255,255,255,0.05)',
-        },
-        splitUser: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-        splitAvatar: {
-          width: 32,
-          height: 32,
-          borderRadius: 16,
-          alignItems: 'center',
-          justifyContent: 'center',
-        },
-        splitInitial: { fontSize: 13, fontWeight: '800' },
-        splitName: { fontSize: 14, fontWeight: '600' },
-        splitPercent: { fontSize: 11, fontWeight: '600', marginTop: 2 },
-        splitAmounts: { alignItems: 'flex-end' },
-        splitAmount: { fontSize: 14, fontWeight: '800' },
-        splitAmountBase: { fontSize: 11, fontWeight: '600', marginTop: 2 },
 
         // Receipt Card
         receiptCard: {
