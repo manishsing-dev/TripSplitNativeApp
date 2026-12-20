@@ -6,7 +6,7 @@ const ts = require('typescript');
 
 // Run the app's real engine, queue and API wrappers. Replace device and transport boundaries.
 const source = new Map();
-function fixture() {
+function fixture(realExpenses = false) {
   const items = new Map();
   const calls = [];
   const replies = [];
@@ -50,7 +50,11 @@ function fixture() {
       hasSyncAccount: () => session.active,
     },
     'hooks/@tanstack/react-query': { useQuery: options => options },
-    'stores/auth.store': { useAuthStore: () => true },
+    'stores/auth.store': {
+      useAuthStore: Object.assign(() => true, {
+        getState: () => ({ user: { _id: 'me' } }),
+      }),
+    },
 
     'services/api/dashboard.api': {
       dashboardApi: {
@@ -84,6 +88,11 @@ function fixture() {
       expenseRepository: { confirmServerExpense: async () => {} },
     },
   };
+  if (realExpenses) {
+    delete cache['repositories/expense.repository'];
+    cache['repositories/@tripsplit/domain'] = {};
+    cache['utils/uuid'] = {};
+  }
   function load(name) {
     if (cache[name]) return cache[name];
     if (!source.has(name)) {
@@ -529,7 +538,8 @@ for (const [currency, major, minor] of [
 }
 
 test('IMP-17 offline dashboard groups currencies without an invented grand total', async () => {
-  const { load } = fixture();
+  const { load, db } = fixture();
+  db.getSyncMetadata = async () => null;
   const trips = [
     {
       id: 'j',
@@ -548,14 +558,16 @@ test('IMP-17 offline dashboard groups currencies without an invented grand total
   ];
   load('repositories/trip.repository').tripRepository.getLocalTrips =
     async () => trips;
-  load('repositories/expense.repository').expenseRepository.getTripExpenses =
-    async id => [
-      {
-        category: 'food',
-        amountBase: id === 'j' ? 1500 : 1.234,
-        baseCurrency: id === 'j' ? 'JPY' : 'KWD',
-      },
-    ];
+  load(
+    'repositories/expense.repository',
+  ).expenseRepository.getDashboardExpenses = async id => [
+    {
+      category: 'food',
+      paidBy: 'me',
+      amountBase: id === 'j' ? 1500 : 1.234,
+      baseCurrency: id === 'j' ? 'JPY' : 'KWD',
+    },
+  ];
   load('hooks/queryKeys').queryKeys.dashboard = { full: () => [] };
   const dashboard = await load('hooks/useDashboard').useDashboard().queryFn();
   assert.deepEqual(
@@ -571,4 +583,141 @@ test('IMP-17 offline dashboard groups currencies without an invented grand total
   );
   assert.equal(dashboard.quickStats.totalSpentBase, undefined);
   assert.equal(dashboard.quickStats.spentByCurrency.length, 2);
+});
+
+test('IMP-08 covers every local trip, limits only recent rows and rejects partial reads', async () => {
+  const { db, load, session } = fixture();
+  const lastSync = '2026-12-19T10:00:00.000Z';
+  db.getSyncMetadata = async key => {
+    assert.equal(key, 'last_sync_timestamp');
+    return lastSync;
+  };
+  const trips = Array.from({ length: 51 }, (_, i) => ({
+    id: String(i + 1),
+    status: 'active',
+    baseCurrency: 'USD',
+  }));
+  load('repositories/trip.repository').tripRepository.getLocalTrips =
+    async () => trips;
+  const repo = load('repositories/expense.repository').expenseRepository;
+  repo.getDashboardExpenses = async id => [
+    {
+      category: 'food',
+      paidBy: 'me',
+      baseCurrency: 'USD',
+      amountBase: Number(id),
+      date: new Date(Number(id) * 1000).toISOString(),
+    },
+  ];
+  load('hooks/queryKeys').queryKeys.dashboard = { full: () => [] };
+  const fetch = load('hooks/useDashboard').useDashboard().queryFn;
+  const result = await fetch();
+  assert.equal(result.quickStats.totalExpenses, 51);
+  assert.equal(result.quickStats.totalSpentBase, 1326);
+  assert.equal(result.categories[0].totalAmount, 1326);
+  assert.equal(result.recentExpenses.length, 10);
+  assert.equal(result.recentExpenses[0].amountBase, 51);
+  assert.deepEqual(result.localCoverage, { trips: 51, lastSync });
+  assert.equal(result.balances, null);
+  repo.getDashboardExpenses = async () => {
+    throw Error('read failed');
+  };
+  await assert.rejects(fetch(), /read failed/);
+  repo.getDashboardExpenses = async () => {
+    session.epoch++;
+    return [];
+  };
+  await assert.rejects(fetch(), /account changed/);
+});
+
+test('IMP-16 combines UTC dates, trip, currency and personal expense scope', async () => {
+  const { db, load } = fixture();
+  db.getSyncMetadata = async () => null;
+  load('repositories/trip.repository').tripRepository.getLocalTrips =
+    async () =>
+      ['first', 'second'].map(id => ({
+        id,
+        status: 'active',
+        baseCurrency: 'USD',
+      }));
+  const base = {
+    paidBy: 'me',
+    category: 'food',
+    date: '2026-12-18T23:59:59.999Z',
+    baseCurrency: 'USD',
+    amountBase: 12,
+  };
+  load(
+    'repositories/expense.repository',
+  ).expenseRepository.getDashboardExpenses = async id => {
+    assert.equal(id, 'second');
+    return [
+      base,
+      { ...base, date: '2026-12-19T00:00:00Z' },
+      { ...base, baseCurrency: 'EUR' },
+      { ...base, paidBy: 'other' },
+      {
+        ...base,
+        amountBase: 7,
+        paidBy: 'other',
+        splits: [{ userId: 'me', isPaid: false }],
+      },
+    ];
+  };
+  load('hooks/queryKeys').queryKeys.dashboard = {
+    full: filters => ['dashboard', filters],
+  };
+  const fetch = type =>
+    load('hooks/useDashboard')
+      .useDashboard({
+        type,
+        tripId: 'second',
+        currency: 'usd',
+        startDate: '2026-12-18',
+        endDate: '2026-12-18',
+      })
+      .queryFn();
+  assert.equal((await fetch('all')).quickStats.totalSpentBase, 19);
+  assert.equal((await fetch('you_owe')).quickStats.totalSpentBase, 7);
+  assert.equal((await fetch('you_paid')).quickStats.totalSpentBase, 12);
+  await assert.rejects(fetch('invalid'), /Unsupported/);
+});
+
+test('dashboard repository uses synced and pending shares, excluding other members', async () => {
+  const { load, db } = fixture(true);
+  const repo = load('repositories/expense.repository').expenseRepository;
+  const base = {
+    paidBy: 'other',
+    currency: 'USD',
+    baseCurrency: 'USD',
+    amountBaseMinor: 50,
+    amountMinor: 50,
+    date: '2026-12-18',
+    syncStatus: 'SYNCED',
+  };
+  db.getExpenses = async () => [
+    { ...base, id: 'mine', paidBy: 'me' },
+    {
+      ...base,
+      id: 'synced',
+      rawJson: JSON.stringify({ splits: [{ userId: 'me', isPaid: false }] }),
+    },
+    {
+      ...base,
+      id: 'excluded',
+      rawJson: JSON.stringify({ splits: [{ userId: 'other' }] }),
+    },
+    { ...base, id: 'draft', syncStatus: 'PENDING' },
+  ];
+  db.getExpenseSplits = async key => {
+    assert.equal(key, 'draft');
+    return [
+      { userId: 'me', amountMinor: 50, amountBaseMinor: 50, isPaid: false },
+    ];
+  };
+  const rows = await repo.getDashboardExpenses('trip', new Set(['me']));
+  assert.deepEqual(
+    rows.map(row => row._id),
+    ['mine', 'synced', 'draft'],
+  );
 });

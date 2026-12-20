@@ -1,3 +1,4 @@
+import { getSessionEpoch } from '../db/sessionEpoch';
 import { allocateMinorUnits } from '@tripsplit/domain';
 // src/repositories/expense.repository.ts
 import {
@@ -316,6 +317,36 @@ export class ExpenseRepository {
       updatedAt: local.updatedAt,
       comments: [],
     };
+  }
+
+  async getDashboardExpenses(tripId: string, owners: ReadonlySet<string>) {
+    const epoch = getSessionEpoch();
+    const rows = await this.db.getExpenses(tripId);
+    const results: IExpense[] = [];
+    for (const row of rows) {
+      if (row.isArchived) continue;
+      if (epoch !== getSessionEpoch())
+        throw new Error('Dashboard account changed');
+      // Pull stores embedded splits in rawJson. Pending edits use local split rows.
+      const embedded =
+        row.syncStatus === 'SYNCED'
+          ? parseJsonSafe<{ splits?: ISplit[] }>(row.rawJson)?.splits
+          : undefined;
+      const payer = owners.has(row.paidBy);
+      const local =
+        payer || Array.isArray(embedded)
+          ? []
+          : await this.db.getExpenseSplits(row.id);
+      const expense = this.mapToIExpense(row, local);
+      const share = (Array.isArray(embedded) ? embedded : expense.splits)?.find(
+        split => split && owners.has(split.userId),
+      );
+      if (!payer && !share) continue;
+      expense.youArePayer = payer;
+      expense.splits = share ? [share] : [];
+      results.push(expense);
+    }
+    return results.sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
   }
 
   /**

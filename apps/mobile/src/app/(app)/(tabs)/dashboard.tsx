@@ -1218,7 +1218,7 @@ export default function DashboardScreen() {
           )}
 
           {/* ── NEW USER SIMPLIFIED VIEW OR FULL POWER DASHBOARD ── */}
-          {journey.isNewUser ? (
+          {journey.isNewUser && !dData.localCoverage ? (
             <View style={{ gap: 20 }}>
               {journey.joinedTrip && (
                 <JoinedTripBanner
@@ -1275,6 +1275,18 @@ export default function DashboardScreen() {
                       }
                     />
                   ))}
+                  {dData?.localCoverage && (
+                    <Text style={{ color: theme.colors.textSecondary }}>
+                      {dData.localCoverage.trips} local{' '}
+                      {dData.localCoverage.trips === 1 ? 'trip' : 'trips'} ·{' '}
+                      {dData.localCoverage.lastSync
+                        ? 'Last synced ' +
+                          new Date(
+                            dData.localCoverage.lastSync,
+                          ).toLocaleString()
+                        : 'Last sync unknown'}
+                    </Text>
+                  )}
                   {!balanceRows.length && (
                     <Text style={{ color: theme.colors.textSecondary }}>
                       Balances unavailable

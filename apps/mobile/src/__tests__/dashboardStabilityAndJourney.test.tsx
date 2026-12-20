@@ -8,6 +8,10 @@ import {
 } from '@testing-library/react-native';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
+jest.mock('../db', () => ({
+  getLocalDatabase: () => ({ getSyncMetadata: async () => null }),
+}));
+
 jest.mock('react-native-reanimated', () => {
   const ReactMock = require('react');
   const { View, Text, Pressable } = require('react-native');
@@ -90,8 +94,11 @@ const mockAuthState: {
 };
 
 jest.mock('../stores/auth.store', () => ({
-  useAuthStore: (selector?: (s: typeof mockAuthState) => any) =>
-    selector ? selector(mockAuthState) : mockAuthState,
+  useAuthStore: Object.assign(
+    (selector?: (s: typeof mockAuthState) => any) =>
+      selector ? selector(mockAuthState) : mockAuthState,
+    { getState: () => mockAuthState },
+  ),
 }));
 
 jest.mock('../providers/ThemeProvider', () => ({
@@ -239,7 +246,7 @@ jest.mock('../repositories/trip.repository', () => ({
 const mockGetTripExpenses = jest.fn(async () => [] as any[]);
 jest.mock('../repositories/expense.repository', () => ({
   expenseRepository: {
-    getTripExpenses: () => mockGetTripExpenses(),
+    getDashboardExpenses: () => mockGetTripExpenses(),
   },
 }));
 
@@ -348,6 +355,7 @@ describe('TripSplitNative Dashboard Stability, Journey Classification & Web Pari
       {
         _id: 'e1',
         title: 'Flight',
+        paidBy: 'usr_1',
         amountBase: 250,
         date: '2026-12-10T00:00:00.000Z',
         category: 'transport',
@@ -368,6 +376,40 @@ describe('TripSplitNative Dashboard Stability, Journey Classification & Web Pari
     expect(result.current.data?.quickStats.totalExpenses).toBe(1);
     expect(result.current.data?.upcomingTrips).toHaveLength(1);
     expect(result.current.data?.activeTrips[0].baseCurrency).toBe('USD');
+  });
+
+  it('replaces verified debt with unavailable balances on outage', async () => {
+    mockGetLocalTrips.mockResolvedValue([
+      { id: 'one', status: 'active', baseCurrency: 'USD' },
+    ]);
+    mockGetDashboard
+      .mockResolvedValueOnce({
+        data: {
+          balances: {
+            totalOwed: 42,
+            totalLent: 0,
+            netBalance: -42,
+            baseCurrency: 'USD',
+          },
+          quickStats: { totalTrips: 1 },
+        },
+      })
+      .mockRejectedValue({ code: 'NETWORK_OFFLINE' });
+    const client = createTestClient();
+    const screen = render(<DashboardScreen />, {
+      wrapper: makeWrapper(client),
+    });
+    await waitFor(() =>
+      expect(screen.getByText('You owe in total')).toBeTruthy(),
+    );
+    await act(async () => {
+      await client.refetchQueries();
+    });
+    await waitFor(() =>
+      expect(screen.getByText('Balances unavailable')).toBeTruthy(),
+    );
+    expect(screen.getByText(/1 local trip.*Last sync unknown/)).toBeTruthy();
+    expect(screen.queryByText('All balances settled up')).toBeNull();
   });
 
   it('classifies existing user via quickStats/recentlyCompleted using one shared dashboard request and never shows NewUserDashboard on error', async () => {

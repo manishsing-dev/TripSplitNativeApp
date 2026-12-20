@@ -1,5 +1,7 @@
+import { getSessionEpoch } from '../db/sessionEpoch';
+import { getLocalDatabase } from '../db';
 import { toMajorUnits, toMinorUnits } from '../utils/money/money';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import {
   dashboardApi,
   DashboardQueryParams,
@@ -10,8 +12,85 @@ import { useAuthStore } from '../stores/auth.store';
 import { isTransientOfflineError } from '../utils/networkErrors';
 import { queryKeys } from './queryKeys';
 
-async function buildOfflineDashboardData() {
-  const localTrips = await tripRepository.getLocalTrips().catch(() => []);
+function offlineExpenseFilter(filters: DashboardQueryParams) {
+  const type = String(filters.type ?? 'default')
+    .trim()
+    .toLowerCase();
+  const currency = String(filters.currency ?? '')
+    .trim()
+    .toUpperCase();
+  const start = filters.startDate
+    ? Date.parse(String(filters.startDate))
+    : -Infinity;
+  const end = filters.endDate ? Date.parse(String(filters.endDate)) : Infinity;
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(String(filters.endDate));
+  const through = dateOnly ? end + 86400000 - 1 : end;
+  if (
+    !(start <= through) ||
+    ![
+      '',
+      'all',
+      'default',
+      'settled',
+      'pending',
+      'unsettled',
+      'you_owe',
+      'you_paid',
+    ].includes(type)
+  ) {
+    throw new Error('Unsupported offline dashboard filter');
+  }
+  const user = useAuthStore.getState().user;
+  const ids = new Set(
+    [
+      user?._id,
+      user?.firebaseUid,
+      user && 'id' in user ? user.id : null,
+    ].filter((id): id is string => typeof id === 'string' && !!id),
+  );
+  if (!ids.size) throw new Error('Dashboard requires a signed-in user');
+  const matches = (expense: import('../types/expense.types').IExpense) => {
+    if (
+      expense.isArchived ||
+      (currency && expense.baseCurrency?.toUpperCase() !== currency)
+    )
+      return false;
+    if (filters.startDate || filters.endDate) {
+      const date = Date.parse(expense.date);
+      if (!(date >= start && date <= through)) return false;
+    }
+    const payer = ids.has(expense.paidBy);
+    if (type === 'you_paid') return payer;
+    const share = expense.splits?.find(split => ids.has(split.userId));
+    if (type === 'you_owe') return !payer && share?.isPaid === false;
+    if (!payer && !share) return false;
+    if (type === 'settled') return expense.isSettled;
+    if (type === 'pending' || type === 'unsettled') return !expense.isSettled;
+    return true;
+  };
+  return { matches, ids };
+}
+
+async function buildOfflineDashboardData(
+  epoch: number,
+  filters: DashboardQueryParams = {},
+) {
+  function checkOwner() {
+    if (epoch !== getSessionEpoch())
+      throw new Error('Dashboard account changed');
+  }
+  checkOwner();
+  const { matches, ids } = offlineExpenseFilter(filters);
+  const localTrips = (await tripRepository.getLocalTrips()).filter(
+    trip =>
+      (!filters.tripId || trip.id === filters.tripId) &&
+      (!filters.tripStatus || trip.status === filters.tripStatus),
+  );
+  checkOwner();
+  const lastSync = await getLocalDatabase().getSyncMetadata(
+    'last_sync_timestamp',
+  );
+  checkOwner();
   const nowMs = Date.now();
   const activeTripsList = localTrips.filter(
     t => t.status === 'active' || t.status === 'planning',
@@ -21,30 +100,35 @@ async function buildOfflineDashboardData() {
   );
   const completedTripsList = localTrips.filter(t => t.status === 'completed');
 
-  const allRecentExpenses: any[] = [];
-  for (const trip of localTrips.slice(0, 50)) {
-    const tripExpenses = await expenseRepository
-      .getTripExpenses(trip.id)
-      .catch(() => []);
-    allRecentExpenses.push(...tripExpenses);
-  }
-
-  allRecentExpenses.sort(
-    (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
-  );
-
+  const recentExpenses: Awaited<
+    ReturnType<typeof expenseRepository.getTripExpenses>
+  > = [];
   const categoryTotals = new Map<string, Map<string, number>>();
-  for (const exp of allRecentExpenses) {
-    const useBase = exp.amountBase != null && exp.baseCurrency;
-    const currency = String(
-      useBase ? exp.baseCurrency : exp.localCurrency || exp.currency || '',
-    ).toUpperCase();
-    const value = useBase ? exp.amountBase : exp.amountLocal;
-    if (!currency || value == null) continue;
-    const totals = categoryTotals.get(currency) ?? new Map<string, number>();
-    const cat = exp.category || 'other';
-    totals.set(cat, (totals.get(cat) ?? 0) + toMinorUnits(value, currency));
-    categoryTotals.set(currency, totals);
+  let totalExpenses = 0;
+  for (const trip of localTrips) {
+    const tripExpenses = (
+      await expenseRepository.getDashboardExpenses(trip.id, ids)
+    ).filter(matches);
+    checkOwner();
+    totalExpenses += tripExpenses.length;
+    // Each trip is newest first. Keep only candidates for the global top ten.
+    recentExpenses.push(...tripExpenses.slice(0, 10));
+    recentExpenses.sort(
+      (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
+    );
+    recentExpenses.splice(10);
+    for (const exp of tripExpenses) {
+      const useBase = exp.amountBase != null && exp.baseCurrency;
+      const currency = String(
+        useBase ? exp.baseCurrency : exp.localCurrency || '',
+      ).toUpperCase();
+      const value = useBase ? exp.amountBase : exp.amountLocal;
+      if (!currency || value == null) continue;
+      const totals = categoryTotals.get(currency) ?? new Map<string, number>();
+      const cat = exp.category || 'other';
+      totals.set(cat, (totals.get(cat) ?? 0) + toMinorUnits(value, currency));
+      categoryTotals.set(currency, totals);
+    }
   }
   const categories = Array.from(categoryTotals).flatMap(
     ([currency, totals]) => {
@@ -89,23 +173,23 @@ async function buildOfflineDashboardData() {
   });
 
   return {
-    balances: {
-      totalOwed: 0,
-      totalLent: 0,
-      netBalance: 0,
-      baseCurrency: localTrips[0]?.baseCurrency || 'INR',
+    balances: null,
+    localCoverage: {
+      trips: localTrips.length,
+      lastSync:
+        lastSync && Number.isFinite(Date.parse(lastSync)) ? lastSync : null,
     },
     monthlyTrend: [],
     categories,
     activeTrips: activeTripsList.map(mapTripCard),
     upcomingTrips: upcomingTripsList.map(mapTripCard),
     recentlyCompleted: completedTripsList.map(mapTripCard),
-    recentExpenses: allRecentExpenses.slice(0, 10),
+    recentExpenses,
     pendingActions: [],
     quickStats: {
       totalTrips: localTrips.length,
       activeTripsCount: activeTripsList.length,
-      totalExpenses: allRecentExpenses.length,
+      totalExpenses,
       spentByCurrency,
       ...(spentByCurrency.length === 1
         ? {
@@ -122,17 +206,19 @@ type OfflineDashboardPayload = Awaited<
 >;
 
 async function fetchDashboardWithOfflineFallback<T>(
+  filters: DashboardQueryParams | undefined,
   fetcher: () => Promise<T>,
   projectOffline: (offline: OfflineDashboardPayload) => T,
 ): Promise<T> {
+  const epoch = getSessionEpoch();
   try {
     return await fetcher();
   } catch (error) {
     // Never mask auth/server/timeout errors or empty local caches as zero-balance dashboards
-    if (!isTransientOfflineError(error)) {
+    if (epoch !== getSessionEpoch() || !isTransientOfflineError(error)) {
       throw error;
     }
-    const offline = await buildOfflineDashboardData();
+    const offline = await buildOfflineDashboardData(epoch, filters);
     const hasLocalData =
       offline.quickStats.totalTrips > 0 || offline.recentExpenses.length > 0;
     if (!hasLocalData) {
@@ -156,6 +242,7 @@ export function useDashboard(filters?: DashboardQueryParams) {
     enabled,
     queryFn: () =>
       fetchDashboardWithOfflineFallback(
+        filters,
         async () => {
           const response = await dashboardApi.getDashboard(filters);
           return response.data;
@@ -164,7 +251,6 @@ export function useDashboard(filters?: DashboardQueryParams) {
       ),
     staleTime: 30000,
     refetchOnWindowFocus: false,
-    placeholderData: keepPreviousData,
   });
 }
 
@@ -176,6 +262,7 @@ export function useDashboardSummary(filters?: DashboardQueryParams) {
     enabled,
     queryFn: () =>
       fetchDashboardWithOfflineFallback(
+        filters,
         async () => {
           const response = await dashboardApi.getSummary(filters);
           return response.data;
@@ -184,7 +271,6 @@ export function useDashboardSummary(filters?: DashboardQueryParams) {
       ),
     staleTime: 30000,
     refetchOnWindowFocus: false,
-    placeholderData: keepPreviousData,
   });
 }
 
@@ -196,6 +282,7 @@ export function useDashboardBalances(filters?: DashboardQueryParams) {
     enabled,
     queryFn: () =>
       fetchDashboardWithOfflineFallback(
+        filters,
         async () => {
           const response = await dashboardApi.getBalances(filters);
           return response.data;
@@ -204,7 +291,6 @@ export function useDashboardBalances(filters?: DashboardQueryParams) {
       ),
     staleTime: 25000,
     refetchOnWindowFocus: false,
-    placeholderData: keepPreviousData,
   });
 }
 
@@ -216,6 +302,7 @@ export function useDashboardTrips(filters?: DashboardQueryParams) {
     enabled,
     queryFn: () =>
       fetchDashboardWithOfflineFallback(
+        filters,
         async () => {
           const response = await dashboardApi.getTrips(filters);
           return response.data;
@@ -229,7 +316,6 @@ export function useDashboardTrips(filters?: DashboardQueryParams) {
       ),
     staleTime: 30000,
     refetchOnWindowFocus: false,
-    placeholderData: keepPreviousData,
   });
 }
 
@@ -241,6 +327,7 @@ export function useDashboardAnalytics(filters?: DashboardQueryParams) {
     enabled,
     queryFn: () =>
       fetchDashboardWithOfflineFallback(
+        filters,
         async () => {
           const response = await dashboardApi.getAnalytics(filters);
           return response.data;
@@ -253,7 +340,6 @@ export function useDashboardAnalytics(filters?: DashboardQueryParams) {
       ),
     staleTime: 60000,
     refetchOnWindowFocus: false,
-    placeholderData: keepPreviousData,
   });
 }
 
@@ -265,6 +351,7 @@ export function useDashboardActions(filters?: DashboardQueryParams) {
     enabled,
     queryFn: () =>
       fetchDashboardWithOfflineFallback(
+        filters,
         async () => {
           const response = await dashboardApi.getActions(filters);
           return response.data;
@@ -273,6 +360,5 @@ export function useDashboardActions(filters?: DashboardQueryParams) {
       ),
     staleTime: 15000,
     refetchOnWindowFocus: false,
-    placeholderData: keepPreviousData,
   });
 }
