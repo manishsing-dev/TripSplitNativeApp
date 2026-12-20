@@ -34,7 +34,7 @@ describe('Backend API sync, 304 ETag cache & contract alignment', () => {
   it('reads protected images as binary without retaining an ETag', async () => {
     const image = { type: 'image/jpeg', size: 42 };
     const text = jest.fn();
-    const request = jest.spyOn(global, 'fetch').mockResolvedValue({
+    const request = jest.spyOn(globalThis, 'fetch').mockResolvedValue({
       status: 200,
       blob: async () => image,
       text,
