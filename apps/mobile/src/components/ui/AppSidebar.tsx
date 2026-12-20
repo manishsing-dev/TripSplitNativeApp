@@ -50,36 +50,27 @@ interface NavItem {
 interface NavSection {
   id: string;
   title: string;
-  count: number;
   items: NavItem[];
   defaultOpen: boolean;
 }
 
 const PRIMARY: NavItem[] = [
-  { id: 'dashboard', label: 'Dashboard', icon: 'grid', route: '/dashboard' },
-  {
-    id: 'trips',
-    label: 'My Trips',
-    icon: 'plane',
-    route: '/home',
-    match: ['/trips'],
-  },
-  { id: 'expenses', label: 'Expenses', icon: 'receipt', route: '/expenses' },
-  {
-    id: 'budget',
-    label: 'Regular Expenses',
-    icon: 'wallet',
-    route: '/finance',
-  },
+  { id: 'dashboard', label: 'Home', icon: 'grid', route: '/dashboard' },
 ];
 
 const SECTIONS: NavSection[] = [
   {
-    id: 'travel',
-    title: 'Travel & Local',
-    count: 2,
+    id: 'trips',
+    title: 'Trips',
     defaultOpen: true,
     items: [
+      {
+        id: 'trips',
+        label: 'My Trips',
+        icon: 'plane',
+        route: '/home',
+        match: ['/trips'],
+      },
       {
         id: 'bookings',
         label: 'My Bookings',
@@ -92,14 +83,32 @@ const SECTIONS: NavSection[] = [
         icon: 'bell',
         route: '/reminders',
       },
+      { id: 'friends', label: 'Friends', icon: 'users', route: '/friends' },
+      {
+        id: 'invites',
+        label: 'Invitations',
+        icon: 'mail',
+        route: '/invitations',
+      },
     ],
   },
   {
     id: 'finance',
     title: 'Finance',
-    count: 3,
     defaultOpen: true,
     items: [
+      {
+        id: 'expenses',
+        label: 'Expenses',
+        icon: 'receipt',
+        route: '/expenses',
+      },
+      {
+        id: 'budget',
+        label: 'Regular Expenses',
+        icon: 'wallet',
+        route: '/finance',
+      },
       {
         id: 'Requests',
         label: 'Requests',
@@ -118,43 +127,6 @@ const SECTIONS: NavSection[] = [
         icon: 'circle-check',
         route: '/settlements',
       },
-    ],
-  },
-  {
-    id: 'community',
-    title: 'Community',
-    count: 4,
-    defaultOpen: true,
-    items: [
-      {
-        id: 'community-blueprints',
-        label: 'Community Plans',
-        icon: 'map',
-        route: '/community',
-        match: ['/community', '/blueprint'],
-        tag: 'new',
-      },
-      { id: 'friends', label: 'Friends', icon: 'users', route: '/friends' },
-      {
-        id: 'invites',
-        label: 'Invitations',
-        icon: 'mail',
-        route: '/invitations',
-      },
-      {
-        id: 'achievements',
-        label: 'Achievements',
-        icon: 'award',
-        route: '/achievements',
-      },
-    ],
-  },
-  {
-    id: 'analytics',
-    title: 'Analytics & Insights',
-    count: 2,
-    defaultOpen: true,
-    items: [
       {
         id: 'analytics',
         label: 'Analytics',
@@ -171,9 +143,23 @@ const SECTIONS: NavSection[] = [
     ],
   },
   {
+    id: 'discover',
+    title: 'Discover',
+    defaultOpen: true,
+    items: [
+      {
+        id: 'community-blueprints',
+        label: 'Community Plans',
+        icon: 'map',
+        route: '/community',
+        match: ['/community', '/blueprint'],
+        tag: 'new',
+      },
+    ],
+  },
+  {
     id: 'merchant',
     title: 'Business Mode',
-    count: 1,
     defaultOpen: false,
     items: [
       {
@@ -188,7 +174,6 @@ const SECTIONS: NavSection[] = [
   {
     id: 'management',
     title: 'Platform Admin',
-    count: 1,
     defaultOpen: false,
     items: [
       {
@@ -241,7 +226,6 @@ const BUSINESS_SECTIONS: NavSection[] = [
   {
     id: 'business-ops',
     title: 'Operations & Finance',
-    count: 3,
     defaultOpen: true,
     items: [
       {
@@ -270,7 +254,6 @@ const BUSINESS_SECTIONS: NavSection[] = [
   {
     id: 'management',
     title: 'Platform Admin',
-    count: 1,
     defaultOpen: false,
     items: [
       {
@@ -309,6 +292,8 @@ const SETTINGS_ITEMS: NavItem[] = [
 // HELPER
 // ─────────────────────────────────────────────────────────────────────────────
 function isActive(pathname: string, item: NavItem): boolean {
+  if (item.route === '/finance' && pathname.startsWith('/finance/transactions'))
+    return false;
   if (pathname === item.route) return true;
   if (pathname.startsWith(item.route + '/')) return true;
   if (item.match) return item.match.some(m => pathname.startsWith(m));
@@ -324,14 +309,12 @@ function NavRow({
   collapsed,
   onPress,
   theme,
-  indent,
 }: {
   item: NavItem;
   active: boolean;
   collapsed: boolean;
   onPress: () => void;
   theme: any;
-  indent?: boolean;
 }) {
   const [hovered, setHovered] = useState(false);
   const scaleAnim = useRef(new Animated.Value(1)).current;
@@ -488,7 +471,6 @@ const rowStyles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'transparent',
   },
-  indented: {},
   colRow: { justifyContent: 'center', paddingHorizontal: 0 },
   bar: {
     position: 'absolute',
@@ -569,7 +551,7 @@ function SectionGroup({
         useNativeDriver: false,
       }),
     ]).start();
-  }, [isOpen]);
+  }, [isOpen, arrowAnim, heightAnim]);
 
   const arrowDeg = arrowAnim.interpolate({
     inputRange: [0, 1],
@@ -620,7 +602,7 @@ function SectionGroup({
           {section.title}
           <Text style={{ fontWeight: '500', opacity: 0.8 }}>
             {' '}
-            · {section.count}
+            · {section.items.length}
           </Text>
         </Text>
         <Animated.Text
@@ -644,7 +626,6 @@ function SectionGroup({
             collapsed={false}
             onPress={() => onNavigate(item.route)}
             theme={theme}
-            indent
           />
         ))}
       </Animated.View>
@@ -1218,7 +1199,9 @@ export function AppSidebar({
       Object.fromEntries(
         [...SECTIONS, ...BUSINESS_SECTIONS].map(s => [
           s.id,
-          journey.isNewUser ? false : s.defaultOpen,
+          journey.isNewUser
+            ? s.id === 'trips' || s.id === 'finance'
+            : s.defaultOpen,
         ]),
       ),
   );
@@ -1241,7 +1224,7 @@ export function AppSidebar({
         useNativeDriver: false,
       }),
     ]).start();
-  }, [open]);
+  }, [open, backdropAnim, slideAnim]);
 
   // Sync collapse state
   useEffect(() => {
@@ -1251,7 +1234,7 @@ export function AppSidebar({
       tension: 180,
       friction: 22,
     }).start();
-  }, [collapsed]);
+  }, [collapsed, widthAnim]);
 
   const navigate = useCallback(
     (route: string) => {
@@ -1461,11 +1444,19 @@ export function AppSidebar({
             {(() => {
               const settingsList = isBusinessMode
                 ? SETTINGS_ITEMS.filter(i => i.id !== 'profile')
-                : SETTINGS_ITEMS;
+                : [
+                    ...SETTINGS_ITEMS,
+                    {
+                      id: 'achievements',
+                      label: 'Achievements',
+                      icon: 'award',
+                      route: '/achievements',
+                    },
+                  ];
               return (
                 <>
                   <SectionLabel
-                    label="Settings"
+                    label={isBusinessMode ? 'Settings' : 'Profile'}
                     count={settingsList.length}
                     collapsed={collapsed}
                     theme={theme}

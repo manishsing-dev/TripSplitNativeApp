@@ -131,7 +131,6 @@ jest.mock('@react-native-clipboard/clipboard', () => ({
 }));
 
 jest.mock('@gorhom/bottom-sheet', () => {
-  const ReactMock = require('react');
   const { View, ScrollView } = require('react-native');
   return {
     __esModule: true,
@@ -164,13 +163,18 @@ jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 24, bottom: 16, left: 0, right: 0 }),
 }));
 
+const mockSidebarPush = jest.fn();
 let mockPathname = '/(app)/(tabs)/dashboard';
 let mockSearchParams: Record<string, string | undefined> = {
   id: 'biz-draft-1',
 };
 
 jest.mock('expo-router', () => ({
-  useRouter: () => ({ push: jest.fn(), replace: jest.fn(), back: jest.fn() }),
+  useRouter: () => ({
+    push: mockSidebarPush,
+    replace: jest.fn(),
+    back: jest.fn(),
+  }),
   usePathname: () => mockPathname,
   useLocalSearchParams: () => mockSearchParams,
   router: {
@@ -468,9 +472,25 @@ describe('Phase 6 Sidebar Isolation, Discovery Filters, Split Pricing & Business
     );
 
     expect(travelerTree.queryByText('Explore Local')).toBeNull();
-    expect(travelerTree.getByText('Dashboard')).toBeTruthy();
+    expect(travelerTree.getByText('Home')).toBeTruthy();
+    for (const group of ['Trips', 'Finance', 'Discover', 'Profile']) {
+      expect(
+        travelerTree.getByText(new RegExp('^' + group + ' ·')),
+      ).toBeTruthy();
+    }
+    expect(travelerTree.getByText('Achievements')).toBeTruthy();
     expect(travelerTree.getByText('My Trips')).toBeTruthy();
     expect(travelerTree.getByText('My Bookings')).toBeTruthy();
+
+    for (const [label, route] of [
+      ['Home', '/dashboard'],
+      ['My Trips', '/home'],
+      ['Transactions', '/finance/transactions'],
+      ['Profile', '/profile'],
+    ]) {
+      fireEvent.press(travelerTree.getByText(label));
+      expect(mockSidebarPush).toHaveBeenLastCalledWith(route);
+    }
 
     mockActiveMode = 'vendor';
     mockPathname = '/(app)/(business-tabs)/home';
