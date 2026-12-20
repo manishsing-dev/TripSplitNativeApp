@@ -3,7 +3,8 @@ import React from 'react';
 import { bindSyncAccount } from '../db/sessionEpoch';
 jest.mock('../db', () => jest.requireActual('../db/index.web'));
 import { act, renderHook, waitFor } from '@testing-library/react-native';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { createTestQueryClient } from '../../test-utils/queryClient';
 
 jest.mock('react-native-reanimated', () => {
   const ReactMock = require('react');
@@ -545,7 +546,7 @@ describe('TripSplit Stability, Validation & Sync Regression Suite', () => {
         data: [{ code: 'IN', name: 'India', currency: 'INR', emoji: '🇮🇳' }],
       } as any);
 
-      const qc = new QueryClient();
+      const qc = createTestQueryClient();
       const wrapper = ({ children }: { children: React.ReactNode }) => (
         <QueryClientProvider client={qc}>{children}</QueryClientProvider>
       );

@@ -1,6 +1,7 @@
 import React from 'react';
 import { Text } from 'react-native';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { createTestQueryClient } from '../../test-utils/queryClient';
 import { render, fireEvent } from '@testing-library/react-native';
 
 jest.mock('../core/storage/MMKVStorage', () => {
@@ -286,7 +287,7 @@ import CommunityBlueprintDetailScreen from '../app/(app)/community/[slug]';
 import { AppSidebar } from '../components/ui/AppSidebar';
 
 function renderWithQuery(ui: React.ReactElement) {
-  const client = new QueryClient({
+  const client = createTestQueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
   });
   return render(

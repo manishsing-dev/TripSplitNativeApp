@@ -6,7 +6,8 @@ import {
   renderHook,
   waitFor,
 } from '@testing-library/react-native';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { type QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createTestQueryClient } from '../../test-utils/queryClient';
 
 jest.mock('../db', () => ({
   getLocalDatabase: () => ({ getSyncMetadata: async () => null }),
@@ -268,7 +269,7 @@ import DashboardScreen from '../app/(app)/(tabs)/dashboard';
 import { router } from 'expo-router';
 
 function createTestClient() {
-  return new QueryClient({
+  return createTestQueryClient({
     defaultOptions: {
       queries: {
         retry: false,

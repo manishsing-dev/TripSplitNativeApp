@@ -1,6 +1,7 @@
 import React from 'react';
 import { Text } from 'react-native';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { createTestQueryClient } from '../../test-utils/queryClient';
 import { render, fireEvent, waitFor } from '@testing-library/react-native';
 
 jest.mock('../core/storage/MMKVStorage', () => {
@@ -128,7 +129,7 @@ import {
 } from '../components/local/LocationCascadingPicker';
 
 function makeQueryClient() {
-  return new QueryClient({
+  return createTestQueryClient({
     defaultOptions: { queries: { retry: false } },
   });
 }

@@ -1,5 +1,6 @@
 import React from 'react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { createTestQueryClient } from '../../test-utils/queryClient';
 import { renderHook, waitFor, act } from '@testing-library/react-native';
 
 jest.mock('@op-engineering/op-sqlite', () => ({
@@ -59,7 +60,7 @@ import {
 import { useSettlementHistory, useRetryPayment } from '../hooks/useSettlements';
 
 function createWrapper() {
-  const client = new QueryClient({
+  const client = createTestQueryClient({
     defaultOptions: {
       queries: { retry: false },
       mutations: { retry: false },
@@ -76,18 +77,14 @@ describe('Core Traveler Remaining API Contracts & Hooks', () => {
 
   describe('Receipts API & Hooks', () => {
     it('calls PUT /receipts/:id and POST /receipts/validate in both client layers', async () => {
-      const putSpy = jest
-        .spyOn(apiClient, 'put')
-        .mockResolvedValue({
-          success: true,
-          data: { receipt: { receiptId: 'r1' } },
-        } as any);
-      const postSpy = jest
-        .spyOn(apiClient, 'post')
-        .mockResolvedValue({
-          success: true,
-          data: { valid: true, duplicateDetected: false },
-        } as any);
+      const putSpy = jest.spyOn(apiClient, 'put').mockResolvedValue({
+        success: true,
+        data: { receipt: { receiptId: 'r1' } },
+      } as any);
+      const postSpy = jest.spyOn(apiClient, 'post').mockResolvedValue({
+        success: true,
+        data: { valid: true, duplicateDetected: false },
+      } as any);
       const corePutSpy = jest
         .spyOn(coreApiClient, 'put')
         .mockResolvedValue({ success: true } as any);

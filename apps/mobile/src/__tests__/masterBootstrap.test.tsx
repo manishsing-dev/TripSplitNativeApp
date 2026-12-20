@@ -1,6 +1,7 @@
 import React from 'react';
 import { Text } from 'react-native';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { createTestQueryClient } from '../../test-utils/queryClient';
 import { render, waitFor } from '@testing-library/react-native';
 
 jest.mock('../core/storage/MMKVStorage', () => {
@@ -155,7 +156,7 @@ import {
 import { KycVerificationModal } from '../app/(app)/vendor/business/components/KycVerificationModal';
 
 function makeQueryClient() {
-  return new QueryClient({
+  return createTestQueryClient({
     defaultOptions: { queries: { retry: false } },
   });
 }

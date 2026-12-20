@@ -261,7 +261,7 @@ describe('P0: AllTripsScreen rendering states', () => {
     expect(getByTestId('all-trips-skeleton-0')).toBeTruthy();
   });
 
-  it('renders "No trips yet" empty state with Create Trip action', () => {
+  it('shows the active filter first, then offers Create Trip when all trips are empty', () => {
     mockedUseMyTrips.mockReturnValue({
       data: { pages: [{ trips: [], pagination: { page: 1, totalPages: 1 } }] },
       isLoading: false,
@@ -275,6 +275,14 @@ describe('P0: AllTripsScreen rendering states', () => {
     });
 
     const { getByText, getByTestId } = renderWithTheme(<AllTripsScreen />);
+    expect(getByTestId('all-trips-filtered-empty')).toBeTruthy();
+    expect(mockedUseMyTrips).toHaveBeenLastCalledWith(
+      expect.objectContaining({ status: 'active' }),
+    );
+    fireEvent.press(getByTestId('all-trips-reset-filters-btn'));
+    expect(mockedUseMyTrips).toHaveBeenLastCalledWith(
+      expect.objectContaining({ status: undefined }),
+    );
     expect(getByText('No trips yet')).toBeTruthy();
 
     fireEvent.press(getByTestId('all-trips-create-btn'));

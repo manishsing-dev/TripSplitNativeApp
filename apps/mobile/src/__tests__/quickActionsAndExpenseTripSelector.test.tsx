@@ -1,5 +1,6 @@
 import React from 'react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { createTestQueryClient } from '../../test-utils/queryClient';
 import { render, fireEvent } from '@testing-library/react-native';
 
 const mockRouterPush = jest.fn();
@@ -199,7 +200,7 @@ import AddExpenseScreen from '../app/(app)/trips/[id]/add-expense';
 import QuickActionsScreen from '../app/(app)/quick-actions';
 
 function renderWithQuery(ui: React.ReactElement) {
-  const client = new QueryClient({
+  const client = createTestQueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
   });
   return render(

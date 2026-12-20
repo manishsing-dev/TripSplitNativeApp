@@ -1,6 +1,7 @@
 import React from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react-native';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { createTestQueryClient } from '../../test-utils/queryClient';
 import { useTrip } from '../hooks/useTrips';
 import { bindSyncAccount } from '../db/sessionEpoch';
 import { queryKeys } from '../hooks/queryKeys';
@@ -22,7 +23,7 @@ jest.mock('../repositories/trip.repository', () => ({
 }));
 
 const get = jest.mocked(tripsApi.getTrip);
-const client = new QueryClient({
+const client = createTestQueryClient({
   defaultOptions: {
     queries: { retry: false, staleTime: 120000, networkMode: 'offlineFirst' },
   },
