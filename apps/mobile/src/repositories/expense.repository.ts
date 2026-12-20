@@ -1,3 +1,4 @@
+import { exactExpenseV1, exactMinorV1 } from '../utils/money/exactExpenseV1';
 import { getSessionEpoch } from '../db/sessionEpoch';
 import { allocateMinorUnits } from '@tripsplit/domain';
 // src/repositories/expense.repository.ts
@@ -21,7 +22,6 @@ import {
   splitEqual,
   splitByPercentage,
   splitByShares,
-  validateExactSplit,
 } from '../utils/money/money';
 import { IExpense, ISplit } from '../types/expense.types';
 
@@ -203,28 +203,32 @@ export class ExpenseRepository {
       return conserveBaseTotal();
     }
 
-    if (splitMethod === 'exact' && splitDef?.members?.length) {
-      const exactAmounts = splitDef.members.map(m => {
-        const major = m.amountLocal ?? m.amount ?? 0;
-        if (typeof major !== 'number' || !Number.isFinite(major) || major < 0) {
-          throw new Error('Exact split amounts cannot be negative');
-        }
-        return {
-          userId: m.userId,
-          displayName:
-            m.displayName ||
-            members.find(mb => mb.userId === m.userId)?.displayName ||
-            'Member',
-          amountMinor: toMinorUnits(major, currency),
-        };
-      });
-
-      const exactResult = validateExactSplit(amountMinor, exactAmounts);
-      if (!exactResult.isValid) {
+    if (splitMethod === 'exact') {
+      const entries = splitDef?.members ?? [];
+      const amounts = exactExpenseV1(
+        {
+          currency,
+          amountLocal: toMajorUnits(amountMinor, currency),
+          members: entries.map(m => ({
+            userId: m.userId,
+            amountLocal: m.amountLocal ?? m.amount ?? 0,
+          })),
+        },
+        getCurrencyConfig(currency).decimals,
+      );
+      if (!amounts) {
         throw new Error(
-          `Exact split amounts must equal the expense total (difference: ${toMajorUnits(Math.abs(exactResult.differenceMinor), currency)})`,
+          'Exact split amounts must equal the expense total with valid precision and unique members',
         );
       }
+      const exactAmounts = entries.map((m, index) => ({
+        userId: m.userId,
+        displayName:
+          m.displayName ||
+          members.find(mb => mb.userId === m.userId)?.displayName ||
+          'Member',
+        amountMinor: amounts[index]!,
+      }));
 
       for (const item of exactAmounts) {
         const memberInfo = members.find(m => m.userId === item.userId);
@@ -505,6 +509,13 @@ export class ExpenseRepository {
     const exchangeRate = data.exchangeRateUsed || 1;
 
     // Convert total amounts to integer minor units safely (zero floating point arithmetic)
+    if (
+      data.split?.method === 'exact' &&
+      exactMinorV1(data.amountLocal, getCurrencyConfig(currency).decimals) ===
+        null
+    ) {
+      throw new Error('Invalid expense precision for ' + currency);
+    }
     const amountMinor = toMinorUnits(data.amountLocal, currency);
     const amountBaseMinor = Math.round(
       (toMajorUnits(amountMinor, currency) * exchangeRate + Number.EPSILON) *
@@ -850,6 +861,16 @@ export class ExpenseRepository {
     const now = new Date().toISOString();
     const currency = existing.currency || 'INR';
     const exchangeRate = existing.exchangeRateUsed || 1;
+    if (
+      (updates.split?.method ?? existing.splitMethod) === 'exact' &&
+      updates.amountLocal !== undefined &&
+      exactMinorV1(
+        updates.amountLocal,
+        getCurrencyConfig(currency).decimals,
+      ) === null
+    ) {
+      throw new Error('Invalid expense precision for ' + currency);
+    }
     const newAmountMinor =
       updates.amountLocal !== undefined
         ? toMinorUnits(updates.amountLocal, currency)

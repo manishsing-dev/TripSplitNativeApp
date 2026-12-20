@@ -721,3 +721,59 @@ test('dashboard repository uses synced and pending shares, excluding other membe
     ['mine', 'synced', 'draft'],
   );
 });
+
+test('IMP-14 v1 equal and exact expense vectors through local split creation', () => {
+  const { load } = fixture(true);
+  const repo = load('repositories/expense.repository').expenseRepository;
+  const { splitEqual, toMinorUnits } = load('utils/money/money');
+  const vectors = require('./expense-v1.json');
+  const members = ['a', 'b', 'c'].map(userId => ({
+    userId,
+    displayName: userId,
+  }));
+  assert.equal(vectors.version, 1);
+  for (const [currency, amount, expected] of vectors.equal) {
+    assert.deepEqual(
+      splitEqual(toMinorUnits(amount, currency), members).map(
+        m => m.amountMinor,
+      ),
+      expected,
+    );
+  }
+  const { exactExpenseV1 } = load('utils/money/exactExpenseV1');
+  const { getCurrencyConfig } = load('utils/money/money');
+  for (const [currency, amountLocal, parts, expected, ids] of vectors.exact) {
+    const shares = parts.map((value, i) => ({
+      userId: ids?.[i] ?? members[i].userId,
+      amountLocal: value,
+    }));
+    assert.deepEqual(
+      exactExpenseV1(
+        { currency, amountLocal, members: shares },
+        getCurrencyConfig(currency).decimals,
+      ),
+      expected,
+    );
+  }
+  assert.throws(
+    () =>
+      repo.computeLocalSplits(
+        'expense',
+        'USD',
+        1,
+        100,
+        100,
+        'a',
+        'a',
+        {
+          method: 'exact',
+          members: [
+            { userId: 'a', amountLocal: 0.501 },
+            { userId: 'b', amountLocal: 0.499 },
+          ],
+        },
+        members,
+      ),
+    /precision/,
+  );
+});
