@@ -107,14 +107,17 @@ export function useConfirmPayment() {
   return useMutation({
     mutationFn: async ({
       tripId,
+      claimId,
       transactionId,
     }: {
       tripId: string;
       transactionId: string;
+      claimId: string;
     }) => {
       const response = await settlementsApi.confirmPayment(
         tripId,
         transactionId,
+        claimId,
       );
       return response.data;
     },

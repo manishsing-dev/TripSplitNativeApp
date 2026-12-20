@@ -289,10 +289,17 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
     );
   };
 
-  const handleConfirm = (txnId: string) => {
-    haptics.success();
+  const handleConfirm = (txnId: string, claimId?: string) => {
+    if (!claimId) {
+      appAlert(
+        'Refresh required',
+        'Refresh the settlement to review the current claim.',
+      );
+      return;
+    }
+    haptics.selection();
     confirmPayment(
-      { tripId, transactionId: txnId },
+      { tripId, transactionId: txnId, claimId },
       {
         onSuccess: () => appAlert('Done!', 'Payment confirmed'),
         onError: (error: any) =>
@@ -621,7 +628,7 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
                     }
                     onPay={() => handlePay(txn._id)}
                     onRetry={() => handleRetry(txn._id)}
-                    onConfirm={() => handleConfirm(txn._id)}
+                    onConfirm={() => handleConfirm(txn._id, txn.claimId)}
                     onDispute={() => handleDispute(txn._id)}
                     onPing={() => handlePing(txn)}
                     currentUserId={currentUserId}

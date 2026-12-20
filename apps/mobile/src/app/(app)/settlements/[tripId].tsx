@@ -116,7 +116,10 @@ export default function SettlementScreen() {
 
   // Rejection modal
   const [rejectModalVisible, setRejectModalVisible] = useState(false);
-  const [rejectingTxnId, setRejectingTxnId] = useState<string | null>(null);
+  const [rejecting, setRejecting] = useState<{
+    transactionId: string;
+    claimId: string;
+  } | null>(null);
   const [rejectReason, setRejectReason] = useState('');
 
   // Premium Notice / Confirmation Modal
@@ -428,12 +431,20 @@ export default function SettlementScreen() {
     });
   };
 
-  const handleConfirm = (txnId: string) => {
+  const handleConfirm = (txnId: string, claimId?: string) => {
+    if (!claimId) {
+      showToast.info(
+        'Refresh required',
+        'Review the current payment claim before continuing.',
+      );
+      void refreshData();
+      return;
+    }
     setActiveTxnId(txnId);
     setActiveAction('confirm');
     haptics.selection();
     confirmTransaction(
-      { tripId, transactionId: txnId },
+      { tripId, transactionId: txnId, claimId },
       {
         onSettled: () => {
           setActiveTxnId(null);
@@ -446,21 +457,29 @@ export default function SettlementScreen() {
     );
   };
 
-  const promptReject = (txnId: string) => {
-    setRejectingTxnId(txnId);
+  const promptReject = (txnId: string, claimId?: string) => {
+    if (!claimId) {
+      showToast.info(
+        'Refresh required',
+        'Review the current payment claim before continuing.',
+      );
+      void refreshData();
+      return;
+    }
+    setRejecting({ transactionId: txnId, claimId });
     setRejectReason('');
     setRejectModalVisible(true);
   };
 
   const handleExecuteReject = () => {
-    if (!rejectingTxnId) return;
+    if (!rejecting) return;
     const reason =
       rejectReason.trim() || 'Payment not verified in bank account';
     setRejectModalVisible(false);
     haptics.warning();
 
     rejectPayment(
-      { tripId, transactionId: rejectingTxnId, reason },
+      { tripId, ...rejecting, reason },
       {
         onSuccess: () => {
           refreshData();
@@ -1115,8 +1134,8 @@ export default function SettlementScreen() {
                         }
                         onPay={() => {}}
                         onMarkPaid={() => {}}
-                        onConfirm={() => handleConfirm(txn._id)}
-                        onReject={() => promptReject(txn._id)}
+                        onConfirm={() => handleConfirm(txn._id, txn.claimId)}
+                        onReject={() => promptReject(txn._id, txn.claimId)}
                         onRemind={() => handleRemind(txn._id)}
                         onRevert={() =>
                           handleRevertPayment(txn._id, txn.status)

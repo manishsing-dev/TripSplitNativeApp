@@ -41,3 +41,40 @@ test('WAK-36 / ARCH-04 sends default or supplied dispute reason and optional ide
     );
   }
 });
+
+test('SET-01 / SYNC-03 retries keep the reviewed claim and distinct action identity', async () => {
+  const post = jest.mocked(client.post);
+  post.mockClear();
+  await settlementsApi.confirmTransaction(
+    'trip',
+    'tx',
+    undefined,
+    'claim_original',
+  );
+  await settlementsApi.confirmTransaction(
+    'trip',
+    'tx',
+    undefined,
+    'claim_original',
+  );
+  await settlementsApi.rejectPayment(
+    'trip',
+    'tx',
+    'not received',
+    'claim_original',
+  );
+  await settlementsApi.confirmPayment('trip', 'tx', 'claim_replacement');
+  expect(post.mock.calls[0]).toEqual(post.mock.calls[1]);
+  expect(post.mock.calls[0][1]).toMatchObject({ claimId: 'claim_original' });
+  expect(post.mock.calls[0][2]).toMatchObject({
+    headers: { 'Idempotency-Key': 'settlement-confirm-claim_original' },
+  });
+  expect(post.mock.calls[2][2]).not.toEqual(post.mock.calls[0][2]);
+  expect(post.mock.calls[3][2]).not.toEqual(post.mock.calls[0][2]);
+  for (const action of ['confirm', 'reject']) {
+    await expect(
+      replaySettlement('trip', 'tx', 'durable', { action }, 'UPDATE'),
+    ).rejects.toThrow(/Refresh/);
+  }
+  expect(post).toHaveBeenCalledTimes(4);
+});

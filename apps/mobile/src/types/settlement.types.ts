@@ -12,6 +12,7 @@ export interface ISettlementTransaction {
   status: PaymentStatus;
   upiDeepLink?: string;
   paymentId?: string;
+  claimId?: string;
   initiatedAt?: string;
   confirmedAt?: string;
 }

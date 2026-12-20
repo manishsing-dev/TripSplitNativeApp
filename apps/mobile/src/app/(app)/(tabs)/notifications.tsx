@@ -418,14 +418,25 @@ export default function NotificationsScreen() {
       };
 
       if (action === 'confirm_payment' || action === 'reject_payment') {
-        if (!tripId || !transactionId) {
+        const claimId = notificationData.claimId;
+        if (
+          !tripId ||
+          !transactionId ||
+          typeof claimId !== 'string' ||
+          !claimId
+        ) {
           finishAction();
           if (tripId) router.push(`/(app)/settlements/${tripId}` as any);
           return;
         }
         try {
           if (action === 'confirm_payment') {
-            await settlementsApi.confirmTransaction(tripId, transactionId);
+            await settlementsApi.confirmTransaction(
+              tripId,
+              transactionId,
+              undefined,
+              claimId,
+            );
             showToast.success(
               'Payment Confirmed',
               'Transfer confirmed and balance settled.',
@@ -435,6 +446,7 @@ export default function NotificationsScreen() {
               tripId,
               transactionId,
               'Payment not received',
+              claimId,
             );
             showToast.info(
               'Payment Rejected',

@@ -215,14 +215,17 @@ export function useConfirmPayment() {
   return useMutation({
     mutationFn: async ({
       tripId,
+      claimId,
       transactionId,
     }: {
       tripId: string;
       transactionId: string;
+      claimId: string;
     }) => {
       const response = await settlementsApi.confirmPayment(
         tripId,
         transactionId,
+        claimId,
       );
       return response.data;
     },
@@ -259,17 +262,20 @@ export function useConfirmTransaction() {
   return useMutation({
     mutationFn: async ({
       tripId,
+      claimId,
       transactionId,
       notes,
     }: {
       tripId: string;
       transactionId: string;
+      claimId: string;
       notes?: string;
     }) => {
       const response = await settlementsApi.confirmTransaction(
         tripId,
         transactionId,
         notes,
+        claimId,
       );
       return response.data;
     },
@@ -426,17 +432,20 @@ export function useRejectPayment() {
   return useMutation({
     mutationFn: async ({
       tripId,
+      claimId,
       transactionId,
       reason,
     }: {
       tripId: string;
       transactionId: string;
+      claimId: string;
       reason: string;
     }) => {
       const response = await settlementsApi.rejectPayment(
         tripId,
         transactionId,
         reason,
+        claimId,
       );
       return response.data;
     },

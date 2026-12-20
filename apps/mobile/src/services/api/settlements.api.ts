@@ -2,6 +2,19 @@ import { operationKey } from './operationKey';
 import apiClient, { ApiResponse } from './client';
 import { ISettlement } from '../../types/settlement.types';
 
+function claimKey(
+  action: 'confirm' | 'reject',
+  claimId: unknown,
+  key?: string,
+) {
+  if (typeof claimId !== 'string' || !/^[a-zA-Z0-9_-]{1,110}$/.test(claimId)) {
+    throw new Error(
+      'Refresh the settlement to review the current payment claim.',
+    );
+  }
+  return operationKey(key || 'settlement-' + action + '-' + claimId);
+}
+
 export const settlementsApi = {
   getSettlement: async (
     tripId: string,
@@ -46,9 +59,7 @@ export const settlementsApi = {
     return apiClient.post(
       `/settlements/trip/${tripId}/confirm`,
       { transactionId, ...(claimId ? { claimId } : {}) },
-      idempotencyKey
-        ? { headers: { 'Idempotency-Key': idempotencyKey } }
-        : undefined,
+      claimKey('confirm', claimId, idempotencyKey),
     );
   },
 
@@ -65,9 +76,7 @@ export const settlementsApi = {
     return apiClient.post(
       `/settlements/trip/${tripId}/transactions/${transactionId}/confirm`,
       { notes, ...(claimId ? { claimId } : {}) },
-      idempotencyKey
-        ? { headers: { 'Idempotency-Key': idempotencyKey } }
-        : undefined,
+      claimKey('confirm', claimId, idempotencyKey),
     );
   },
 
@@ -112,9 +121,7 @@ export const settlementsApi = {
     return apiClient.post(
       `/settlements/trip/${tripId}/transactions/${transactionId}/reject`,
       { reason, ...(claimId ? { claimId } : {}) },
-      idempotencyKey
-        ? { headers: { 'Idempotency-Key': idempotencyKey } }
-        : undefined,
+      claimKey('reject', claimId, idempotencyKey),
     );
   },
 
@@ -219,6 +226,9 @@ export async function replaySettlement(
   const tx = root + '/transactions/' + encodeURIComponent(transactionId);
   const config = { headers: { 'Idempotency-Key': key } };
   const { claimId, notes, reason, paymentMethod, partialAmount } = payload;
+  if (action === 'confirm' || action === 'reject') {
+    claimKey(action, claimId, key);
+  }
   switch (action) {
     case 'confirm':
       return apiClient.post(tx + '/confirm', { notes, claimId }, config);
