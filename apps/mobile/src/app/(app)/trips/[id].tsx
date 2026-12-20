@@ -30,7 +30,11 @@ import { haptics } from '../../../utils/haptics';
 import { GlobalBackground } from '../../../components/ui/GlobalBackground';
 import { TabBar } from '../../../components/ui/TabBar';
 import { getTripCoverImage } from '../../../utils/tripImage';
-import { TABS } from '../../../components/trips/detail/TripControls';
+import { TripChat } from '../../../components/trips/detail/TripChat';
+import {
+  TABS,
+  chatEnabled,
+} from '../../../components/trips/detail/TripControls';
 import { useTripDetails } from '../../../components/trips/detail/useTripDetails';
 import { TripOverviewTab } from '../../../components/trips/detail/TripOverviewTab';
 import { TripStopsTab } from '../../../components/trips/detail/TripStopsTab';
@@ -137,6 +141,12 @@ export default function TripDetailScreen() {
               }
             >
               <View style={styles.contentBody}>
+                {chatEnabled && activeTab === 7 && user && (
+                  <TripChat
+                    key={String(id) + ':' + (user._id || user.firebaseUid)}
+                    tripId={String(id)}
+                  />
+                )}
                 {activeTab === 0 && <TripOverviewTab {...model} />}
                 {activeTab === 1 && (
                   <PlannerTab
@@ -334,6 +344,12 @@ export default function TripDetailScreen() {
                 isWebDesktop && styles.webDesktopContent,
               ]}
             >
+              {chatEnabled && activeTab === 7 && user && (
+                <TripChat
+                  key={String(id) + ':' + (user._id || user.firebaseUid)}
+                  tripId={String(id)}
+                />
+              )}
               {activeTab === 0 && <TripOverviewTab {...model} />}
               {activeTab === 1 && (
                 <PlannerTab

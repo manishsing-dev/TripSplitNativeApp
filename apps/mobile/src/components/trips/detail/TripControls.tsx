@@ -21,6 +21,8 @@ export type WebPressableState = PressableStateCallbackType & {
   hovered?: boolean;
 };
 
+export const chatEnabled = process.env.EXPO_PUBLIC_CONNECT_QA === 'true';
+
 export const TABS = [
   'Overview',
   'Planner',
@@ -29,6 +31,7 @@ export const TABS = [
   'Members',
   'Settle',
   'Explore',
+  ...(chatEnabled ? ['Chat'] : []),
 ];
 
 export const TRIP_NAV_TABS = [
@@ -54,6 +57,9 @@ export const TRIP_NAV_TABS = [
     icon: 'compass',
     desc: 'Local stays, food & activities',
   },
+  ...(chatEnabled
+    ? [{ key: 7, label: 'Chat', icon: 'message-circle', desc: 'Trip messages' }]
+    : []),
 ];
 
 export const DEFAULT_COVER =
