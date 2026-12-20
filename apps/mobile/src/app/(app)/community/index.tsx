@@ -22,7 +22,13 @@ import { haptics } from '../../../utils/haptics';
 import type { CommunityFeedFilters } from '../../../types/community.types';
 
 type FeedFilterKey =
-  'all' | 'weekend' | 'mid_trip' | 'budget' | 'verified_stays';
+  | 'all'
+  | 'weekend'
+  | 'mid_trip'
+  | 'budget'
+  | 'standard'
+  | 'luxury'
+  | 'verified_stays';
 
 const FEED_FILTERS: Array<{
   key: FeedFilterKey;
@@ -33,6 +39,8 @@ const FEED_FILTERS: Array<{
   { key: 'weekend', label: 'Weekend 2–3D', icon: 'calendar' },
   { key: 'mid_trip', label: '4–5 Days', icon: 'sun' },
   { key: 'budget', label: 'Budget', icon: 'wallet' },
+  { key: 'standard', label: 'Standard', icon: 'layers' },
+  { key: 'luxury', label: 'Luxury', icon: 'sparkles' },
   {
     key: 'verified_stays',
     label: 'Wakeru Verified Stays',
@@ -65,6 +73,10 @@ export default function CommunityBlueprintsFeedScreen() {
       f.maxDays = 5;
     } else if (activeFilter === 'budget') {
       f.budgetTier = 'BUDGET';
+    } else if (activeFilter === 'standard') {
+      f.budgetTier = 'STANDARD';
+    } else if (activeFilter === 'luxury') {
+      f.budgetTier = 'LUXURY';
     } else if (activeFilter === 'verified_stays') {
       f.hasWakeruVendors = true;
     }
@@ -102,13 +114,13 @@ export default function CommunityBlueprintsFeedScreen() {
 
           <View style={styles.titleCol}>
             <Text style={[styles.eyebrow, { color: colors.primary }]}>
-              COMMUNITY PLANS
+              TRIP TEMPLATES
             </Text>
             <Text
               style={[styles.screenTitle, { color: colors.textPrimary }]}
               numberOfLines={1}
             >
-              Cloneable Trip Blueprints
+              Explore trip templates
             </Text>
           </View>
         </View>
