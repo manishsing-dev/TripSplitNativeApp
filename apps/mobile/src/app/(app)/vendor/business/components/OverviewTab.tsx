@@ -105,27 +105,27 @@ export function OverviewTab({
 
   const handleSendOtp = async () => {
     const cleanPhone = (otpPhone || business.phone || '').trim();
-    if (cleanPhone.length < 7) {
-      appAlert('Phone Required', 'Enter a valid business phone number first.');
-      return;
-    }
     try {
       const res = await sendOtpMutation.mutateAsync(cleanPhone);
       setOtpSent(true);
-      const devOtp = res?.data?.devOtpCode;
+      const devOtp = res?.data?.devOtp ?? res?.data?.devOtpCode;
+      onRefreshChecklist?.();
       showToast.success(
         devOtp
           ? `Verification code sent (Dev OTP: ${devOtp})`
-          : 'OTP sent to phone',
+          : res?.data?.channel === 'sms'
+            ? 'Check your texts for the verification code.'
+            : 'Check your partner email for the verification code.',
       );
     } catch (err) {
+      onRefreshChecklist?.();
       appAlert('OTP Error', normalizeApiError(err).message);
     }
   };
 
   const handleVerifyOtp = async () => {
     const code = otpCode.trim();
-    if (code.length < 4) {
+    if (!/^\d{6}$/.test(code)) {
       appAlert('Invalid Code', 'Enter the 6-digit verification code.');
       return;
     }
@@ -137,8 +137,9 @@ export function OverviewTab({
       setOtpCode('');
       setOtpSent(false);
       onRefreshChecklist?.();
-      showToast.success('Phone number verified');
+      showToast.success('Contact verification complete');
     } catch (err) {
+      onRefreshChecklist?.();
       appAlert('Verification Failed', normalizeApiError(err).message);
     }
   };
@@ -229,7 +230,7 @@ export function OverviewTab({
         </View>
       </View>
 
-      {/* 1.5 Guided Setup Checklist & Phone OTP Verification (Phase 4) */}
+      {/* Guided setup checklist and contact verification */}
       {setupChecklist ? (
         <View
           style={[
@@ -249,7 +250,10 @@ export function OverviewTab({
                 ]}
               >
                 Onboarding Checklist ({setupChecklist.completedCount} of{' '}
-                {setupChecklist.totalSteps} done)
+                {setupChecklist.totalCount ??
+                  setupChecklist.totalSteps ??
+                  setupChecklist.steps.length}{' '}
+                done)
               </Text>
               <Text
                 style={[
@@ -275,37 +279,47 @@ export function OverviewTab({
           </View>
 
           <View style={{ marginTop: 10 }}>
-            {setupChecklist.steps.map((step, idx, arr) => (
-              <ChecklistRow
-                key={step.key}
-                completed={step.completed}
-                label={step.label}
-                subtitle={step.description}
-                actionLabel={
-                  step.key === 'submit_review'
-                    ? lifecycle.canSubmitForReview
-                      ? 'Submit'
-                      : lifecycle.label
-                    : step.completed
-                      ? 'Done'
-                      : 'Complete'
-                }
-                onPress={() => {
-                  if (step.key === 'business_profile') onNavigateTab('PROFILE');
-                  else if (step.key === 'documents') onRequestVerification();
-                  else if (step.key === 'services') onAddService();
-                  else if (step.key === 'payout_details') {
-                    router.push('/(app)/vendor/payouts' as any);
-                  } else if (step.key === 'submit_review') {
-                    onRequestVerification();
+            {setupChecklist.steps.map((step, idx, arr) => {
+              const isReviewStep =
+                step.key === 'submitted' || step.key === 'submit_review';
+              return (
+                <ChecklistRow
+                  key={step.key}
+                  completed={step.completed}
+                  label={step.title ?? step.label ?? ''}
+                  subtitle={step.description}
+                  actionLabel={
+                    isReviewStep
+                      ? setupChecklist.canSubmitForReview
+                        ? 'Submit'
+                        : lifecycle.label
+                      : (step.ctaLabel ??
+                        (step.completed ? 'Done' : 'Complete'))
                   }
-                }}
-                showDivider={idx < arr.length - 1}
-              />
-            ))}
+                  onPress={() => {
+                    if (step.key === 'business_profile')
+                      onNavigateTab('PROFILE');
+                    else if (step.key === 'documents') onRequestVerification();
+                    else if (step.key === 'services') onAddService();
+                    else if (step.key === 'payout_details') {
+                      router.push('/(app)/vendor/payouts' as any);
+                    } else if (
+                      isReviewStep &&
+                      setupChecklist.canSubmitForReview
+                    ) {
+                      onRequestVerification();
+                    }
+                  }}
+                  showDivider={idx < arr.length - 1}
+                />
+              );
+            })}
           </View>
 
-          {!setupChecklist.phoneVerified ? (
+          {!(
+            setupChecklist.contactVerification?.completed ??
+            setupChecklist.phoneVerified
+          ) ? (
             <View
               style={[
                 styles.verificationBox,
@@ -323,7 +337,7 @@ export function OverviewTab({
                   { color: theme.colors.textPrimary },
                 ]}
               >
-                Verify Merchant Phone via OTP
+                Verify Partner Contact
               </Text>
               <Text
                 style={[
@@ -331,27 +345,31 @@ export function OverviewTab({
                   { color: theme.colors.textSecondary },
                 ]}
               >
-                Required before going live so guests & ops can reach you.
+                {setupChecklist.contactVerification?.channel === 'email'
+                  ? 'Request a code at your partner email before approval.'
+                  : 'Request an SMS code at your contact phone before approval.'}
               </Text>
               <View style={{ flexDirection: 'row', gap: 8, marginTop: 6 }}>
-                <TextInput
-                  style={{
-                    flex: 1,
-                    borderWidth: 1,
-                    borderColor: theme.colors.border,
-                    borderRadius: 10,
-                    paddingHorizontal: 10,
-                    paddingVertical: 8,
-                    color: theme.colors.textPrimary,
-                    backgroundColor: theme.colors.surfaceElevated,
-                    fontSize: 13,
-                  }}
-                  value={otpPhone}
-                  onChangeText={setOtpPhone}
-                  placeholder="+91 98XXXXXXXX"
-                  placeholderTextColor={theme.colors.textTertiary}
-                  keyboardType="phone-pad"
-                />
+                {setupChecklist.contactVerification?.channel !== 'email' ? (
+                  <TextInput
+                    style={{
+                      flex: 1,
+                      borderWidth: 1,
+                      borderColor: theme.colors.border,
+                      borderRadius: 10,
+                      paddingHorizontal: 10,
+                      paddingVertical: 8,
+                      color: theme.colors.textPrimary,
+                      backgroundColor: theme.colors.surfaceElevated,
+                      fontSize: 13,
+                    }}
+                    value={otpPhone}
+                    onChangeText={setOtpPhone}
+                    placeholder="+91 98XXXXXXXX"
+                    placeholderTextColor={theme.colors.textTertiary}
+                    keyboardType="phone-pad"
+                  />
+                ) : null}
                 <TouchableOpacity
                   onPress={handleSendOtp}
                   disabled={sendOtpMutation.isPending}

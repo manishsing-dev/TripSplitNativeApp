@@ -1067,8 +1067,11 @@ export interface VendorSetupChecklistStep {
     | 'documents'
     | 'services'
     | 'payout_details'
-    | 'submit_review';
-  label: string;
+    | 'submit_review'
+    | 'submitted';
+  title?: string;
+  label?: string;
+  ctaLabel?: string;
   completed: boolean;
   description: string;
   actionHint?: string;
@@ -1077,10 +1080,12 @@ export interface VendorSetupChecklistStep {
 export interface VendorSetupChecklistSummary {
   businessId: string;
   completedCount: number;
-  totalSteps: number;
+  totalCount?: number;
+  totalSteps?: number;
   canSubmitForReview: boolean;
-  nextStepKey: string | null;
-  phoneVerified: boolean;
+  nextStepKey?: string | null;
+  phoneVerified?: boolean;
+  contactVerification?: { channel: 'email' | 'sms'; completed: boolean };
   vendorPhone?: string | null;
   steps: VendorSetupChecklistStep[];
   lifecycle: UnifiedBusinessLifecycleState;
@@ -1088,13 +1093,16 @@ export interface VendorSetupChecklistSummary {
 
 export interface PhoneOtpSendResponse {
   phone: string;
-  expiresAt: string;
-  resendCooldownSeconds: number;
+  channel?: 'email' | 'sms';
+  expiresInSeconds?: number;
+  devOtp?: string;
   devOtpCode?: string;
 }
 
 export interface PhoneOtpVerifyResponse {
-  phoneVerified: boolean;
+  verified: boolean;
+  channel?: 'email' | 'sms';
+  phoneVerifiedAt?: string | null;
   phone: string;
 }
 
