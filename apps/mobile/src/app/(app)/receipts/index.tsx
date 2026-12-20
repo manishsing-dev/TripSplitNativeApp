@@ -4,7 +4,6 @@ import {
   Text,
   StyleSheet,
   ScrollView,
-  Image,
   Pressable,
   RefreshControl,
   Platform,
@@ -14,7 +13,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../../providers/ThemeProvider';
 import { useReceipts, useTripReceipts } from '../../../hooks/useReceipts';
-import { config } from '../../../config';
+import { PrivateReceiptImage } from '../../../components/PrivateReceiptImage';
 import { formatCurrency } from '../../../utils/formatters';
 import { haptics } from '../../../utils/haptics';
 import { GlobalBackground } from '../../../components/ui/GlobalBackground';
@@ -52,15 +51,6 @@ interface ReceiptItem {
     confidence?: number;
     extractedItems?: unknown[];
   };
-}
-
-function resolveServerAssetUrl(pathOrUrl?: string): string | undefined {
-  if (!pathOrUrl) return undefined;
-  if (/^https?:\/\//i.test(pathOrUrl) || pathOrUrl.startsWith('file://')) {
-    return pathOrUrl;
-  }
-  const origin = config.API_URL.replace(/\/api\/v1\/?$/, '');
-  return `${origin}${pathOrUrl.startsWith('/') ? '' : '/'}${pathOrUrl}`;
 }
 
 function getStatusVariant(
@@ -258,9 +248,7 @@ export default function ReceiptsGalleryScreen() {
           ) : (
             <View style={styles.listGap}>
               {receipts.map(item => {
-                const thumb = resolveServerAssetUrl(
-                  item.image?.thumbnailUrl || item.image?.originalUrl,
-                );
+                const thumb = item.receiptId;
                 const merchant =
                   item.ocrData?.merchantName || 'Scanned Receipt';
                 const total =
@@ -278,8 +266,9 @@ export default function ReceiptsGalleryScreen() {
                     <Card variant="outlined" padding={14}>
                       <View style={styles.cardRow}>
                         {thumb ? (
-                          <Image
-                            source={{ uri: thumb }}
+                          <PrivateReceiptImage
+                            receiptId={thumb}
+                            thumbnail
                             style={[
                               styles.thumb,
                               { backgroundColor: theme.colors.surfaceElevated },

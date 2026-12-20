@@ -92,7 +92,7 @@ export function clearApiResponseCache(): void {
  * Native fetch()-backed Axios adapter for React Native (Android OkHttp / iOS NSURLSession).
  * Avoids axios XHR adapter issues on RN 0.86 while preserving interceptors, timeouts, and AxiosError shape.
  */
-async function reactNativeFetchAdapter(
+export async function reactNativeFetchAdapter(
   reqConfig: AxiosRequestConfig,
 ): Promise<AxiosResponse> {
   const epoch = requestEpoch(reqConfig);
@@ -115,7 +115,9 @@ async function reactNativeFetchAdapter(
     }
   }
 
-  const cacheKey = method === 'GET' ? buildGetCacheKey(fullUrl, headers) : null;
+  const binary = reqConfig.responseType === 'blob';
+  const cacheKey =
+    method === 'GET' && !binary ? buildGetCacheKey(fullUrl, headers) : null;
   if (
     cacheKey &&
     !readHeaderCaseInsensitive(headers, 'If-None-Match') &&
@@ -160,7 +162,11 @@ async function reactNativeFetchAdapter(
       signal: controller?.signal,
     });
 
-    const rawText = await res.text();
+    const blob =
+      binary && res.status >= 200 && res.status < 300
+        ? await res.blob()
+        : undefined;
+    const rawText = blob ? '' : await res.text();
     assertApiSession(epoch);
     if (controller?.signal.aborted && !timedOut) {
       throw new AxiosError(
@@ -177,7 +183,7 @@ async function reactNativeFetchAdapter(
         parsedData = rawText;
       }
     } else {
-      parsedData = {};
+      parsedData = blob ?? {};
     }
 
     const resHeaders: Record<string, string> = {};
@@ -552,7 +558,7 @@ class ApiClient {
         const reqUrl = response.config.url ?? '';
         const method = (response.config.method ?? 'GET').toUpperCase();
 
-        if (method === 'GET') {
+        if (method === 'GET' && response.config.responseType !== 'blob') {
           const fullUrl = this.client.getUri(response.config);
           const rawReqHeaders = response.config.headers as
             Record<string, any> | undefined;

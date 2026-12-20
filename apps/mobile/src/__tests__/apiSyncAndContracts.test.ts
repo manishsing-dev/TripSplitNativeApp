@@ -5,6 +5,7 @@ import coreServicesClient from '../core/api/services/client';
 import apiClient, {
   ApiError,
   clearApiResponseCache,
+  reactNativeFetchAdapter,
 } from '../services/api/client';
 import { friendsApi } from '../services/api/friends.api';
 import { localDiscoverApi } from '../services/api/local/discover.api';
@@ -28,6 +29,29 @@ describe('Backend API sync, 304 ETag cache & contract alignment', () => {
   beforeEach(() => {
     clearApiResponseCache();
     jest.restoreAllMocks();
+  });
+
+  it('reads protected images as binary without retaining an ETag', async () => {
+    const image = { type: 'image/jpeg', size: 42 };
+    const text = jest.fn();
+    const request = jest.spyOn(global, 'fetch').mockResolvedValue({
+      status: 200,
+      blob: async () => image,
+      text,
+      headers: {
+        forEach: (cb: (v: string, k: string) => void) => cb('private', 'etag'),
+      },
+    } as unknown as Response);
+    const options = {
+      url: 'https://example.test/receipts/id/image',
+      responseType: 'blob' as const,
+    };
+    expect((await reactNativeFetchAdapter(options)).data).toBe(image);
+    await reactNativeFetchAdapter(options);
+    expect(request.mock.calls[1][1]?.headers).not.toHaveProperty(
+      'If-None-Match',
+    );
+    expect(text).not.toHaveBeenCalled();
   });
 
   it('MOB-03: concurrent 401s through all client paths refresh once and replay safely', async () => {

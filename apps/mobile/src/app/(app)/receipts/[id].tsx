@@ -4,7 +4,6 @@ import {
   Text,
   StyleSheet,
   ScrollView,
-  Image,
   TextInput,
   Pressable,
   Platform,
@@ -22,7 +21,7 @@ import {
   useValidateReceiptExpense,
 } from '../../../hooks/useReceipts';
 import { useMyTrips } from '../../../hooks';
-import { config } from '../../../config';
+import { PrivateReceiptImage } from '../../../components/PrivateReceiptImage';
 import { formatCurrency } from '../../../utils/formatters';
 import { sanitizeMoneyInput } from '../../../utils/expenseFormValidation';
 import { haptics } from '../../../utils/haptics';
@@ -65,15 +64,6 @@ interface TripSummaryOption {
   _id: string;
   title: string;
   baseCurrency?: string;
-}
-
-function resolveServerAssetUrl(pathOrUrl?: string): string | undefined {
-  if (!pathOrUrl) return undefined;
-  if (/^https?:\/\//i.test(pathOrUrl) || pathOrUrl.startsWith('file://')) {
-    return pathOrUrl;
-  }
-  const origin = config.API_URL.replace(/\/api\/v1\/?$/, '');
-  return `${origin}${pathOrUrl.startsWith('/') ? '' : '/'}${pathOrUrl}`;
 }
 
 export default function ReceiptDetailScreen() {
@@ -255,9 +245,7 @@ export default function ReceiptDetailScreen() {
     }
   };
 
-  const imageUrl = resolveServerAssetUrl(
-    receipt?.image?.originalUrl || receipt?.image?.thumbnailUrl,
-  );
+  const imageUrl = receipt?.receiptId;
   const items = receipt?.ocrData?.extractedItems || [];
 
   return (
@@ -341,8 +329,8 @@ export default function ReceiptDetailScreen() {
                 padding={12}
                 style={{ marginBottom: 14 }}
               >
-                <Image
-                  source={{ uri: imageUrl }}
+                <PrivateReceiptImage
+                  receiptId={imageUrl}
                   style={styles.fullImage}
                   resizeMode="contain"
                 />
