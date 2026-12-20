@@ -1,0 +1,1010 @@
+import React, { useMemo } from 'react';
+import { StyleSheet, Platform } from 'react-native';
+import { useTheme } from '../../../providers/ThemeProvider';
+
+// ============================================================
+// Styles (Unified, Fully Themed)
+// ============================================================
+export const useStyles = () => {
+  const theme = useTheme();
+  return useMemo(
+    () =>
+      StyleSheet.create({
+        container: { flex: 1, backgroundColor: 'transparent' },
+        contentBody: { flex: 1, width: '100%', minWidth: 0 },
+        webDesktopContent: { flex: 1, width: '100%', minWidth: 0 },
+        hoverLift: { transform: [{ translateY: -2 }] },
+        webGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 16 },
+        webGridItem: {
+          width: 'auto',
+          minWidth: 320,
+          flexGrow: 1,
+          flexBasis: 320,
+          flexShrink: 0,
+        },
+        desktopLayout: {
+          flexDirection: 'row',
+          width: '95%',
+          maxWidth: 1600,
+          alignSelf: 'center',
+          height: '100%',
+          gap: 24,
+          paddingTop: 24,
+        },
+        desktopSidebar: { width: 260, flexShrink: 0, paddingLeft: 12 },
+        // Desktop Left Navigation
+        desktopNavCard: {
+          borderRadius: 24,
+          padding: 10,
+          marginTop: 8,
+          borderWidth: 1,
+          borderColor: theme.isDark
+            ? 'rgba(255,255,255,0.08)'
+            : 'rgba(0,0,0,0.06)',
+          backgroundColor: theme.isDark
+            ? 'rgba(255,255,255,0.03)'
+            : 'rgba(255,255,255,0.6)',
+        },
+        desktopNavHeader: {
+          paddingHorizontal: 12,
+          paddingTop: 8,
+          paddingBottom: 6,
+        },
+        desktopNavSectionTitle: {
+          fontSize: 10,
+          fontWeight: '800',
+          letterSpacing: 1.2,
+          textTransform: 'uppercase',
+        },
+        desktopNavItems: {
+          gap: 4,
+        },
+        desktopNavItem: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          paddingVertical: 10,
+          paddingHorizontal: 12,
+          borderRadius: 14,
+          position: 'relative',
+          borderWidth: 1,
+          borderColor: 'transparent',
+          ...Platform.select({
+            web: {
+              cursor: 'pointer',
+              transition: 'all 0.15s ease',
+            } as any,
+          }),
+        },
+        desktopNavItemActive: {
+          // dynamic border & bg
+        },
+        activeTabPill: {
+          position: 'absolute',
+          left: 0,
+          top: 10,
+          bottom: 10,
+          width: 3.5,
+          borderTopRightRadius: 3,
+          borderBottomRightRadius: 3,
+        },
+        desktopNavIconWrap: {
+          width: 34,
+          height: 34,
+          borderRadius: 10,
+          alignItems: 'center',
+          justifyContent: 'center',
+          marginRight: 12,
+        },
+        desktopNavLabel: {
+          fontSize: 14,
+          flex: 1,
+        },
+        desktopNavBadge: {
+          paddingHorizontal: 8,
+          paddingVertical: 2,
+          borderRadius: 10,
+          marginLeft: 8,
+        },
+        desktopNavBadgeText: {
+          fontSize: 11,
+          fontWeight: '700',
+        },
+        desktopSidebarAddBtn: {
+          marginTop: 12,
+          borderRadius: 14,
+          overflow: 'hidden',
+          ...Platform.select({
+            web: {
+              cursor: 'pointer',
+            } as any,
+          }),
+        },
+        desktopSidebarAddGradient: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'center',
+          paddingVertical: 11,
+          paddingHorizontal: 16,
+          gap: 8,
+        },
+        desktopSidebarAddText: {
+          color: '#FFFFFF',
+          fontSize: 13,
+          fontWeight: '700',
+        },
+        desktopMainContent: {
+          flex: 1,
+          height: '100%',
+          minWidth: 0,
+          overflow: Platform.OS === 'web' ? 'hidden' : 'visible',
+        },
+        desktopSummary: {
+          width: 320,
+          flexShrink: 0,
+          gap: 20,
+          paddingRight: 12,
+          marginTop: -8,
+        },
+        verticalTabBtn: {
+          paddingVertical: 14,
+          paddingHorizontal: 16,
+          borderRadius: 12,
+          flexDirection: 'row',
+          alignItems: 'center',
+        },
+        verticalTabText: { fontSize: 15, fontWeight: '700' },
+        verticalTabTextActive: { fontWeight: '900' },
+        verticalTabActiveBg: { backgroundColor: 'transparent' },
+        verticalTabIndicator: {
+          position: 'absolute',
+          left: 0,
+          top: 12,
+          bottom: 12,
+          width: 3,
+          borderTopRightRadius: 3,
+          borderBottomRightRadius: 3,
+        },
+        headerWrapper: { paddingHorizontal: 20 },
+        headerTopRow: {
+          flexDirection: 'row',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+        },
+        iconBtn: {
+          width: 36,
+          height: 36,
+          borderRadius: 18,
+          alignItems: 'center',
+          justifyContent: 'center',
+        },
+        headerRight: { flexDirection: 'row', alignItems: 'center' },
+        cinematicHeaderText: { marginTop: 24, marginBottom: 16 },
+        tripTitle: { fontSize: 28, fontWeight: '900', letterSpacing: -0.5 },
+        tripSubtitle: { fontSize: 13, fontWeight: '600', marginTop: 4 },
+        tabsContainer: { borderBottomWidth: 0, paddingVertical: 8 },
+        tabsScroll: { paddingHorizontal: 20, gap: 8 },
+        tabBtn: {
+          paddingHorizontal: 16,
+          paddingVertical: 8,
+          borderRadius: 16,
+          borderWidth: 1,
+          borderColor: 'transparent',
+        },
+        tabBtnActive: { borderColor: 'transparent' },
+        tabBtnHovered: { opacity: 0.8 },
+        tabText: { fontSize: 13, fontWeight: '700' },
+        tabTextActive: { fontWeight: '800' },
+        tabContent: { paddingHorizontal: 16, paddingTop: 16 },
+        sectionHeader: {
+          fontSize: 15,
+          fontWeight: '800',
+          marginBottom: 12,
+          letterSpacing: -0.2,
+          textShadowColor: theme.isDark
+            ? 'rgba(0, 0, 0, 0.65)'
+            : 'rgba(255, 255, 255, 0.8)',
+          textShadowOffset: { width: 0, height: 1 },
+          textShadowRadius: 2,
+        },
+        actionsRow: { gap: 12, marginBottom: 24, paddingHorizontal: 4 },
+        actionBtn: { alignItems: 'center', gap: 6 },
+        actionIconWrap: {
+          width: 56,
+          height: 56,
+          borderRadius: 18,
+          alignItems: 'center',
+          justifyContent: 'center',
+          borderWidth: 1,
+          borderColor: theme.isDark
+            ? 'rgba(255,255,255,0.14)'
+            : 'rgba(0,0,0,0.08)',
+          backgroundColor: theme.isDark
+            ? 'rgba(15,23,42,0.65)'
+            : 'rgba(255,255,255,0.75)',
+          ...theme.shadows.sm,
+        },
+        actionText: {
+          fontSize: 11,
+          fontWeight: '700',
+          textAlign: 'center',
+          paddingHorizontal: 6,
+          paddingVertical: 2,
+          borderRadius: 8,
+          backgroundColor: theme.isDark
+            ? 'rgba(0,0,0,0.40)'
+            : 'rgba(255,255,255,0.65)',
+          overflow: 'hidden',
+        },
+        progressCard: {
+          padding: 20,
+          borderRadius: 24,
+          borderWidth: 1,
+          borderColor: 'rgba(255,255,255,0.08)',
+        },
+        progressRow: { flexDirection: 'row', alignItems: 'center' },
+        progressCircle: {
+          width: 72,
+          height: 72,
+          borderRadius: 36,
+          borderWidth: 6,
+          alignItems: 'center',
+          justifyContent: 'center',
+          marginRight: 16,
+        },
+        progressCircleText: { fontSize: 16, fontWeight: '800' },
+        progressDetails: { flex: 1 },
+        progressAmount: { fontSize: 22, fontWeight: '900' },
+        progressSubtext: { fontSize: 11, fontWeight: '600', marginBottom: 8 },
+        progressBarBg: { height: 6, borderRadius: 3, overflow: 'hidden' },
+        progressBarFill: { height: '100%', borderRadius: 3 },
+
+        // Overview Tab: Quick Grid
+        // Rectangular KPI Cards (Matching Finance Center)
+        kpiCardsRow: {
+          flexDirection: 'row',
+          gap: 10,
+        },
+        rectangularKpiCard: {
+          width: 175,
+          minWidth: 175,
+          minHeight: 78,
+          borderRadius: 18,
+          paddingVertical: 10,
+          paddingHorizontal: 13,
+          borderWidth: 1,
+          borderColor: theme.isDark
+            ? 'rgba(255,255,255,0.08)'
+            : 'rgba(0,0,0,0.05)',
+          justifyContent: 'space-between',
+        },
+        rightKpiGrid: {
+          flexDirection: 'row',
+          flexWrap: 'wrap',
+          gap: 10,
+          justifyContent: 'space-between',
+        },
+        rightKpiCard: {
+          flexBasis: '48%',
+          minHeight: 78,
+          borderRadius: 16,
+          paddingVertical: 9,
+          paddingHorizontal: 12,
+          borderWidth: 1,
+          borderColor: theme.isDark
+            ? 'rgba(255,255,255,0.08)'
+            : 'rgba(0,0,0,0.05)',
+          justifyContent: 'space-between',
+        },
+        kpiHeaderRow: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 6,
+          marginBottom: 4,
+        },
+        kpiIconWrap: {
+          width: 22,
+          height: 22,
+          borderRadius: 6,
+          alignItems: 'center',
+          justifyContent: 'center',
+        },
+        kpiBadgePill: {
+          paddingHorizontal: 5,
+          paddingVertical: 1.5,
+          borderRadius: 6,
+          borderWidth: 1,
+        },
+        kpiBadgeText: {
+          fontSize: 8.5,
+          fontWeight: '800',
+          letterSpacing: 0.5,
+        },
+        kpiValue: {
+          fontSize: 18,
+          fontWeight: '900',
+          letterSpacing: -0.4,
+        },
+        kpiSub: {
+          fontSize: 10,
+          fontWeight: '500',
+          marginTop: 1,
+        },
+        quickGrid: {
+          flexDirection: 'row',
+          flexWrap: 'wrap',
+          gap: 10,
+          justifyContent: 'space-between',
+        },
+        quickStatBox: {
+          width: 105,
+          minWidth: 105,
+          padding: 12,
+          borderRadius: 16,
+          alignItems: 'center',
+          borderWidth: 1,
+          borderColor: 'rgba(255,255,255,0.06)',
+        },
+        quickStatIcon: { fontSize: 18, marginBottom: 6 },
+        quickStatValue: { fontSize: 14, fontWeight: '800' },
+        quickStatLabel: {
+          fontSize: 10,
+          fontWeight: '600',
+          marginTop: 2,
+          textAlign: 'center',
+        },
+        overviewStopsCard: {
+          padding: 16,
+          borderRadius: 24,
+          borderWidth: 1,
+          borderColor: 'rgba(255,255,255,0.06)',
+        },
+        stopSummaryRow: {
+          flexDirection: 'row',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          paddingVertical: 12,
+          borderBottomWidth: 1,
+          borderBottomColor: 'rgba(255,255,255,0.06)',
+        },
+        stopSummaryLeft: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 12,
+          flex: 1,
+        },
+        stopSummaryIconBox: {
+          width: 36,
+          height: 36,
+          borderRadius: 12,
+          alignItems: 'center',
+          justifyContent: 'center',
+        },
+        stopSummaryEmoji: { fontSize: 16 },
+        stopSummaryName: { fontSize: 14, fontWeight: '800' },
+        stopSummaryCount: { fontSize: 11, fontWeight: '600', marginTop: 2 },
+        stopSummaryRight: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 8,
+        },
+        stopSummaryAmount: { fontSize: 13, fontWeight: '800' },
+        healthDot: { width: 8, height: 8, borderRadius: 4 },
+        addStopBtnOutline: {
+          marginTop: 8,
+          paddingVertical: 14,
+          borderRadius: 12,
+          borderWidth: 1,
+          borderColor: 'rgba(255,255,255,0.1)',
+          alignItems: 'center',
+        },
+        addStopBtnText: { fontSize: 12, fontWeight: '700' },
+        stopsList: {
+          flexDirection: 'row',
+          flexWrap: 'wrap',
+          gap: 20,
+          justifyContent: 'flex-start',
+        },
+        stopCard: { borderRadius: 16, overflow: 'hidden' },
+        stopCardBg: { flex: 1 },
+        stopCardGradient: { ...StyleSheet.absoluteFill },
+        stopCardContent: {
+          padding: 16,
+          justifyContent: 'space-between',
+          flex: 1,
+        },
+        stopCardTopRow: {
+          flexDirection: 'row',
+          alignItems: 'flex-start',
+          gap: 10,
+          marginBottom: 'auto',
+        },
+        stopCardNumberBadge: {
+          width: 26,
+          height: 26,
+          borderRadius: 13,
+          backgroundColor: 'rgba(255,255,255,0.9)',
+          alignItems: 'center',
+          justifyContent: 'center',
+          flexShrink: 0,
+        },
+        stopCardNumberText: {
+          color: '#020617',
+          fontWeight: '900',
+          fontSize: 11,
+        },
+        stopCardTitle: {
+          fontSize: 17,
+          fontWeight: '900',
+          color: '#FFF',
+          ...Platform.select({
+            web: {
+              textShadow: '1px 1px 3px rgba(0,0,0,0.7)',
+            } as any,
+            default: {
+              textShadowColor: 'rgba(0,0,0,0.7)',
+              textShadowOffset: { width: 1, height: 1 },
+              textShadowRadius: 3,
+            },
+          }),
+        },
+        stopCardDates: {
+          fontSize: 11,
+          fontWeight: '700',
+          color: 'rgba(255,255,255,0.75)',
+          marginTop: 2,
+        },
+        stopCardBottomRow: { gap: 8 },
+        stopStatsRow: { flexDirection: 'row', gap: 12 },
+        stopStatLabel: {
+          fontSize: 9,
+          fontWeight: '700',
+          color: 'rgba(255,255,255,0.6)',
+          textTransform: 'uppercase',
+          letterSpacing: 0.5,
+        },
+        stopStatValue: {
+          fontSize: 15,
+          fontWeight: '800',
+          color: '#FFF',
+          marginTop: 2,
+        },
+        stopProgressRow: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 8,
+          marginTop: 4,
+        },
+        stopProgressBarBg: {
+          flex: 1,
+          height: 4,
+          borderRadius: 2,
+          overflow: 'hidden',
+        },
+        stopProgressBarFill: { height: '100%', borderRadius: 2 },
+        stopProgressText: {
+          fontSize: 10,
+          fontWeight: '800',
+          minWidth: 28,
+          textAlign: 'right',
+        },
+        stopsHeaderRow: {
+          flexDirection: 'row',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          marginBottom: 16,
+        },
+        stopsHeaderLeft: { fontSize: 15, fontWeight: '800' },
+        stopsHeaderRight: { fontSize: 15, fontWeight: '800' },
+        addStopDashedBtn: {
+          paddingVertical: 16,
+          borderRadius: 16,
+          borderWidth: 1.5,
+          borderStyle: 'dashed',
+          alignItems: 'center',
+          marginTop: 8,
+        },
+        addStopDashedBtnText: { fontSize: 13, fontWeight: '700' },
+        addStopBtn: {
+          paddingVertical: 16,
+          borderRadius: 16,
+          borderWidth: 1,
+          borderStyle: 'dashed',
+          alignItems: 'center',
+          marginTop: 8,
+        },
+        addStopText: { fontSize: 13, fontWeight: '700' },
+        emptyState: { alignItems: 'center', padding: 40, borderRadius: 24 },
+        emptyEmoji: { fontSize: 48, marginBottom: 16 },
+        emptyTitle: { fontSize: 20, fontWeight: '800', marginBottom: 8 },
+        emptyText: { fontSize: 13, textAlign: 'center', marginBottom: 24 },
+        primaryButton: {
+          paddingHorizontal: 24,
+          paddingVertical: 14,
+          borderRadius: 16,
+        },
+        primaryButtonText: { color: '#FFF', fontSize: 14, fontWeight: '800' },
+        membersCard: {
+          padding: 16,
+          borderRadius: 24,
+          borderWidth: 1,
+          marginBottom: 24,
+        },
+        divider: { height: 1, marginVertical: 8 },
+        memberCard: {
+          padding: 16,
+          borderRadius: 24,
+          borderWidth: 1,
+          borderColor: 'rgba(255,255,255,0.06)',
+        },
+        memberCardTop: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          marginBottom: 16,
+        },
+        memberCardAvatarWrap: {
+          width: 44,
+          height: 44,
+          borderRadius: 22,
+          marginRight: 12,
+          overflow: 'hidden',
+        },
+        memberAvatarImg: { width: '100%', height: '100%' },
+        memberAvatar: {
+          width: '100%',
+          height: '100%',
+          alignItems: 'center',
+          justifyContent: 'center',
+        },
+        memberInitial: { fontSize: 16, fontWeight: '800' },
+        memberCardInfo: { flex: 1 },
+        memberName: { fontSize: 16, fontWeight: '800' },
+        memberRole: {
+          fontSize: 12,
+          textTransform: 'capitalize',
+          fontWeight: '600',
+        },
+        memberBalanceText: { fontSize: 15, fontWeight: '900' },
+        memberBalanceLabel: {
+          fontSize: 11,
+          fontWeight: '600',
+          textAlign: 'right',
+        },
+        memberCardBottom: {
+          flexDirection: 'row',
+          justifyContent: 'space-between',
+        },
+        memberStatLabel: { fontSize: 11, fontWeight: '600', marginBottom: 4 },
+        memberStatValue: { fontSize: 16, fontWeight: '800' },
+        requestRow: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          paddingVertical: 8,
+        },
+        requestAvatar: {
+          width: 36,
+          height: 36,
+          borderRadius: 18,
+          alignItems: 'center',
+          justifyContent: 'center',
+          marginRight: 12,
+        },
+        requestAvatarText: { fontSize: 14, fontWeight: '800' },
+        requestName: { fontSize: 13, fontWeight: '700' },
+        requestSub: { fontSize: 11 },
+        reqBtn: { paddingHorizontal: 16, paddingVertical: 8, borderRadius: 12 },
+        reqBtnText: { color: '#FFF', fontSize: 11, fontWeight: '800' },
+
+        inviteLabel: { fontSize: 11, fontWeight: '600', marginBottom: 2 },
+        inviteCode: { fontSize: 24, fontWeight: '900', letterSpacing: 2 },
+        inviteShareBtn: {
+          width: 44,
+          height: 44,
+          borderRadius: 22,
+          alignItems: 'center',
+          justifyContent: 'center',
+        },
+
+        searchWrap: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          paddingHorizontal: 16,
+          borderRadius: 16,
+          borderWidth: 1,
+          borderColor: 'rgba(255,255,255,0.06)',
+        },
+        searchInput: {
+          flex: 1,
+          height: 50,
+          fontSize: 14,
+          ...(Platform.OS === 'web' ? { outlineStyle: 'none' } : {}),
+        } as any,
+        searchResultCard: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          padding: 12,
+          borderRadius: 16,
+          borderWidth: 1,
+          borderColor: 'rgba(255,255,255,0.06)',
+        },
+
+        // FAB
+        fab: {
+          position: 'absolute',
+          right: 24,
+          width: 56,
+          height: 56,
+          borderRadius: 28,
+          alignItems: 'center',
+          justifyContent: 'center',
+          overflow: 'hidden',
+          ...Platform.select({
+            ios: {
+              shadowOffset: { width: 0, height: 8 },
+              shadowOpacity: 0.4,
+              shadowRadius: 12,
+            },
+            android: { elevation: 8 },
+          }),
+        },
+
+        // Cinematic Mobile Hero Banner
+        cinematicHeroWrapper: {
+          width: '100%',
+          minHeight: 230,
+          backgroundColor: '#0F172A',
+          borderBottomLeftRadius: 28,
+          borderBottomRightRadius: 28,
+          overflow: 'hidden',
+        },
+        cinematicHeroBg: {
+          width: '100%',
+          minHeight: 230,
+          justifyContent: 'space-between',
+        },
+        heroTopBar: {
+          flexDirection: 'row',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          paddingHorizontal: 16,
+          zIndex: 10,
+        },
+        heroGlassIconBtn: {
+          width: 38,
+          height: 38,
+          borderRadius: 19,
+          backgroundColor: 'rgba(15,23,42,0.72)',
+          borderWidth: 1,
+          borderColor: 'rgba(255,255,255,0.28)',
+          alignItems: 'center',
+          justifyContent: 'center',
+        },
+        heroTopCenter: {
+          flexDirection: 'row',
+          alignItems: 'center',
+        },
+        heroStatusBadge: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 6,
+          paddingHorizontal: 10,
+          paddingVertical: 4,
+          borderRadius: 20,
+          borderWidth: 1,
+          borderColor: 'rgba(255,255,255,0.15)',
+        },
+        heroStatusDot: {
+          width: 6,
+          height: 6,
+          borderRadius: 3,
+        },
+        heroStatusText: {
+          fontSize: 11,
+          fontWeight: '800',
+        },
+        heroBottomContent: {
+          paddingHorizontal: 20,
+          paddingBottom: 18,
+        },
+        heroTripTitle: {
+          fontSize: 26,
+          fontWeight: '900',
+          color: '#FFFFFF',
+          letterSpacing: -0.5,
+          marginBottom: 4,
+        },
+        heroSubtitleRow: {
+          flexDirection: 'row',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: 8,
+        },
+        heroTripDates: {
+          fontSize: 12,
+          fontWeight: '600',
+          color: 'rgba(255,255,255,0.85)',
+        },
+
+        // 5 Quick Action Floating Buttons
+        quickActionsBar: {
+          flexDirection: 'row',
+          justifyContent: 'space-around',
+          alignItems: 'center',
+          marginBottom: 20,
+          paddingHorizontal: 8,
+        },
+        quickActionCircleBtn: {
+          alignItems: 'center',
+          gap: 6,
+        },
+        quickActionCircleIcon: {
+          width: 52,
+          height: 52,
+          borderRadius: 26,
+          borderWidth: 1,
+          alignItems: 'center',
+          justifyContent: 'center',
+          ...Platform.select({
+            ios: {
+              shadowColor: '#000',
+              shadowOffset: { width: 0, height: 4 },
+              shadowOpacity: 0.1,
+              shadowRadius: 8,
+            },
+            android: { elevation: 3 },
+          }),
+        },
+        quickActionCircleLabel: {
+          fontSize: 11,
+          fontWeight: '700',
+        },
+
+        // Clean Trip Summary Card
+        cleanSummaryCard: {
+          borderRadius: 24,
+          padding: 18,
+          borderWidth: 1,
+          borderColor: 'rgba(255,255,255,0.08)',
+          marginBottom: 20,
+        },
+        cleanSummaryHeader: {
+          flexDirection: 'row',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          marginBottom: 12,
+        },
+        cleanSummaryTitle: {
+          fontSize: 16,
+          fontWeight: '900',
+        },
+        cleanSummaryBadge: {
+          paddingHorizontal: 8,
+          paddingVertical: 3,
+          borderRadius: 8,
+        },
+        cleanSummaryBadgeText: {
+          fontSize: 11,
+          fontWeight: '800',
+        },
+        cleanSummaryAmountsRow: {
+          flexDirection: 'row',
+          justifyContent: 'space-between',
+          alignItems: 'flex-end',
+          marginBottom: 12,
+        },
+        cleanSummaryAmountLabel: {
+          fontSize: 11,
+          fontWeight: '700',
+          textTransform: 'uppercase',
+          letterSpacing: 0.5,
+          marginBottom: 3,
+        },
+        cleanSummaryAmountValue: {
+          fontSize: 24,
+          fontWeight: '900',
+          letterSpacing: -0.5,
+        },
+        cleanSummaryBudgetVal: {
+          fontSize: 18,
+          fontWeight: '800',
+        },
+        cleanProgressBarBg: {
+          height: 6,
+          borderRadius: 3,
+          backgroundColor: 'rgba(255,255,255,0.1)',
+          overflow: 'hidden',
+          marginBottom: 8,
+        },
+        cleanProgressBarFill: {
+          height: '100%',
+          borderRadius: 3,
+        },
+        cleanProgressFooter: {
+          flexDirection: 'row',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+        },
+        cleanProgressSubtext: {
+          fontSize: 11,
+          fontWeight: '600',
+        },
+        cleanProgressRemaining: {
+          fontSize: 11,
+          fontWeight: '800',
+        },
+
+        // Recent Expenses Section
+        sectionHeaderRow: {
+          flexDirection: 'row',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          marginBottom: 12,
+          paddingHorizontal: 4,
+        },
+        sectionHeaderTitle: {
+          fontSize: 16,
+          fontWeight: '900',
+          letterSpacing: -0.3,
+        },
+        sectionHeaderAction: {
+          fontSize: 13,
+          fontWeight: '700',
+        },
+        recentExpensesList: {
+          gap: 8,
+        },
+        recentExpenseRow: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          padding: 12,
+          borderRadius: 18,
+          borderWidth: 1,
+          gap: 12,
+        },
+        recentExpenseIconBox: {
+          width: 42,
+          height: 42,
+          borderRadius: 14,
+          alignItems: 'center',
+          justifyContent: 'center',
+        },
+        recentExpenseInfo: {
+          flex: 1,
+        },
+        recentExpenseTitle: {
+          fontSize: 14,
+          fontWeight: '800',
+        },
+        recentExpenseSub: {
+          fontSize: 11,
+          marginTop: 2,
+        },
+        recentExpenseAmount: {
+          fontSize: 14,
+          fontWeight: '900',
+        },
+        emptyExpenseMiniCard: {
+          padding: 20,
+          borderRadius: 20,
+          borderWidth: 1,
+          borderColor: 'rgba(255,255,255,0.08)',
+          alignItems: 'center',
+          gap: 10,
+        },
+        emptyExpenseMiniText: {
+          fontSize: 13,
+          textAlign: 'center',
+          lineHeight: 18,
+        },
+        miniAddExpenseBtn: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 6,
+          paddingHorizontal: 16,
+          paddingVertical: 9,
+          borderRadius: 12,
+        },
+        miniAddExpenseBtnText: {
+          color: '#FFFFFF',
+          fontSize: 12,
+          fontWeight: '800',
+        },
+
+        // Destinations Highlight
+        stopsHighlightCard: {
+          padding: 14,
+          borderRadius: 20,
+          borderWidth: 1,
+          borderColor: 'rgba(255,255,255,0.08)',
+          marginBottom: 24,
+        },
+        stopsHighlightContent: {
+          flexDirection: 'row',
+          alignItems: 'center',
+        },
+        stopsHighlightThumb: {
+          width: 48,
+          height: 48,
+          borderRadius: 14,
+        },
+        stopsHighlightName: {
+          fontSize: 15,
+          fontWeight: '800',
+        },
+        stopsHighlightSub: {
+          fontSize: 11,
+          marginTop: 2,
+        },
+        stopsHighlightBadge: {
+          paddingHorizontal: 10,
+          paddingVertical: 4,
+          borderRadius: 12,
+        },
+        stopsHighlightBadgeText: {
+          fontSize: 11,
+          fontWeight: '800',
+        },
+        stopsHighlightEmpty: {
+          alignItems: 'center',
+          paddingVertical: 8,
+        },
+
+        // More Actions Modal Sheet
+        moreModalOverlay: {
+          flex: 1,
+          backgroundColor: 'rgba(0,0,0,0.65)',
+          justifyContent: 'flex-end',
+        },
+        moreModalSheet: {
+          borderTopLeftRadius: 28,
+          borderTopRightRadius: 28,
+          borderWidth: 1,
+          padding: 22,
+          paddingBottom: 40,
+        },
+        moreModalHeader: {
+          flexDirection: 'row',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          marginBottom: 20,
+        },
+        moreModalTitle: {
+          fontSize: 17,
+          fontWeight: '900',
+        },
+        moreModalCloseBtn: {
+          width: 32,
+          height: 32,
+          borderRadius: 16,
+          alignItems: 'center',
+          justifyContent: 'center',
+        },
+        moreModalGrid: {
+          flexDirection: 'row',
+          flexWrap: 'wrap',
+          gap: 12,
+          justifyContent: 'space-between',
+        },
+        moreModalItem: {
+          width: '22%',
+          minWidth: 70,
+          alignItems: 'center',
+          gap: 6,
+          marginBottom: 10,
+        },
+        moreModalIconWrap: {
+          width: 50,
+          height: 50,
+          borderRadius: 18,
+          alignItems: 'center',
+          justifyContent: 'center',
+        },
+        moreModalLabel: {
+          fontSize: 11,
+          fontWeight: '700',
+          textAlign: 'center',
+        },
+      }),
+    [theme],
+  );
+};
