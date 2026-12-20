@@ -4,6 +4,7 @@ import {
   useQueryClient,
   useInfiniteQuery,
 } from '@tanstack/react-query';
+import { getSessionEpoch } from '../db/sessionEpoch';
 import { tripsApi } from '../services/api';
 import { queryKeys } from './queryKeys';
 import { ITrip } from '../types/trip.types';
@@ -142,20 +143,33 @@ export function useTrip(tripId: string) {
   return useQuery({
     queryKey: queryKeys.trips.detail(tripId),
     queryFn: async () => {
+      const epoch = getSessionEpoch();
       const canonicalId = await tripRepository.getCanonicalTripId(tripId);
+      if (epoch !== getSessionEpoch()) return null;
       const targetId = canonicalId || tripId;
       try {
         const response = await tripsApi.getTrip(targetId);
+        if (epoch !== getSessionEpoch()) return null;
         if (response.data?.trip) {
           await tripRepository
             .reconcileServerTrips([response.data.trip])
             .catch(() => {});
         }
-        return response.data?.trip;
-      } catch {
+        return epoch === getSessionEpoch()
+          ? (response.data?.trip ?? null)
+          : null;
+      } catch (error: any) {
+        if (epoch !== getSessionEpoch()) return null;
+        const status =
+          error?.statusCode ?? error?.response?.status ?? error?.status;
+        // Server denial or removal must evict a previously successful detail.
+        if ([401, 403, 404, 410].includes(status)) return null;
+        if (!isTransientOfflineError(error)) throw error;
         let local = await tripRepository.getLocalTripById(targetId);
+        if (epoch !== getSessionEpoch()) return null;
         if (!local && canonicalId) {
           local = await tripRepository.getLocalTripById(tripId);
+          if (epoch !== getSessionEpoch()) return null;
         }
         if (local?.rawJson) {
           try {
@@ -177,6 +191,7 @@ export function useTrip(tripId: string) {
         }
         if (!local) return null;
         const members = await tripRepository.getLocalTripMembers(local.id);
+        if (epoch !== getSessionEpoch()) return null;
         return {
           _id: local.id,
           title: local.title,

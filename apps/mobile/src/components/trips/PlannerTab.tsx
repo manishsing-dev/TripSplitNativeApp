@@ -50,6 +50,7 @@ import {
   useTripReminders,
   useCreateBudgetReminder,
 } from '../../hooks/useReminders';
+import { useTrip } from '../../hooks/useTrips';
 import { useResponsive } from '../../hooks/useResponsive';
 import {
   useTravelPlan,
@@ -614,11 +615,7 @@ export default function PlannerTab({
   const { isAdFree } = useAds();
 
   // ─── Data Queries ──────────────────────────────────────────────
-  const { data: tripRes } = useQuery({
-    queryKey: ['trip', tripId],
-    queryFn: () => tripsApi.getTrip(tripId),
-  });
-  const trip = (tripRes?.data as any)?.trip || (tripRes?.data as any);
+  const { data: trip } = useTrip(tripId);
 
   const { data: plan, isLoading, refetch } = useTravelPlan(tripId);
   const budgetCurrency = plan?.budgetOverview?.currency;
