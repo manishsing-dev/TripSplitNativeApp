@@ -1,4 +1,4 @@
-import { getSessionEpoch } from '../db/sessionEpoch';
+import { getSessionEpoch, onSyncAccountChange } from '../db/sessionEpoch';
 import { getLocalDatabase } from '../db';
 import { toMajorUnits, toMinorUnits } from '../utils/money/money';
 import { useQuery } from '@tanstack/react-query';
@@ -211,6 +211,88 @@ type OfflineDashboardPayload = Awaited<
   ReturnType<typeof buildOfflineDashboardData>
 >;
 
+const OFFLINE_SNAPSHOT_TTL_MS = 2000;
+const offlineSnapshotCache = new Map<
+  string,
+  {
+    epoch: number;
+    createdAt: number;
+    promise: Promise<OfflineDashboardPayload>;
+  }
+>();
+let accountResetBound = false;
+
+export function clearOfflineDashboardSnapshotCache(): void {
+  offlineSnapshotCache.clear();
+}
+
+function getOfflineSnapshotKey(
+  epoch: number,
+  filters: DashboardQueryParams = {},
+): string {
+  const user = useAuthStore.getState().user;
+  const userIds = [
+    user?._id,
+    user?.firebaseUid,
+    user && 'id' in user ? user.id : null,
+  ]
+    .filter((id): id is string => typeof id === 'string' && !!id)
+    .sort();
+  return JSON.stringify([
+    epoch,
+    userIds,
+    filters.tripId ?? '',
+    filters.tripStatus ?? '',
+    String(filters.type ?? 'default')
+      .trim()
+      .toLowerCase(),
+    String(filters.currency ?? '')
+      .trim()
+      .toUpperCase(),
+    String(filters.startDate ?? ''),
+    String(filters.endDate ?? ''),
+  ]);
+}
+
+function getOfflineDashboardSnapshot(
+  epoch: number,
+  filters?: DashboardQueryParams,
+): Promise<OfflineDashboardPayload> {
+  if (!accountResetBound && typeof onSyncAccountChange === 'function') {
+    accountResetBound = true;
+    onSyncAccountChange(() => {
+      offlineSnapshotCache.clear();
+    });
+  }
+  const now = Date.now();
+  const key = getOfflineSnapshotKey(epoch, filters);
+  const cached = offlineSnapshotCache.get(key);
+  if (
+    cached &&
+    cached.epoch === epoch &&
+    now - cached.createdAt < OFFLINE_SNAPSHOT_TTL_MS
+  ) {
+    return cached.promise;
+  }
+  // Evict stale entries before creating a fresh snapshot promise.
+  for (const [entryKey, entry] of offlineSnapshotCache) {
+    if (
+      entry.epoch !== epoch ||
+      now - entry.createdAt >= OFFLINE_SNAPSHOT_TTL_MS
+    ) {
+      offlineSnapshotCache.delete(entryKey);
+    }
+  }
+  const promise = buildOfflineDashboardData(epoch, filters);
+  offlineSnapshotCache.set(key, { epoch, createdAt: now, promise });
+  promise.catch(() => {
+    if (offlineSnapshotCache.get(key)?.promise === promise) {
+      offlineSnapshotCache.delete(key);
+    }
+  });
+  return promise;
+}
+
 async function fetchDashboardWithOfflineFallback<T>(
   filters: DashboardQueryParams | undefined,
   fetcher: () => Promise<T>,
@@ -224,7 +306,7 @@ async function fetchDashboardWithOfflineFallback<T>(
     if (epoch !== getSessionEpoch() || !isTransientOfflineError(error)) {
       throw error;
     }
-    const offline = await buildOfflineDashboardData(epoch, filters);
+    const offline = await getOfflineDashboardSnapshot(epoch, filters);
     const hasLocalData =
       offline.quickStats.totalTrips > 0 || offline.recentExpenses.length > 0;
     if (!hasLocalData) {

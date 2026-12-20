@@ -632,7 +632,10 @@ export function usePlanningProgress(tripId: string) {
   });
 }
 
-export function useUrgentChecklistItems(tripId: string) {
+export function useUrgentChecklistItems(
+  tripId: string,
+  options?: { enabled?: boolean },
+) {
   return useQuery({
     queryKey: [...queryKeys.trips.detail(tripId), 'urgentChecklist'],
     queryFn: async () => {
@@ -640,11 +643,14 @@ export function useUrgentChecklistItems(tripId: string) {
       const raw = (response as any)?.data ?? response;
       return Array.isArray(raw) ? raw : [];
     },
-    enabled: !!tripId,
+    enabled: !!tripId && (options?.enabled ?? true),
   });
 }
 
-export function useUpcomingFlights(tripId: string) {
+export function useUpcomingFlights(
+  tripId: string,
+  options?: { enabled?: boolean },
+) {
   return useQuery({
     queryKey: [...queryKeys.trips.detail(tripId), 'upcomingFlights'],
     queryFn: async () => {
@@ -652,11 +658,14 @@ export function useUpcomingFlights(tripId: string) {
       const raw = (response as any)?.data ?? response;
       return Array.isArray(raw) ? raw : [];
     },
-    enabled: !!tripId,
+    enabled: !!tripId && (options?.enabled ?? true),
   });
 }
 
-export function useExpiringDocuments(tripId: string) {
+export function useExpiringDocuments(
+  tripId: string,
+  options?: { enabled?: boolean },
+) {
   return useQuery({
     queryKey: [...queryKeys.trips.detail(tripId), 'expiringDocuments'],
     queryFn: async () => {
@@ -664,7 +673,7 @@ export function useExpiringDocuments(tripId: string) {
       const raw = (response as any)?.data ?? response;
       return Array.isArray(raw) ? raw : [];
     },
-    enabled: !!tripId,
+    enabled: !!tripId && (options?.enabled ?? true),
   });
 }
 

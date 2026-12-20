@@ -63,10 +63,127 @@ export function usePlannerWorkspace({
 
   const { isAdFree } = useAds();
 
-  // ─── Data Queries ──────────────────────────────────────────────
+  // ─── Data Queries (progressive section fetching) ───────────────
+  const [activeTab, setActiveTab] = useState(initialTab);
+
   const { data: trip } = useTrip(tripId);
 
-  const { data: plan, isLoading, refetch } = useTravelPlan(tripId);
+  const overviewQuery = useTravelPlan(tripId, {
+    sections: 'overview,budget',
+  });
+  const itineraryQuery = useTravelPlan(tripId, {
+    sections: 'itinerary',
+    enabled: activeTab === 'Itinerary',
+  });
+  const bookingsQuery = useTravelPlan(tripId, {
+    sections: 'flights,accommodations,transport',
+    enabled: activeTab === 'Bookings',
+  });
+  const packingQuery = useTravelPlan(tripId, {
+    sections: 'packing',
+    enabled: activeTab === 'Packing',
+  });
+  const checklistQuery = useTravelPlan(tripId, {
+    sections: 'checklist',
+    enabled: activeTab === 'Overview' || activeTab === 'Packing',
+  });
+  const documentsQuery = useTravelPlan(tripId, {
+    sections: 'documents',
+    enabled: activeTab === 'Documents',
+  });
+  const contactsQuery = useTravelPlan(tripId, {
+    sections: 'contacts',
+    enabled: activeTab === 'Contacts',
+  });
+
+  const plan = useMemo(() => {
+    const base = overviewQuery.data;
+    if (
+      !base &&
+      !itineraryQuery.data &&
+      !bookingsQuery.data &&
+      !packingQuery.data &&
+      !checklistQuery.data &&
+      !documentsQuery.data &&
+      !contactsQuery.data
+    ) {
+      return undefined;
+    }
+    return {
+      ...base,
+      ...(itineraryQuery.data?.itinerary !== undefined
+        ? { itinerary: itineraryQuery.data.itinerary }
+        : {}),
+      ...(bookingsQuery.data?.flightDetails !== undefined
+        ? { flightDetails: bookingsQuery.data.flightDetails }
+        : {}),
+      ...(bookingsQuery.data?.accommodationDetails !== undefined
+        ? { accommodationDetails: bookingsQuery.data.accommodationDetails }
+        : {}),
+      ...(bookingsQuery.data?.transportDetails !== undefined
+        ? { transportDetails: bookingsQuery.data.transportDetails }
+        : {}),
+      ...(packingQuery.data?.packingList !== undefined
+        ? { packingList: packingQuery.data.packingList }
+        : {}),
+      ...(checklistQuery.data?.checklist !== undefined
+        ? { checklist: checklistQuery.data.checklist }
+        : {}),
+      ...(documentsQuery.data?.documents !== undefined
+        ? { documents: documentsQuery.data.documents }
+        : {}),
+      ...(contactsQuery.data?.importantContacts !== undefined
+        ? { importantContacts: contactsQuery.data.importantContacts }
+        : {}),
+    } as typeof base;
+  }, [
+    overviewQuery.data,
+    itineraryQuery.data,
+    bookingsQuery.data,
+    packingQuery.data,
+    checklistQuery.data,
+    documentsQuery.data,
+    contactsQuery.data,
+  ]);
+
+  const isLoading =
+    overviewQuery.isLoading ||
+    (activeTab === 'Itinerary' && itineraryQuery.isLoading) ||
+    (activeTab === 'Bookings' && bookingsQuery.isLoading) ||
+    (activeTab === 'Packing' &&
+      (packingQuery.isLoading || checklistQuery.isLoading)) ||
+    (activeTab === 'Overview' && checklistQuery.isLoading) ||
+    (activeTab === 'Documents' && documentsQuery.isLoading) ||
+    (activeTab === 'Contacts' && contactsQuery.isLoading);
+
+  const refetchOverview = overviewQuery.refetch;
+  const refetchItinerary = itineraryQuery.refetch;
+  const refetchBookings = bookingsQuery.refetch;
+  const refetchPacking = packingQuery.refetch;
+  const refetchChecklist = checklistQuery.refetch;
+  const refetchDocuments = documentsQuery.refetch;
+  const refetchContacts = contactsQuery.refetch;
+
+  const refetch = useCallback(async () => {
+    const tasks: Promise<unknown>[] = [refetchOverview()];
+    if (activeTab === 'Itinerary') tasks.push(refetchItinerary());
+    else if (activeTab === 'Bookings') tasks.push(refetchBookings());
+    else if (activeTab === 'Packing')
+      tasks.push(refetchPacking(), refetchChecklist());
+    else if (activeTab === 'Overview') tasks.push(refetchChecklist());
+    else if (activeTab === 'Documents') tasks.push(refetchDocuments());
+    else if (activeTab === 'Contacts') tasks.push(refetchContacts());
+    await Promise.all(tasks);
+  }, [
+    activeTab,
+    refetchOverview,
+    refetchItinerary,
+    refetchBookings,
+    refetchPacking,
+    refetchChecklist,
+    refetchDocuments,
+    refetchContacts,
+  ]);
 
   const budgetCurrency = plan?.budgetOverview?.currency;
 
@@ -127,15 +244,19 @@ export function usePlannerWorkspace({
     isMutating,
   } = usePlanMutations(tripId);
 
-  const { data: urgentChecklist = [] } = useUrgentChecklistItems(tripId);
+  const { data: urgentChecklist = [] } = useUrgentChecklistItems(tripId, {
+    enabled: activeTab === 'Overview',
+  });
 
-  const { data: upcomingFlights = [] } = useUpcomingFlights(tripId);
+  const { data: upcomingFlights = [] } = useUpcomingFlights(tripId, {
+    enabled: activeTab === 'Overview',
+  });
 
-  const { data: expiringDocs = [] } = useExpiringDocuments(tripId);
+  const { data: expiringDocs = [] } = useExpiringDocuments(tripId, {
+    enabled: activeTab === 'Overview' || activeTab === 'Documents',
+  });
 
   const { mutate: createBudgetReminder } = useCreateBudgetReminder();
-
-  const [activeTab, setActiveTab] = useState(initialTab);
 
   const [wizardConfig, setWizardConfig] = useState<WizardConfig | null>(null);
 
