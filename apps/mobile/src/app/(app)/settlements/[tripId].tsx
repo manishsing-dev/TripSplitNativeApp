@@ -121,6 +121,12 @@ export default function SettlementScreen() {
     claimId: string;
   } | null>(null);
   const [rejectReason, setRejectReason] = useState('');
+  const [paymentClaim, setPaymentClaim] = useState<{
+    id: string;
+    recipient: string;
+    balance: number;
+  } | null>(null);
+  const [paymentAmount, setPaymentAmount] = useState('');
 
   // Premium Notice / Confirmation Modal
   const [noticeModal, setNoticeModal] = useState<{
@@ -398,37 +404,48 @@ export default function SettlementScreen() {
     const targetTxn = (transactions || []).find(
       (t: any) => String(t._id) === String(txnId),
     );
-    const toName = targetTxn?.toName || 'Recipient';
-    const amt = targetTxn
-      ? `${baseCurrency} ${Number(targetTxn.amountBase || 0).toFixed(2)}`
-      : '';
-    setNoticeModal({
-      visible: true,
-      type: 'confirm',
-      title: 'Send Payment Claim?',
-      message: `Record an offline payment${amt ? ` of ${amt}` : ''} to ${toName} (Cash / Bank Transfer). No money is transferred by Wakeru. The transfer stays awaiting confirmation until they accept.`,
-      primaryActionText: 'Send payment claim',
-      secondaryActionText: 'Cancel',
-      onPrimary: () => {
-        setNoticeModal(null);
-        setActiveTxnId(txnId);
-        setActiveAction('mark_paid');
-        haptics.selection();
-        settleSingle(
-          { tripId, transactionId: txnId },
-          {
-            onSettled: () => {
-              setActiveTxnId(null);
-              setActiveAction(null);
-            },
-            onSuccess: () => {
-              refreshData();
-            },
-          },
-        );
-      },
-      onSecondary: () => setNoticeModal(null),
+    if (!targetTxn) return;
+    setPaymentAmount('');
+    setPaymentClaim({
+      id: txnId,
+      recipient: targetTxn.toName || 'Recipient',
+      balance: targetTxn.amountBase,
     });
+  };
+
+  const submitPaymentClaim = () => {
+    if (!paymentClaim || activeAction === 'mark_paid') return;
+    const enteredAmount = paymentAmount.trim();
+    const partialAmount = enteredAmount ? Number(enteredAmount) : undefined;
+    if (
+      partialAmount !== undefined &&
+      (!/^\d+(?:\.\d+)?$/.test(enteredAmount) ||
+        !Number.isFinite(partialAmount) ||
+        partialAmount <= 0 ||
+        partialAmount > paymentClaim.balance)
+    ) {
+      showToast.info(
+        'Invalid payment amount',
+        'Enter a positive amount up to the outstanding balance.',
+      );
+      return;
+    }
+    setActiveTxnId(paymentClaim.id);
+    setActiveAction('mark_paid');
+    haptics.selection();
+    settleSingle(
+      { tripId, transactionId: paymentClaim.id, partialAmount },
+      {
+        onSettled: () => {
+          setActiveTxnId(null);
+          setActiveAction(null);
+        },
+        onSuccess: () => {
+          setPaymentClaim(null);
+          refreshData();
+        },
+      },
+    );
   };
 
   const handleConfirm = (txnId: string, claimId?: string) => {
@@ -1518,6 +1535,43 @@ export default function SettlementScreen() {
         </ScrollView>
       </BottomSheet>
 
+      <CenterDialog
+        visible={paymentClaim !== null}
+        onClose={() => setPaymentClaim(null)}
+        title="Send payment claim"
+        description={
+          paymentClaim
+            ? `Record a payment to ${paymentClaim.recipient}. The outstanding balance is ${formatCurrency(paymentClaim.balance, baseCurrency)}. The recipient must confirm receipt.`
+            : undefined
+        }
+        primaryAction={{
+          label: 'Send payment claim',
+          onPress: submitPaymentClaim,
+          disabled: activeAction === 'mark_paid',
+        }}
+        secondaryAction={{
+          label: 'Cancel',
+          onPress: () => setPaymentClaim(null),
+        }}
+        testID="settlement-payment-claim"
+      >
+        <TextInput
+          accessibilityLabel={`Payment amount (${baseCurrency})`}
+          placeholder="Leave blank for the full balance"
+          placeholderTextColor={theme.colors.textTertiary}
+          keyboardType="decimal-pad"
+          value={paymentAmount}
+          onChangeText={setPaymentAmount}
+          style={[
+            styles.reasonInput,
+            {
+              color: theme.colors.textPrimary,
+              borderColor: theme.colors.border,
+            },
+          ]}
+        />
+      </CenterDialog>
+
       {/* NOTICE / CONFIRMATION DIALOG */}
       <CenterDialog
         visible={!!noticeModal?.visible}
@@ -1719,6 +1773,20 @@ function BentoPaymentCard({
             {type === 'pay' ? '−' : '+'}
             {formatCurrency(txn.amountBase, txn.baseCurrency || baseCurrency)}
           </Text>
+          {txn.claimedAmountBase !== undefined && isInitiated ? (
+            <Text
+              style={[
+                styles.payerActionSub,
+                { color: theme.colors.textSecondary },
+              ]}
+            >
+              Claim:{' '}
+              {formatCurrency(
+                txn.claimedAmountBase,
+                txn.baseCurrency || baseCurrency,
+              )}
+            </Text>
+          ) : null}
 
           {breakdown.length > 0 && (
             <View

@@ -47,6 +47,7 @@ import { Business } from '../../../types/local.types';
 import { appAlert } from '../../../utils/dialog';
 import { haptics } from '../../../utils/haptics';
 import { resolveMediaUri } from '../../../utils/formatters';
+import { getBusinessSpotlightPicks } from '../../../utils/businessSelectors';
 import {
   CATEGORY_GROUPS,
   ExploreCityPicker,
@@ -440,13 +441,10 @@ export default function ExploreScreen() {
   }, [activeMode, refetchNearby, refetchDest]);
 
   // Spotlight Picks (Curated > 4.5 rating)
-  const spotlightPicks = useMemo(() => {
-    return activeList
-      .filter(
-        b => (b.rating || 0) >= 4.5 && b.verificationStatus === 'VERIFIED',
-      )
-      .slice(0, 5);
-  }, [activeList]);
+  const spotlightPicks = useMemo(
+    () => getBusinessSpotlightPicks(activeList),
+    [activeList],
+  );
 
   // Key extractor
   const keyExtractor = useCallback((item: Business, index: number) => {

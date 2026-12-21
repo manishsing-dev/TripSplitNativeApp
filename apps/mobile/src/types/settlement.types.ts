@@ -8,6 +8,7 @@ export interface ISettlementTransaction {
   to: string;
   toName: string;
   amountBase: number;
+  claimedAmountBase?: number;
   baseCurrency: string;
   status: PaymentStatus;
   upiDeepLink?: string;

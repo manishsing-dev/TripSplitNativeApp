@@ -37,8 +37,11 @@ export const expensesApi = {
 
   getExpense: async (
     expenseId: string,
+    signal?: AbortSignal,
   ): Promise<ApiResponse<{ expense: IExpense }>> => {
-    return apiClient.get(`/expenses/${expenseId}`);
+    return apiClient.get(`/expenses/${encodeURIComponent(expenseId)}`, {
+      signal,
+    });
   },
 
   updateExpense: async (

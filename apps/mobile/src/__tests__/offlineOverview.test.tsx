@@ -6,6 +6,11 @@ import { networkStateService } from '../services/network/networkState';
 import { SyncStatusIndicator } from '../components/ui/SyncStatusIndicator';
 import { syncQueue } from '../sync/syncQueue';
 import { syncEngine } from '../sync/syncEngine';
+import { expensesApi } from '../services/api/expenses.api';
+
+jest.mock('../services/api/expenses.api', () => ({
+  expensesApi: { getExpense: jest.fn() },
+}));
 
 jest.mock('../sync/syncQueue', () => ({
   syncQueue: {
@@ -151,6 +156,24 @@ it('displays conflict summary safely and requires confirmation before discarding
     screen.getByText(/Financial item — verify live trip balances/),
   ).toBeTruthy();
 
+  const getExpense = jest.mocked(expensesApi.getExpense);
+  getExpense.mockRejectedValueOnce(new Error('Forbidden'));
+  fireEvent.press(screen.getByText('Compare server copy'));
+  await waitFor(() =>
+    expect(screen.getByText(/Server copy unavailable/)).toBeTruthy(),
+  );
+  getExpense.mockResolvedValueOnce({
+    data: { expense: { _id: 'exp-1', title: 'Taxi from station' } },
+  } as Awaited<ReturnType<typeof expensesApi.getExpense>>);
+  fireEvent.press(screen.getByText('Compare server copy'));
+  await waitFor(() =>
+    expect(
+      screen.getByText('Title: Local Airport Taxi · Server Taxi from station'),
+    ).toBeTruthy(),
+  );
+  expect(getExpense).toHaveBeenCalledWith('exp-1', expect.anything());
+  expect(retryConflict).not.toHaveBeenCalled();
+
   fireEvent.press(screen.getByText('Discard local draft'));
   expect(discardConflict).not.toHaveBeenCalled();
   expect(
@@ -168,6 +191,44 @@ it('displays conflict summary safely and requires confirmation before discarding
   });
   expect(discardConflict).toHaveBeenCalledWith('q-1');
   expect(syncEngine.sync).toHaveBeenCalledWith('trip-1', false);
+});
+
+it('aborts an expense comparison and hides late server data after account switch', async () => {
+  getConflicts.mockResolvedValue([
+    {
+      id: 'q-private',
+      clientOperationId: 'op-private',
+      entityType: 'expense',
+      entityId: 'exp-private',
+      operationType: 'UPDATE',
+      payloadJson: '{"title":"Private local draft"}',
+      retryCount: 0,
+      status: 'CONFLICT',
+      createdAt: '2026-12-20T09:00:00Z',
+    },
+  ]);
+  type ExpenseReply = Awaited<ReturnType<typeof expensesApi.getExpense>>;
+  let finish!: (value: ExpenseReply) => void;
+  const getExpense = jest.mocked(expensesApi.getExpense);
+  getExpense.mockReturnValueOnce(
+    new Promise(resolve => {
+      finish = resolve;
+    }),
+  );
+  const screen = render(<SyncStatusIndicator />);
+  fireEvent.press(screen.getByLabelText(/2 changes need review/));
+  fireEvent.press(await screen.findByText('Compare server copy'));
+  const signal = getExpense.mock.calls.at(-1)?.[1];
+  await act(async () => {
+    bindSyncAccount('comparison-other-account');
+    finish({
+      data: { expense: { _id: 'exp-private', title: 'Private server title' } },
+    } as ExpenseReply);
+  });
+  expect(signal?.aborted).toBe(true);
+  expect(
+    screen.queryByText(/Private server title|Private local draft/),
+  ).toBeNull();
 });
 
 it('retries a single conflict item explicitly when online', async () => {

@@ -100,10 +100,11 @@ export const settlementsApi = {
     tripId: string,
     transactionId: string,
     idempotencyKey?: string,
+    partialAmount?: number,
   ): Promise<ApiResponse<{ transaction: any; settlement: ISettlement }>> => {
     return apiClient.post(
       `/settlements/trip/${tripId}/transactions/${transactionId}/settle`,
-      undefined,
+      partialAmount === undefined ? undefined : { partialAmount },
       idempotencyKey
         ? { headers: { 'Idempotency-Key': idempotencyKey } }
         : undefined,

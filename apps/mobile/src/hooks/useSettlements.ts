@@ -231,10 +231,7 @@ export function useConfirmPayment() {
     },
     onSuccess: (data: any, { tripId }) => {
       invalidateSettlementRelatedQueries(queryClient, tripId);
-      showToast.success(
-        'Payment Confirmed! 🎉',
-        'Transfer confirmed and balance settled.',
-      );
+      showToast.success('Payment Confirmed! 🎉', 'Payment receipt recorded.');
       if (data?.notificationStatus === 'FAILED') {
         showToast.info(
           'Notification Queued',
@@ -281,10 +278,7 @@ export function useConfirmTransaction() {
     },
     onSuccess: (data: any, { tripId }) => {
       invalidateSettlementRelatedQueries(queryClient, tripId);
-      showToast.success(
-        'Payment Confirmed! 🎉',
-        'Transfer confirmed and balance settled.',
-      );
+      showToast.success('Payment Confirmed! 🎉', 'Payment receipt recorded.');
       if (data?.notificationStatus === 'FAILED') {
         showToast.info(
           'Notification Queued',
@@ -392,11 +386,18 @@ export function useSettleSingle() {
     mutationFn: async ({
       tripId,
       transactionId,
+      partialAmount,
     }: {
       tripId: string;
       transactionId: string;
+      partialAmount?: number;
     }) => {
-      const response = await settlementsApi.settleSingle(tripId, transactionId);
+      const response = await settlementsApi.settleSingle(
+        tripId,
+        transactionId,
+        undefined,
+        partialAmount,
+      );
       return response.data;
     },
     onSuccess: (data: any, { tripId }) => {

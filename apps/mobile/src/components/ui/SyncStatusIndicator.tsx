@@ -17,6 +17,7 @@ import { useTheme } from '../../providers/ThemeProvider';
 import { syncQueue } from '../../sync/syncQueue';
 import { getSessionEpoch, onSyncAccountChange } from '../../db/sessionEpoch';
 import type { LocalSyncQueueItem } from '../../db/database.interface';
+import { expensesApi } from '../../services/api/expenses.api';
 import AppIcon from '../common/AppIcon';
 
 function summarizeConflictPayload(payloadJson: string): string | null {
@@ -78,6 +79,12 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
     null,
   );
   const [busyConflictId, setBusyConflictId] = useState<string | null>(null);
+  const [comparison, setComparison] = useState<{
+    id: string;
+    fields?: Array<{ label: string; local: string; server: string }>;
+    unavailable?: boolean;
+  } | null>(null);
+  const comparisonRequest = useRef<AbortController | null>(null);
   const conflicts = groups
     .filter(g => g.status === 'CONFLICT')
     .reduce((n, g) => n + g.count, 0);
@@ -90,6 +97,8 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
     (retryable || queueUnavailable || syncState === 'ERROR');
   useEffect(() => {
     return onSyncAccountChange(() => {
+      comparisonRequest.current?.abort();
+      setComparison(null);
       setConflictItems([]);
       setConfirmingDiscardId(null);
       setConflictNotice(null);
@@ -97,6 +106,58 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
       setDetails(false);
     });
   }, []);
+  useEffect(() => {
+    if (!details || !isOnline) {
+      comparisonRequest.current?.abort();
+      setComparison(null);
+    }
+    return () => {
+      comparisonRequest.current?.abort();
+    };
+  }, [details, isOnline]);
+
+  const compareExpense = async (item: LocalSyncQueueItem) => {
+    comparisonRequest.current?.abort();
+    const request = new AbortController();
+    comparisonRequest.current = request;
+    const epoch = getSessionEpoch();
+    setComparison({ id: item.id });
+    try {
+      const local = JSON.parse(item.payloadJson) as Record<string, unknown>;
+      const response = await expensesApi.getExpense(
+        item.entityId,
+        request.signal,
+      );
+      const expense = response.data?.expense;
+      if (request.signal.aborted || epoch !== getSessionEpoch()) return;
+      if (
+        !expense ||
+        expense._id !== item.entityId ||
+        (item.parentId && expense.tripId !== item.parentId)
+      ) {
+        setComparison({ id: item.id, unavailable: true });
+        return;
+      }
+      const fields = (['title', 'category'] as const).flatMap(key => {
+        const draftValue = local?.[key];
+        const serverValue = expense[key];
+        return typeof draftValue === 'string' && typeof serverValue === 'string'
+          ? [
+              {
+                label: key === 'title' ? 'Title' : 'Category',
+                local: draftValue.slice(0, 160),
+                server: serverValue.slice(0, 160),
+              },
+            ]
+          : [];
+      });
+      setComparison({ id: item.id, fields });
+    } catch {
+      if (!request.signal.aborted && epoch === getSessionEpoch()) {
+        setComparison({ id: item.id, unavailable: true });
+      }
+    }
+  };
   useEffect(() => {
     if (!details || conflicts === 0 || queueUnavailable) {
       setConflictItems([]);
@@ -416,6 +477,49 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
                         Financial item — verify live trip balances before
                         retrying or discarding.
                       </Text>
+                    )}
+                    {item.entityType === 'expense' &&
+                      item.operationType === 'UPDATE' &&
+                      isOnline && (
+                        <TouchableOpacity
+                          accessibilityRole="button"
+                          disabled={
+                            isBusy ||
+                            (comparison?.id === item.id &&
+                              !comparison.fields &&
+                              !comparison.unavailable)
+                          }
+                          style={styles.conflictButton}
+                          onPress={() => {
+                            void compareExpense(item);
+                          }}
+                        >
+                          <Text style={{ color: theme.colors.info }}>
+                            Compare server copy
+                          </Text>
+                        </TouchableOpacity>
+                      )}
+                    {comparison?.id === item.id && (
+                      <View accessibilityLiveRegion="polite">
+                        {comparison.fields?.map(field => (
+                          <Text
+                            key={field.label}
+                            style={{ color: theme.colors.textPrimary }}
+                          >
+                            {field.label}: Local {field.local} · Server{' '}
+                            {field.server}
+                          </Text>
+                        ))}
+                        {!comparison.fields?.length && (
+                          <Text style={{ color: theme.colors.textSecondary }}>
+                            {comparison.unavailable
+                              ? 'Server copy unavailable. Check your access and try again.'
+                              : comparison.fields
+                                ? 'No comparable title or category in this change.'
+                                : 'Fetching server copy…'}
+                          </Text>
+                        )}
+                      </View>
                     )}
                     {isConfirming ? (
                       <View style={styles.conflictActions}>

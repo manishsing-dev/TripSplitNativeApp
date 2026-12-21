@@ -13,7 +13,10 @@ import { localVendorApi } from '../services/api/local/vendor.api';
 import { localAdminApi } from '../services/api/local/admin.api';
 import { masterAdminApi } from '../services/api/local/master.api';
 import { subscriptionApi } from '../services/api/subscription.api';
-import { getBusinessCounts } from '../utils/businessSelectors';
+import {
+  getBusinessCounts,
+  getBusinessSpotlightPicks,
+} from '../utils/businessSelectors';
 
 jest.mock('../utils/storage', () => ({
   storage: {
@@ -26,6 +29,18 @@ jest.mock('../utils/storage', () => ({
 }));
 
 describe('Backend API sync, 304 ETag cache & contract alignment', () => {
+  it('selects the same verified Spotlight listings for both API status casings', () => {
+    const listings = [
+      { id: 'lowercase', rating: 4.5, verificationStatus: 'verified' },
+      { id: 'uppercase', rating: 4.6, verificationStatus: 'VERIFIED' },
+      { id: 'pending', rating: 5, verificationStatus: 'pending' },
+      { id: 'low-rating', rating: 4.4, verificationStatus: 'verified' },
+    ] as const;
+    expect(getBusinessSpotlightPicks(listings).map(item => item.id)).toEqual([
+      'lowercase',
+      'uppercase',
+    ]);
+  });
   beforeEach(() => {
     clearApiResponseCache();
     jest.restoreAllMocks();

@@ -37,6 +37,10 @@ export function useTripChat(tripId: string, operationId: () => string) {
           );
           if (generation.current !== current) return;
           setSession({ uid: data.uid, canSend: data.canSend });
+          if (!data.canSend) {
+            pending.current = null;
+            setDraft('');
+          }
         }
         const { data } = await apiClient.get<Reply<Page>>(
           url + (before ? '?before=' + encodeURIComponent(before) : ''),
@@ -45,8 +49,16 @@ export function useTripChat(tripId: string, operationId: () => string) {
         const page = [...data.messages].reverse();
         setMessages(old => (before ? [...page, ...old] : page));
         setCursor(data.nextCursor);
-      } catch {
+      } catch (loadError) {
         if (generation.current !== current) return;
+        if (
+          [401, 403, 404].includes(
+            (loadError as { statusCode?: number })?.statusCode ?? 0,
+          )
+        ) {
+          pending.current = null;
+          setDraft('');
+        }
         setSession(undefined);
         setMessages([]);
         setCursor(null);

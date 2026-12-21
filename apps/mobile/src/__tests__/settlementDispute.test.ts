@@ -20,6 +20,20 @@ test('ARCH-04 both settlement service paths share one implementation', () => {
   expect(coreReplaySettlement).toBe(replaySettlement);
 });
 
+test('WAK-36 forwards an explicit installment and preserves the full payment request', async () => {
+  const endpoint = '/settlements/trip/trip/transactions/tx/settle';
+  await settlementsApi.settleSingle('trip', 'tx', 'partial-1', 12.34);
+  expect(client.post).toHaveBeenLastCalledWith(
+    endpoint,
+    { partialAmount: 12.34 },
+    {
+      headers: { 'Idempotency-Key': 'partial-1' },
+    },
+  );
+  await settlementsApi.settleSingle('trip', 'tx');
+  expect(client.post).toHaveBeenLastCalledWith(endpoint, undefined, undefined);
+});
+
 test('WAK-36 / ARCH-04 sends default or supplied dispute reason and optional idempotency key on both paths', async () => {
   for (const api of [settlementsApi, coreSettlementsApi]) {
     for (const reason of [undefined, 'Amount differs']) {

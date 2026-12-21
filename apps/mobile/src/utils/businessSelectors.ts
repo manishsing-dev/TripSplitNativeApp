@@ -59,6 +59,18 @@ export function getBusinessStatusDisplay(
   };
 }
 
+export function getBusinessSpotlightPicks<T extends Partial<Business>>(
+  businesses: readonly T[],
+): T[] {
+  return businesses
+    .filter(
+      business =>
+        (business.rating ?? 0) >= 4.5 &&
+        getBusinessStatusDisplay(business).isVerified,
+    )
+    .slice(0, 5);
+}
+
 /**
  * Single source of truth for Business counts shared across list cards and Business Detail.
  * Prefers server-computed `business.counts` when present, falling back to live detail arrays.

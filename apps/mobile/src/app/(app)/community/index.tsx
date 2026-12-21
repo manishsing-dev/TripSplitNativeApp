@@ -86,6 +86,7 @@ export default function CommunityBlueprintsFeedScreen() {
   const { data, isLoading, isRefetching, refetch } =
     useCommunityBlueprints(queryFilters);
   const blueprints = data?.blueprints || [];
+  const hasFilters = Boolean(searchText.trim() || activeFilter !== 'all');
 
   return (
     <GlobalBackground>
@@ -251,6 +252,20 @@ export default function CommunityBlueprintsFeedScreen() {
                 Try clearing search filters or share one of your own Trips as
                 the first blueprint for this destination.
               </Text>
+              {hasFilters ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    setSearchText('');
+                    setActiveFilter('all');
+                  }}
+                  style={{ padding: 12 }}
+                >
+                  <Text style={{ color: colors.primary }}>
+                    Clear search and filters
+                  </Text>
+                </Pressable>
+              ) : null}
             </View>
           }
         />
