@@ -277,6 +277,27 @@ describe('Core Traveler Remaining API Contracts & Hooks', () => {
   });
 
   describe('Settlement History, Export & Retry APIs', () => {
+    it('WAK-36 recovers a failed history query with the confirmed installment', async () => {
+      const entry = { action: 'partial_payment_confirmed', amount: 12.34 };
+      jest
+        .spyOn(settlementsApi, 'getSettlementHistory')
+        .mockRejectedValueOnce(new Error('Unavailable'))
+        .mockResolvedValueOnce({ success: true, data: [entry] } as any);
+      const { result } = renderHook(
+        () => useSettlementHistory('fixture-trip'),
+        {
+          wrapper: createWrapper(),
+        },
+      );
+      await waitFor(() => expect(result.current.isError).toBe(true));
+      expect(result.current.data).toBeUndefined();
+      await act(async () => {
+        await result.current.refetch();
+      });
+      await waitFor(() => expect(result.current.data).toEqual([entry]));
+      expect(result.current.isError).toBe(false);
+    });
+
     it('wires useSettlementHistory, settlementsApi.exportSettlement, and useRetryPayment', async () => {
       jest.spyOn(settlementsApi, 'getSettlementHistory').mockResolvedValue({
         success: true,

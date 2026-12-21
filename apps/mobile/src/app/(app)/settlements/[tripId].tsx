@@ -141,8 +141,12 @@ export default function SettlementScreen() {
     onSecondary?: () => void;
   } | null>(null);
 
-  const { data: historyData, isLoading: isLoadingHistory } =
-    useSettlementHistory(tripId, { enabled: showHistory });
+  const {
+    data: historyData,
+    isLoading: isLoadingHistory,
+    isError: historyError,
+    refetch: retryHistory,
+  } = useSettlementHistory(tripId, { enabled: showHistory });
   const settlementHistory = useMemo(() => {
     if (Array.isArray(historyData)) return historyData;
     if (Array.isArray((historyData as any)?.data))
@@ -1364,7 +1368,11 @@ export default function SettlementScreen() {
         visible={showHistory}
         onClose={() => setShowHistory(false)}
         title="Settlement Timeline"
-        subtitle={`${settlementHistory.length} recorded audit events`}
+        subtitle={
+          isLoadingHistory || historyError
+            ? undefined
+            : `${settlementHistory.length} recorded audit events`
+        }
         snapPoints={['75%', '92%']}
         scrollable={false}
         testID="settlement-history-sheet"
@@ -1383,6 +1391,22 @@ export default function SettlementScreen() {
               <Text style={{ fontSize: 13, color: theme.colors.textSecondary }}>
                 Fetching event timeline...
               </Text>
+            </View>
+          ) : historyError ? (
+            <View style={styles.historyEmptyBox}>
+              <Text
+                accessibilityRole="alert"
+                style={{ color: theme.colors.textPrimary }}
+              >
+                Could not load settlement history.
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => retryHistory()}
+                hitSlop={12}
+              >
+                <Text style={{ color: theme.colors.accent }}>Retry</Text>
+              </Pressable>
             </View>
           ) : settlementHistory.length === 0 ? (
             <View style={styles.historyEmptyBox}>
@@ -1408,7 +1432,9 @@ export default function SettlementScreen() {
           ) : (
             <View style={styles.timelineList}>
               {settlementHistory.map((h: any, idx: number) => {
-                const isConfirmed = h.action === 'payment_confirmed';
+                const isPartial = h.action === 'partial_payment_confirmed';
+                const isConfirmed =
+                  h.action === 'payment_confirmed' || isPartial;
                 const isInitiated =
                   h.action === 'payment_initiated' ||
                   h.action === 'settle_all_initiated';
@@ -1460,7 +1486,9 @@ export default function SettlementScreen() {
                               ? 'Dispute Flagged'
                               : h.action === 'payment_reverted'
                                 ? 'Payment Reverted'
-                                : h.action;
+                                : isPartial
+                                  ? 'Partial Payment Confirmed'
+                                  : h.action;
 
                 return (
                   <View key={idx} style={styles.timelineItem}>
