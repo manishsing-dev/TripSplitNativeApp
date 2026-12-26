@@ -26,7 +26,16 @@ export const financeKeys = {
   bills: (params?: any) => [...financeKeys.all, 'bills', params] as const,
   goals: (params?: any) => [...financeKeys.all, 'goals', params] as const,
   debt: ['debt'] as const,
-  categories: ['categories'] as const,
+  categoriesRoot: ['finance', 'categories'] as const,
+  categories: (params?: { type?: 'income' | 'expense' }) =>
+    [
+      ...financeKeys.categoriesRoot,
+      params?.type ?? 'all',
+      getSessionEpoch(),
+    ] as const,
+  budgetCategoriesRoot: ['finance', 'budgetCategories'] as const,
+  budgetCategories: () =>
+    [...financeKeys.budgetCategoriesRoot, getSessionEpoch()] as const,
   tags: ['tags'] as const,
   monthlyReport: (month?: string) =>
     [...financeKeys.all, 'monthlyReport', month] as const,
@@ -284,6 +293,9 @@ export function useSetBudget() {
       queryClient.invalidateQueries({
         queryKey: financeKeys.budget({ month: variables.month }),
       });
+      queryClient.invalidateQueries({
+        queryKey: financeKeys.budgetCategoriesRoot,
+      });
     },
   });
 }
@@ -311,9 +323,13 @@ export function useDeleteBudget() {
 
 export function useBudgetCategories() {
   return useQuery({
-    queryKey: financeKeys.categories,
+    queryKey: financeKeys.budgetCategories(),
     queryFn: async () => {
+      const epoch = getSessionEpoch();
       const response = await financeApi.getBudgetCategories();
+      assertSessionEpoch(epoch);
+      if (response.success !== true || response.data == null)
+        throw new Error('Budget categories are unavailable.');
       return response.data;
     },
     staleTime: 10 * 60 * 1000,
@@ -557,9 +573,13 @@ export function useSettleDebt() {
 
 export function useCategories(params?: { type?: 'income' | 'expense' }) {
   return useQuery({
-    queryKey: financeKeys.categories,
+    queryKey: financeKeys.categories(params),
     queryFn: async () => {
+      const epoch = getSessionEpoch();
       const response = await financeApi.getCategories(params);
+      assertSessionEpoch(epoch);
+      if (response.success !== true || !Array.isArray(response.data))
+        throw new Error('Transaction categories are unavailable.');
       return response.data;
     },
     staleTime: 10 * 60 * 1000,
