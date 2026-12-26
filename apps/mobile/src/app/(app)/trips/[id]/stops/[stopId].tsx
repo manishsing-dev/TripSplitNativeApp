@@ -1,5 +1,5 @@
 // app/(app)/trips/[id]/stops/[stopId].tsx
-import React, { useState, useCallback, useMemo } from 'react';
+import React, { useState, useCallback, useMemo, useEffect } from 'react';
 import {
   View,
   Text,
@@ -33,6 +33,10 @@ import { useAuthStore } from '../../../../../stores/auth.store';
 import { appAlert, showConfirmDialog } from '../../../../../utils/dialog';
 import { haptics } from '../../../../../utils/haptics';
 import { showToast } from '../../../../../utils/toast';
+import {
+  parseStopRate,
+  reviewedStopRateDraft,
+} from '../../../../../utils/stopExchangeRate';
 import { getStopCoverImage } from '../../../../../utils/tripImage';
 import { useTheme } from '../../../../../providers/ThemeProvider';
 import { Badge } from '../../../../../components/ui/Badge';
@@ -142,7 +146,11 @@ function UpdateRateModal({
 }) {
   const theme = useTheme();
   const styles = useStyles();
-  const [newRate, setNewRate] = useState(currentRate.toString());
+  const [newRate, setNewRate] = useState('');
+  useEffect(() => {
+    if (visible)
+      setNewRate(reviewedStopRateDraft(currency, baseCurrency, currentRate));
+  }, [visible, currency, baseCurrency, currentRate]);
 
   if (!visible) return null;
 
@@ -195,7 +203,7 @@ function UpdateRateModal({
             value={newRate}
             onChangeText={setNewRate}
             keyboardType="decimal-pad"
-            placeholder={currentRate.toString()}
+            placeholder="Enter reviewed rate"
             placeholderTextColor={theme.colors.textTertiary}
           />
           <Text
@@ -205,7 +213,9 @@ function UpdateRateModal({
           </Text>
         </View>
         <Text style={[styles.rateHint, { color: theme.colors.textTertiary }]}>
-          Current active rate: {currentRate}
+          {currency !== baseCurrency && currentRate === 1
+            ? 'Stored parity is unverified. Enter the reviewed rate.'
+            : 'Current stored rate: ' + (currentRate ?? 'Unavailable')}
         </Text>
 
         <View style={styles.modalButtons}>
@@ -232,7 +242,17 @@ function UpdateRateModal({
               { backgroundColor: theme.colors.secondary },
               isPending && styles.modalSaveBtnDisabled,
             ]}
-            onPress={() => onSave(parseFloat(newRate) || currentRate)}
+            onPress={() => {
+              const rate = parseStopRate(currency, baseCurrency, newRate);
+              if (rate === null) {
+                showToast.warning(
+                  'Invalid exchange rate',
+                  'Review and enter the correct rate.',
+                );
+                return;
+              }
+              onSave(rate);
+            }}
             disabled={isPending}
             activeOpacity={0.8}
           >

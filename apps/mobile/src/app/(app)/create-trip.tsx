@@ -1,5 +1,5 @@
 // src/app/(app)/create-trip.tsx
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   View,
   Text,
@@ -48,6 +48,7 @@ import {
   getCurrencyInfo,
   getQuickBudgets,
 } from '../../constants/countries';
+import { parseStopRate } from '../../utils/stopExchangeRate';
 
 // ─── Types & Constants ───────────────────────────────────────
 type SplitMethod = 'equal' | 'percentage' | 'exact' | 'shares';
@@ -721,6 +722,15 @@ export default function CreateTripScreen() {
   // ── Destination & Planning-Time Location Pin State ──
   const [destinationLocation, setDestinationLocation] =
     useState<DestinationLocation | null>(null);
+  const initialStopCurrency =
+    destinationLocation?.currency || formData.baseCurrency;
+  const initialCurrencyPair = initialStopCurrency + ':' + formData.baseCurrency;
+  const [initialStopRate, setInitialStopRate] = useState({ pair: '', raw: '' });
+  const initialRateDraft =
+    initialStopRate.pair === initialCurrencyPair ? initialStopRate.raw : '';
+  useEffect(() => {
+    setInitialStopRate({ pair: initialCurrencyPair, raw: '' });
+  }, [initialCurrencyPair]);
   const [tempDestinationLocation, setTempDestinationLocation] = useState<{
     latitude: number;
     longitude: number;
@@ -984,15 +994,27 @@ export default function CreateTripScreen() {
         return;
       }
     }
+    const initialRate = parseStopRate(
+      initialStopCurrency,
+      formData.baseCurrency,
+      initialRateDraft,
+    );
+    if (initialRate === null) {
+      appAlert(
+        'Initial stop rate required',
+        'Enter the reviewed exchange rate for the destination and trip currencies.',
+      );
+      return;
+    }
     haptics.medium();
     setIsSubmitting(true);
 
     try {
       const initialStop = {
         name: destinationLocation?.name || formData.title.trim(),
-        currency: destinationLocation?.currency || formData.baseCurrency,
+        currency: initialStopCurrency,
         country: destinationLocation?.countryCode || undefined,
-        currentExchangeRate: 1.0,
+        currentExchangeRate: initialRate,
         startDate: formData.startDate.toISOString(),
         endDate: formData.endDate.toISOString(),
         location: destinationLocation
@@ -1829,6 +1851,46 @@ export default function CreateTripScreen() {
             </View>
           </Pressable>
         </View>
+
+        {initialStopCurrency !== formData.baseCurrency && (
+          <View style={screenStyles.fieldGroup}>
+            <Text
+              style={[
+                screenStyles.fieldLabel,
+                { color: theme.colors.textSecondary },
+              ]}
+            >
+              INITIAL DESTINATION EXCHANGE RATE
+            </Text>
+            <Text
+              style={{ color: theme.colors.textSecondary, marginBottom: 8 }}
+            >
+              1 {initialStopCurrency} = how many {formData.baseCurrency}? Enter
+              the reviewed rate (up to 8 decimals).
+            </Text>
+            <View
+              style={[
+                screenStyles.budgetInputContainer,
+                { backgroundColor: theme.colors.background },
+              ]}
+            >
+              <TextInput
+                accessibilityLabel="Initial destination exchange rate"
+                style={[
+                  screenStyles.budgetTextInput,
+                  { color: theme.colors.textPrimary },
+                ]}
+                keyboardType="decimal-pad"
+                placeholder="Enter rate"
+                placeholderTextColor={theme.colors.textTertiary}
+                value={initialRateDraft}
+                onChangeText={raw =>
+                  setInitialStopRate({ pair: initialCurrencyPair, raw })
+                }
+              />
+            </View>
+          </View>
+        )}
 
         {/* Estimated Budget Input */}
         <View style={screenStyles.fieldGroup}>

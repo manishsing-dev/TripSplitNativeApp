@@ -10,6 +10,7 @@ const getWidgetService = () =>
 import { generateUUID } from '../utils/uuid';
 import { toMinorUnits } from '../utils/money/money';
 import { ITrip, ITripMember } from '../types/trip.types';
+import { explicitStopRate } from '../utils/stopExchangeRate';
 
 const warn = (tag: string, e: unknown) =>
   console.warn(tag, e instanceof Error ? e.message : e);
@@ -188,12 +189,23 @@ export class TripRepository {
     autoSync: boolean = true,
     template?: string,
   ): Promise<LocalTrip & { clientOperationId: string }> {
+    const epoch = getSessionEpoch();
     if (__DEV__)
       console.log('[SYNC:TRIP_CREATE_START]', { title: input.title });
 
     const tripId = generateUUID();
     const clientOperationId = generateUUID();
     const currency = input.baseCurrency || 'INR';
+    const initialCurrency = input.initialStop?.currency ?? currency;
+    const initialRate = explicitStopRate(
+      initialCurrency,
+      currency,
+      input.initialStop?.currentExchangeRate,
+    );
+    if (initialRate === null)
+      throw new Error(
+        'Review the initial stop exchange rate before creating this trip',
+      );
     const totalBudgetMinor = input.totalBudget
       ? toMinorUnits(input.totalBudget, currency)
       : 0;
@@ -210,8 +222,8 @@ export class TripRepository {
             country: input.initialStop.country || '',
             startDate: input.startDate || now,
             endDate: input.endDate || now,
-            currency: input.initialStop.currency || currency,
-            currentExchangeRate: 1,
+            currency: initialCurrency,
+            currentExchangeRate: initialRate,
           }
         : {
             _id: generateUUID(),
@@ -303,8 +315,10 @@ export class TripRepository {
     // back so we never leave a PENDING trip that nothing will ever sync.
     try {
       await this.db.saveTrip(localTrip);
+      assertSessionEpoch(epoch);
       if (localMembersList.length > 0) {
         await this.db.saveTripMembers(tripId, localMembersList);
+        assertSessionEpoch(epoch);
       }
       if (__DEV__)
         console.log('[SYNC:TRIP_LOCAL_SAVE]', {
@@ -320,6 +334,7 @@ export class TripRepository {
         queuePayload,
         undefined,
       );
+      assertSessionEpoch(epoch);
       if (__DEV__)
         console.log('[SYNC:TRIP_QUEUE_INSERTED]', {
           clientOperationId,
@@ -327,13 +342,15 @@ export class TripRepository {
         });
     } catch (e) {
       warn('[SYNC:TRIP_CREATE_LOCAL_FAILED]', e);
-      await this.db.deleteTrip(tripId).catch(() => {});
+      if (epoch === getSessionEpoch())
+        await this.db.deleteTrip(tripId).catch(() => {});
       throw e;
     }
 
     await getWidgetService()
       .updateAllWidgets()
       .catch((e: unknown) => warn('[WIDGET:UPDATE_FAILED]', e));
+    assertSessionEpoch(epoch);
     if (autoSync) {
       getSyncEngine()
         .sync(tripId)
@@ -638,8 +655,20 @@ export class TripRepository {
     data: Record<string, any>,
     options: { enqueueSync?: boolean; autoSync?: boolean } = {},
   ): Promise<{ stop: any; clientOperationId: string }> {
+    const epoch = getSessionEpoch();
     const resolvedTripId = (await this.db.getCanonicalTripId(tripId)) || tripId;
+    assertSessionEpoch(epoch);
     const existing = await this.db.getTripById(resolvedTripId);
+    assertSessionEpoch(epoch);
+    if (!existing) throw new Error('Trip currency unavailable');
+    const stopCurrency = data.currency ?? existing.baseCurrency;
+    const stopRate = explicitStopRate(
+      stopCurrency,
+      existing.baseCurrency,
+      data.currentExchangeRate,
+    );
+    if (stopRate === null)
+      throw new Error('Review the stop exchange rate before saving');
     const localStopId = `stop_${generateUUID()}`;
     const clientOperationId = generateUUID();
     const now = new Date().toISOString();
@@ -649,8 +678,8 @@ export class TripRepository {
       id: localStopId,
       tripId: resolvedTripId,
       ...data,
-      currency: data.currency || existing?.baseCurrency || 'INR',
-      currentExchangeRate: data.currentExchangeRate ?? 1,
+      currency: stopCurrency,
+      currentExchangeRate: stopRate,
       createdAt: now,
       updatedAt: now,
     };
@@ -673,6 +702,7 @@ export class TripRepository {
         rawJson: JSON.stringify(parsed),
         updatedAt: now,
       });
+      assertSessionEpoch(epoch);
     }
 
     if (options.enqueueSync !== false) {
@@ -684,6 +714,7 @@ export class TripRepository {
         { ...data, tripId: resolvedTripId, clientOperationId },
         resolvedTripId,
       );
+      assertSessionEpoch(epoch);
       if (options.autoSync) {
         getSyncEngine()
           .sync(resolvedTripId)
@@ -798,34 +829,62 @@ export class TripRepository {
     data: Record<string, any>,
     options: { enqueueSync?: boolean } = {},
   ): Promise<any | null> {
+    const epoch = getSessionEpoch();
     const resolvedTripId = (await this.db.getCanonicalTripId(tripId)) || tripId;
+    assertSessionEpoch(epoch);
     const resolvedStopId = (await this.getCanonicalStopId(stopId)) || stopId;
+    assertSessionEpoch(epoch);
     const existing = await this.db.getTripById(resolvedTripId);
+    assertSessionEpoch(epoch);
     const now = new Date().toISOString();
     let updatedStop: any = null;
 
+    let parsed: any;
     if (existing?.rawJson) {
       try {
-        const parsed = JSON.parse(existing.rawJson);
-        const stops: any[] = Array.isArray(parsed?.stops) ? parsed.stops : [];
-        parsed.stops = stops.map(s => {
-          if (
-            s._id === stopId ||
-            s.id === stopId ||
-            s._id === resolvedStopId ||
-            s.id === resolvedStopId
-          ) {
-            updatedStop = { ...s, ...data, updatedAt: now };
-            return updatedStop;
-          }
-          return s;
-        });
-        await this.db.saveTrip({
-          id: resolvedTripId,
-          rawJson: JSON.stringify(parsed),
-          updatedAt: now,
-        });
+        parsed = JSON.parse(existing.rawJson);
       } catch {}
+    }
+    const stops: any[] = Array.isArray(parsed?.stops) ? parsed.stops : [];
+    const target = stops.find(
+      s =>
+        s._id === stopId ||
+        s.id === stopId ||
+        s._id === resolvedStopId ||
+        s.id === resolvedStopId,
+    );
+    if (target && existing) {
+      const currency = data.currency ?? target.currency;
+      const changedCurrency = currency !== target.currency;
+      const rateSupplied = data.currentExchangeRate !== undefined;
+      if (changedCurrency || rateSupplied) {
+        const rate = explicitStopRate(
+          currency,
+          existing.baseCurrency,
+          data.currentExchangeRate,
+        );
+        if (rate === null)
+          throw new Error('Review the stop exchange rate before saving');
+        updatedStop = {
+          ...target,
+          ...data,
+          currency,
+          currentExchangeRate: rate,
+          updatedAt: now,
+        };
+      } else {
+        // A notes-only edit must not reinterpret old currency or rate.
+        updatedStop = { ...target, ...data, updatedAt: now };
+      }
+      parsed.stops = stops.map(s => (s === target ? updatedStop : s));
+      await this.db.saveTrip({
+        id: resolvedTripId,
+        rawJson: JSON.stringify(parsed),
+        updatedAt: now,
+      });
+      assertSessionEpoch(epoch);
+    } else if (options.enqueueSync) {
+      throw new Error('Stop currency unavailable; refresh before editing');
     }
 
     if (options.enqueueSync) {
@@ -837,6 +896,7 @@ export class TripRepository {
         { ...data, tripId: resolvedTripId, stopId: resolvedStopId },
         resolvedTripId,
       );
+      assertSessionEpoch(epoch);
     }
 
     return updatedStop;

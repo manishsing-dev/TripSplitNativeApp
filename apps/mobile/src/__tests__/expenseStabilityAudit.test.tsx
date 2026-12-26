@@ -781,6 +781,81 @@ describe('TripSplit Stability, Validation & Sync Regression Suite', () => {
       spyMarkSyncing.mockRestore();
     });
 
+    it('requires an explicit foreign initial/added stop rate, preserves verified rate on local edits', async () => {
+      const db = new WebDatabaseAdapter(`tripsplit_fx_${fixture}.db`);
+      await db.clearUserData();
+      await db.initialize();
+      const repo = new TripRepository();
+      (repo as any).db = db;
+      await expect(
+        repo.createTripLocally(
+          {
+            title: 'Synthetic mixed',
+            baseCurrency: 'INR',
+            initialStop: { currency: 'IDR' },
+          },
+          false,
+        ),
+      ).rejects.toThrow('initial stop exchange rate');
+      const created = await repo.createTripLocally(
+        {
+          title: 'Synthetic mixed',
+          baseCurrency: 'INR',
+          initialStop: { currency: 'IDR', currentExchangeRate: 0.005 },
+        },
+        false,
+      );
+      expect(JSON.parse(created.rawJson!).stops[0]).toMatchObject({
+        currency: 'IDR',
+        currentExchangeRate: 0.005,
+      });
+      await expect(
+        repo.addStopLocally(created.id, {
+          currency: 'USD',
+          name: 'Foreign',
+        }),
+      ).rejects.toThrow('stop exchange rate');
+      await expect(
+        repo.addStopLocally(created.id, {
+          currency: 'INR',
+          name: 'Invalid same',
+          currentExchangeRate: 2,
+        }),
+      ).rejects.toThrow('stop exchange rate');
+      const { stop } = await repo.addStopLocally(
+        created.id,
+        {
+          currency: 'USD',
+          name: 'Foreign',
+          currentExchangeRate: 83.5,
+        },
+        { enqueueSync: false },
+      );
+      expect(stop.currentExchangeRate).toBe(83.5);
+      await expect(
+        repo.updateStopLocally(
+          created.id,
+          stop._id,
+          {
+            currency: 'JPY',
+          },
+          { enqueueSync: true },
+        ),
+      ).rejects.toThrow('stop exchange rate');
+      const unchanged = await repo.updateStopLocally(
+        created.id,
+        stop._id,
+        {
+          notes: 'Synthetic note',
+        },
+        { enqueueSync: false },
+      );
+      expect(unchanged).toMatchObject({
+        currency: 'USD',
+        currentExchangeRate: 83.5,
+      });
+    });
+
     it('syncs Stop CREATE before Expense CREATE, remaps temp stopId onto expense payload, and preserves cached stops on summary reconcile', async () => {
       const db = new WebDatabaseAdapter(`tripsplit_fixture${fixture}.db`);
       await db.clearUserData();

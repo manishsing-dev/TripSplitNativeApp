@@ -1,6 +1,7 @@
 import {
   nextStopRateDraft,
   parseStopRate,
+  reviewedStopRateDraft,
 } from '../../../../utils/stopExchangeRate';
 import GlobalLoader from '../../../../components/common/GlobalLoader';
 import AppIcon from '../../../../components/common/AppIcon';
@@ -142,9 +143,11 @@ export default function EditStopScreen() {
       if (stop.coverImage) setCoverImage(stop.coverImage);
       if (stop.currency) setCurrency(stop.currency);
       setExchangeRate(
-        stop.currentExchangeRate && stop.currentExchangeRate > 0
-          ? stop.currentExchangeRate.toString()
-          : '',
+        reviewedStopRateDraft(
+          stop.currency,
+          baseTripCurrency,
+          stop.currentExchangeRate,
+        ),
       );
       const b = stop.budgetBase ?? stop.budget;
       if (b !== undefined && b !== null) setBudget(b.toString());
@@ -158,7 +161,7 @@ export default function EditStopScreen() {
           formattedAddress: stop.location.formattedAddress || stop.name,
         });
     }
-  }, [stop]);
+  }, [stop, baseTripCurrency]);
 
   // UI State
   const [showStartDate, setShowStartDate] = useState(false);
