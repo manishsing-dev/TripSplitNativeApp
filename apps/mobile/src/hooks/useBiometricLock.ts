@@ -106,6 +106,9 @@ export function useBiometricLock(
           await SecureStorage.saveTokens({
             accessToken: result.session.accessToken,
             refreshToken: result.session.refreshToken,
+            ...(result.session.userId
+              ? { ownerId: result.session.userId }
+              : {}),
           });
         }
       }

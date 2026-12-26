@@ -7,6 +7,8 @@ import type {
   UserId,
 } from '@tripsplit/domain';
 import { HttpClient } from '@/core/network/HttpClient';
+import { assertSessionEpoch, getSessionEpoch } from '../../../db/sessionEpoch';
+import { readRefreshResponse } from '../../../services/api/refreshTokenContract';
 
 const userDtoSchema = z.object({
   _id: z.string().optional(),
@@ -65,21 +67,16 @@ function mapUser(user: z.infer<typeof userDtoSchema>): AuthenticatedUser {
 export function createAuthRepository(httpClient: HttpClient): AuthRepository {
   return {
     async refreshSession(refreshToken, signal) {
+      const epoch = getSessionEpoch();
       const response = await httpClient.request<unknown>({
         body: { refreshToken },
         method: 'POST',
         path: '/auth/refresh-token',
         signal,
       });
-      const result = z
-        .object({
-          data: tokenDtoSchema.optional(),
-          tokens: tokenDtoSchema.optional(),
-        })
-        .parse(response);
-      const tokens = result.data ?? result.tokens;
-      if (tokens === undefined)
-        throw new Error('The refresh response did not contain a token pair.');
+      assertSessionEpoch(epoch);
+      const tokens = readRefreshResponse(response);
+      if (!tokens) throw new Error('Invalid session refresh response');
       return mapTokens(tokens);
     },
     async signInWithGoogle(idToken, signal) {

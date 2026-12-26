@@ -775,7 +775,10 @@ class ApiClient {
           throw new Error('No valid token pair in response');
 
         assertApiSession(epoch);
-        await storage.saveTokens(newTokens);
+        await storage.saveTokens({
+          ...newTokens,
+          ...(tokens.ownerId ? { ownerId: tokens.ownerId } : {}),
+        });
         assertApiSession(epoch);
         try {
           getAuthStore().setState({ tokens: newTokens });
