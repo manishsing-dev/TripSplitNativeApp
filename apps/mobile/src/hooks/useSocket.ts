@@ -9,7 +9,13 @@ import { useThemeStore } from '../stores/theme.store';
 import { queryKeys } from './queryKeys';
 import { storage } from '../utils/storage';
 import { appLogger } from '../services/logger/appLogger';
-import { getSessionEpoch } from '../db/sessionEpoch';
+import {
+  getSessionEpoch,
+  hasSyncAccount,
+  onSyncAccountChange,
+} from '../db/sessionEpoch';
+import { onTripRevocation } from '../db/tripRevocation';
+import type { ITrip } from '../types/trip.types';
 
 // ============================================================
 // Dev-only safe logger
@@ -65,103 +71,290 @@ interface StopEvent {
 // Socket Hook
 // ============================================================
 
+type DesiredTrip = { id: string; routeId: string; epoch: number; proof: ITrip };
+
+function activeOwnTrip(proof: ITrip | undefined, tripId: string) {
+  const auth = useAuthStore.getState();
+  const user = auth.user;
+  const ids = new Set(
+    [user?._id, user?.firebaseUid, (user as any)?.id].filter(Boolean),
+  );
+  return (
+    auth.isAuthenticated &&
+    hasSyncAccount() &&
+    proof?._id === tripId &&
+    proof.members?.some(
+      member => member.isActive === true && ids.has(member.userId),
+    )
+  );
+}
+
 export function useSocket() {
   const socketRef = useRef<Socket | null>(null);
+  const desired = useRef(new Map<string, DesiredTrip>());
+  const deniedProofs = useRef(new Map<string, ITrip>());
+  const sent = useRef(new Set<string>());
+  const ownerEpoch = useRef(getSessionEpoch());
+  const connectionCycle = useRef(0);
+  const blockedToken = useRef<string | null>(null);
   const tokens = useAuthStore(s => s.tokens);
+  const signedIn = useAuthStore(s => s.isAuthenticated);
+  const accountId = useAuthStore(
+    s => s.user?._id || s.user?.firebaseUid || (s.user as any)?.id,
+  );
   const queryClient = useQueryClient();
 
-  // ============================================================
-  // Connect / Disconnect
-  // ============================================================
+  const currentSocket = useCallback(
+    (socket: Socket, epoch: number, token: string) =>
+      socketRef.current === socket &&
+      epoch === getSessionEpoch() &&
+      hasSyncAccount() &&
+      useAuthStore.getState().isAuthenticated &&
+      useAuthStore.getState().tokens?.accessToken === token &&
+      blockedToken.current !== token,
+    [],
+  );
+
+  const sendRoom = useCallback(
+    async (entry: DesiredTrip, socket: Socket, token: string) => {
+      const cycle = connectionCycle.current;
+      if (
+        !socket.connected ||
+        !currentSocket(socket, entry.epoch, token) ||
+        sent.current.has(entry.id)
+      )
+        return;
+      try {
+        // A durable revocation is enforced even before asking the server to join.
+        const { tripRepository } =
+          require('../repositories/trip.repository') as typeof import('../repositories/trip.repository');
+        const canonical = await tripRepository.getCanonicalTripId(entry.id);
+        if (canonical && canonical !== entry.id) return;
+      } catch (error: any) {
+        if (
+          error?.statusCode === 403 &&
+          desired.current.get(entry.id) === entry
+        ) {
+          desired.current.delete(entry.id);
+          deniedProofs.current.set(entry.id, entry.proof);
+        }
+        return;
+      }
+      if (
+        cycle !== connectionCycle.current ||
+        desired.current.get(entry.id) !== entry ||
+        !socket.connected ||
+        !currentSocket(socket, entry.epoch, token) ||
+        sent.current.has(entry.id) ||
+        !activeOwnTrip(entry.proof, entry.id)
+      )
+        return;
+      sent.current.add(entry.id);
+      socket.emit('subscribe:trip', entry.id);
+    },
+    [currentSocket],
+  );
+
+  useEffect(
+    () =>
+      onSyncAccountChange(() => {
+        ownerEpoch.current = getSessionEpoch();
+        desired.current.clear();
+        deniedProofs.current.clear();
+        sent.current.clear();
+        connectionCycle.current++;
+        const socket = socketRef.current;
+        socketRef.current = null;
+        socket?.removeAllListeners();
+        socket?.disconnect();
+      }),
+    [],
+  );
+
+  useEffect(
+    () =>
+      onTripRevocation(() => {
+        for (const [id, entry] of desired.current) {
+          const { tripRepository } =
+            require('../repositories/trip.repository') as typeof import('../repositories/trip.repository');
+          void tripRepository.getCanonicalTripId(id).catch((error: any) => {
+            if (
+              error?.statusCode !== 403 ||
+              entry.epoch !== getSessionEpoch() ||
+              desired.current.get(id) !== entry
+            )
+              return;
+            desired.current.delete(id);
+            deniedProofs.current.set(id, entry.proof);
+            sent.current.delete(id);
+            if (socketRef.current?.connected)
+              socketRef.current.emit('unsubscribe:trip', id);
+          });
+        }
+      }),
+    [],
+  );
 
   useEffect(() => {
-    if (!tokens?.accessToken) {
-      // Disconnect if logged out
-      if (socketRef.current) {
-        socketRef.current.disconnect();
-        socketRef.current = null;
-      }
+    const token = tokens?.accessToken;
+    if (
+      !token ||
+      !signedIn ||
+      !hasSyncAccount() ||
+      blockedToken.current === token
+    )
       return;
+    const epoch = getSessionEpoch();
+    if (ownerEpoch.current !== epoch) {
+      ownerEpoch.current = epoch;
+      desired.current.clear();
+      deniedProofs.current.clear();
+      sent.current.clear();
     }
-
-    // Keep existing connected socket auth token updated
-    if (socketRef.current) {
-      socketRef.current.auth = { token: tokens.accessToken };
-      if (socketRef.current.connected) return;
-    }
-
-    const socketUrl = config.API_URL.replace('/api/v1', '');
-
+    const socketUrl = config.API_URL.replace(/\/api\/v1\/?$/, '');
     const socket = io(socketUrl, {
-      auth: { token: tokens.accessToken },
+      auth: { token },
+      autoConnect: false,
       transports: ['websocket'],
       reconnection: true,
       reconnectionAttempts: 10,
       reconnectionDelay: 1000,
       reconnectionDelayMax: 10000,
     });
-
-    socket.on('connect', () => {
-      appLogger.info('SOCKET', `Connected (${socket.id}) -> ${socketUrl}`);
-    });
-
-    socket.on('disconnect', reason => {
-      appLogger.warn('SOCKET', `Disconnected (${reason})`);
-    });
-
-    socket.on('connect_error', async error => {
-      appLogger.warn('SOCKET', `Connect error: ${error.message}`, {
-        socketUrl,
-      });
-      if (
-        error.message.includes('Invalid authentication token') ||
-        error.message.includes('Authentication token required') ||
-        error.message.includes('jwt expired')
-      ) {
-        try {
-          const storedTokens = await storage.getTokens();
-          if (storedTokens?.refreshToken) {
-            const { authApi } = require('../services/api');
-            const refreshRes = await authApi.refreshToken(
-              storedTokens.refreshToken,
-            );
-            if (refreshRes.success && refreshRes.data) {
-              await storage.saveTokens(refreshRes.data);
-              useAuthStore.setState({ tokens: refreshRes.data });
-              if (socketRef.current) {
-                socketRef.current.auth = { token: refreshRes.data.accessToken };
-                socketRef.current.connect();
-              }
-            }
-          }
-        } catch (refreshErr) {
-          console.warn('Socket token auto-recovery failed:', refreshErr);
-        }
-      }
-    });
-
-    socket.on('reconnect', attemptNumber => {
-      logSocket('🔌 Socket reconnected after', attemptNumber, 'attempts');
-    });
-
     socketRef.current = socket;
+    sent.current.clear();
+    connectionCycle.current++;
 
-    return () => {
-      socket.disconnect();
-      socketRef.current = null;
+    const current = () => currentSocket(socket, epoch, token);
+    // Every event (including callbacks already queued before off/disconnect)
+    // must belong to the current socket, token and account epoch.
+    const on = (event: string, handler: (...args: any[]) => unknown) => {
+      socket.on(event, (...args: any[]) => {
+        if (!current()) return;
+        const control = [
+          'connect',
+          'disconnect',
+          'connect_error',
+          'session:invalidated',
+        ].includes(event);
+        if (!control && !socket.connected) return;
+        const eventCycle = connectionCycle.current;
+        const tripId = args[0]?.tripId;
+        const requiresTripAccess =
+          /^(expense:|settlement:|stop:|trip:(updated|member_|subscribed))/.test(
+            event,
+          );
+        if (requiresTripAccess && typeof tripId === 'string' && tripId) {
+          const { tripRepository } =
+            require('../repositories/trip.repository') as typeof import('../repositories/trip.repository');
+          void tripRepository
+            .getCanonicalTripId(tripId)
+            .then(() => {
+              if (
+                current() &&
+                socket.connected &&
+                eventCycle === connectionCycle.current &&
+                !deniedProofs.current.has(tripId)
+              )
+                void handler(...args);
+            })
+            .catch(() => {});
+          return;
+        }
+        void handler(...args);
+      });
     };
-  }, [tokens?.accessToken]);
 
-  // ============================================================
-  // Event Listeners — Invalidate React Query Cache
-  // ============================================================
+    on('connect', () => {
+      sent.current.clear();
+      connectionCycle.current++;
+      for (const entry of desired.current.values())
+        void sendRoom(entry, socket, token);
+      // No private replay: fetch current account-level state after reconnect.
+      void queryClient.invalidateQueries({ queryKey: ['notifications'] });
+      void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+    });
+    on('disconnect', () => {
+      sent.current.clear();
+      connectionCycle.current++;
+    });
 
-  useEffect(() => {
-    const socket = socketRef.current;
-    if (!socket) return;
+    let refreshPending = false;
+    const stopSession = (reason: 'expired' | 'revoked') => {
+      if (!current()) return;
+      blockedToken.current = token;
+      socket.disconnect();
+      sent.current.clear();
+      connectionCycle.current++;
+      if (reason !== 'expired' || refreshPending) return;
+      refreshPending = true;
+      // Only explicit expiry may refresh. The canonical HTTP client's
+      // existing single-flight and session guards own all credential writes.
+      const { apiClient } =
+        require('../services/api/client') as typeof import('../services/api/client');
+      void apiClient.refreshSocketSession(token, epoch).catch(() => {});
+    };
+    on('session:invalidated', (data: { reason?: string }) => {
+      if (data?.reason === 'expired') stopSession('expired');
+      else if (data?.reason === 'revoked') stopSession('revoked');
+    });
+    on('connect_error', (error: Error) => {
+      const message = String(error?.message || '').toLowerCase();
+      if (message.includes('jwt expired') || message.includes('token expired'))
+        stopSession('expired');
+      else if (
+        message.includes('invalid authentication token') ||
+        message.includes('authentication token required') ||
+        message.includes('session has expired') ||
+        message.includes('revoked') ||
+        message.includes('unauthorized')
+      )
+        stopSession('revoked');
+    });
+    on('trip:subscribed', (data: { tripId?: string }) => {
+      const id = data?.tripId;
+      const entry = id && desired.current.get(id);
+      if (!id || !entry || !sent.current.has(id)) return;
+      // Only server-acknowledged rooms are refreshed. HTTP reads also enforce membership.
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.trips.detail(entry.routeId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.trips.summary(id),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.trips.members(id),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.expenses.byTrip(id),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.settlements.detail(id),
+      });
+    });
+    on('trip:subscription_denied', (data: { tripId?: string }) => {
+      const id = data?.tripId;
+      const entry = id && desired.current.get(id);
+      if (!id || !entry) return;
+      desired.current.delete(id);
+      deniedProofs.current.set(id, entry.proof);
+      sent.current.delete(id);
+      // Evict the visible stale trip without treating a socket packet as
+      // reauthorization. A fresh member-guarded HTTP detail is required.
+      void queryClient.resetQueries({
+        queryKey: queryKeys.trips.detail(entry.routeId),
+      });
+      void queryClient.resetQueries({ queryKey: queryKeys.trips.summary(id) });
+      void queryClient.resetQueries({
+        queryKey: queryKeys.expenses.byTrip(id),
+      });
+      void queryClient.resetQueries({
+        queryKey: queryKeys.settlements.detail(id),
+      });
+    });
 
     // ── Expense Events ──────────────────────────────────────
-    socket.on('expense:added', (data: ExpenseEvent) => {
+    on('expense:added', (data: ExpenseEvent) => {
       logSocket('📩 expense:added', data.title);
       // Invalidate all expense-related queries
       queryClient.invalidateQueries({ queryKey: queryKeys.expenses.all });
@@ -188,7 +381,7 @@ export function useSocket() {
       queryClient.invalidateQueries({ queryKey: ['trips'] });
     });
 
-    socket.on('expense:updated', (data: ExpenseEvent) => {
+    on('expense:updated', (data: ExpenseEvent) => {
       logSocket('📩 expense:updated', data.title);
       queryClient.invalidateQueries({ queryKey: queryKeys.expenses.all });
       queryClient.invalidateQueries({
@@ -214,7 +407,7 @@ export function useSocket() {
       queryClient.invalidateQueries({ queryKey: ['trips'] });
     });
 
-    socket.on('expense:deleted', (data: ExpenseEvent) => {
+    on('expense:deleted', (data: ExpenseEvent) => {
       logSocket('📩 expense:deleted', data.title);
       queryClient.invalidateQueries({ queryKey: queryKeys.expenses.all });
       if (data.tripId) {
@@ -240,7 +433,7 @@ export function useSocket() {
       queryClient.invalidateQueries({ queryKey: ['trips'] });
     });
 
-    socket.on('expense:comment_added', (data: any) => {
+    on('expense:comment_added', (data: any) => {
       logSocket('📩 expense:comment_added', data.title, data.authorName);
       // Instantly refresh the specific expense's details to show the new comment
       queryClient.invalidateQueries({
@@ -252,7 +445,7 @@ export function useSocket() {
       // and if they are on the screen, they will see it pop up. We can just invalidate cache.
     });
 
-    socket.on('expense:comment_deleted', (data: any) => {
+    on('expense:comment_deleted', (data: any) => {
       logSocket('📩 expense:comment_deleted', data.title);
       queryClient.invalidateQueries({
         queryKey: queryKeys.expenses.detail(data.expenseId),
@@ -261,7 +454,7 @@ export function useSocket() {
     });
 
     // ── Settlement Events ───────────────────────────────────
-    socket.on('settlement:request', (data: SettlementEvent) => {
+    on('settlement:request', (data: SettlementEvent) => {
       logSocket('📩 settlement:request', data.amount, data.currency);
       queryClient.invalidateQueries({
         queryKey: queryKeys.settlements.detail(data.tripId),
@@ -272,7 +465,7 @@ export function useSocket() {
       );
     });
 
-    socket.on('settlement:completed', (data: SettlementEvent) => {
+    on('settlement:completed', (data: SettlementEvent) => {
       logSocket('📩 settlement:completed', data.amount, data.currency);
       queryClient.invalidateQueries({
         queryKey: queryKeys.settlements.detail(data.tripId),
@@ -294,15 +487,27 @@ export function useSocket() {
     // Revert/reject update events identify the transaction, not the claim version.
     // Cancel pre-event reads and fetch authoritative notification and settlement state.
     const listenerEpoch = getSessionEpoch();
-    socket.on(
+    on(
       'settlement:updated',
       async (data: { tripId?: string; action?: string }) => {
-        if (listenerEpoch !== getSessionEpoch()) return;
+        const eventCycle = connectionCycle.current;
+        if (
+          listenerEpoch !== getSessionEpoch() ||
+          !current() ||
+          !socket.connected
+        )
+          return;
         await Promise.all([
           queryClient.cancelQueries({ queryKey: ['notifications'] }),
           queryClient.cancelQueries({ queryKey: ['settlements'] }),
         ]);
-        if (listenerEpoch !== getSessionEpoch()) return;
+        if (
+          listenerEpoch !== getSessionEpoch() ||
+          !current() ||
+          !socket.connected ||
+          eventCycle !== connectionCycle.current
+        )
+          return;
         void queryClient.invalidateQueries({ queryKey: ['notifications'] });
         void queryClient.invalidateQueries({ queryKey: ['settlements'] });
         void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
@@ -319,7 +524,7 @@ export function useSocket() {
     );
 
     // ── Invitation Events ───────────────────────────────────
-    socket.on('invitation:received', (data: InvitationEvent) => {
+    on('invitation:received', (data: InvitationEvent) => {
       logSocket('📩 invitation:received', data.tripTitle);
       queryClient.invalidateQueries({ queryKey: ['invitations', 'pending'] });
       queryClient.invalidateQueries({
@@ -345,7 +550,7 @@ export function useSocket() {
       );
     });
 
-    socket.on('invitation:accepted', (data: InvitationEvent) => {
+    on('invitation:accepted', (data: InvitationEvent) => {
       logSocket('📩 invitation:accepted', data.userName);
       queryClient.invalidateQueries({
         queryKey: queryKeys.trips.members(data.tripId),
@@ -360,7 +565,7 @@ export function useSocket() {
       );
     });
 
-    socket.on('invitation:declined', (data: InvitationEvent) => {
+    on('invitation:declined', (data: InvitationEvent) => {
       logSocket('📩 invitation:declined', data.userName);
       queryClient.invalidateQueries({ queryKey: ['invitations'] });
 
@@ -371,7 +576,7 @@ export function useSocket() {
     });
 
     // ── Trip Events ─────────────────────────────────────────
-    socket.on('trip:updated', (data: any) => {
+    on('trip:updated', (data: any) => {
       logSocket('📩 trip:updated', data?.tripId);
       queryClient.invalidateQueries({ queryKey: queryKeys.trips.all });
       queryClient.invalidateQueries({ queryKey: queryKeys.trips.latest });
@@ -386,7 +591,7 @@ export function useSocket() {
       queryClient.invalidateQueries({ queryKey: ['invitations'] });
     });
 
-    socket.on('trip:member_joined', (data: any) => {
+    on('trip:member_joined', (data: any) => {
       logSocket('📩 trip:member_joined', data.joinerName);
       queryClient.invalidateQueries({
         queryKey: queryKeys.trips.members(data.tripId),
@@ -397,7 +602,7 @@ export function useSocket() {
     });
 
     // ── Stop Events ─────────────────────────────────────────
-    socket.on('stop:added', (data: StopEvent) => {
+    on('stop:added', (data: StopEvent) => {
       logSocket('📩 stop:added', data.stopName);
       queryClient.invalidateQueries({
         queryKey: queryKeys.trips.detail(data.tripId),
@@ -407,7 +612,7 @@ export function useSocket() {
       });
     });
 
-    socket.on('stop:rate_updated', (data: any) => {
+    on('stop:rate_updated', (data: any) => {
       logSocket('📩 stop:rate_updated', data.stopName, data.newRate);
       queryClient.invalidateQueries({
         queryKey: queryKeys.trips.detail(data.tripId),
@@ -415,7 +620,7 @@ export function useSocket() {
     });
 
     // ── Global App Events ───────────────────────────────────
-    socket.on('user:preferences_updated', (data: any) => {
+    on('user:preferences_updated', (data: any) => {
       logSocket('📩 user:preferences_updated');
       if (data.preferences?.appearance || data.preferences?.theme) {
         useThemeStore
@@ -430,7 +635,7 @@ export function useSocket() {
       });
     });
 
-    socket.on('trip:member_updated', (data: any) => {
+    on('trip:member_updated', (data: any) => {
       logSocket('📩 trip:member_updated', data.userId);
       queryClient.invalidateQueries({
         queryKey: queryKeys.trips.members(data.tripId),
@@ -440,7 +645,7 @@ export function useSocket() {
       });
     });
 
-    socket.on('app:update_broadcast', (data: { link: string }) => {
+    on('app:update_broadcast', (data: { link: string }) => {
       logSocket('📩 app:update_broadcast', data.link);
       storage.setString('latest_app_update_link', data.link);
 
@@ -466,7 +671,7 @@ export function useSocket() {
       });
     });
 
-    socket.on('reminder:ping', (data: any) => {
+    on('reminder:ping', (data: any) => {
       logSocket('📩 reminder:ping', data.amount);
 
       // Invalidate notifications query so the ping shows up in the notification list
@@ -484,7 +689,7 @@ export function useSocket() {
       ]);
     });
 
-    socket.on('booking:status_updated', (data: any) => {
+    on('booking:status_updated', (data: any) => {
       logSocket('🏨 booking:status_updated', data?.bookingId, data?.status);
       queryClient.invalidateQueries({
         queryKey: queryKeys.local.travelerBookings,
@@ -508,7 +713,7 @@ export function useSocket() {
       });
     });
 
-    socket.on('notification:new', () => {
+    on('notification:new', () => {
       queryClient.invalidateQueries({
         queryKey: queryKeys.notifications.all(),
       });
@@ -517,7 +722,7 @@ export function useSocket() {
       });
     });
 
-    socket.on('inbox:message', (data: any) => {
+    on('inbox:message', (data: any) => {
       logSocket('💬 inbox:message', data?.conversationId);
       queryClient.invalidateQueries({
         queryKey: ['local', 'vendor', 'inbox'],
@@ -535,7 +740,7 @@ export function useSocket() {
       });
     });
 
-    socket.on('inbox:read', (data: any) => {
+    on('inbox:read', (data: any) => {
       logSocket('👁 inbox:read', data?.conversationId);
       queryClient.invalidateQueries({
         queryKey: ['local', 'vendor', 'inbox'],
@@ -550,55 +755,51 @@ export function useSocket() {
       }
     });
 
-    // ── Cleanup Listeners ───────────────────────────────────
+    socket.connect();
     return () => {
-      socket.off('expense:added');
-      socket.off('expense:updated');
-      socket.off('expense:deleted');
-      socket.off('expense:comment_added');
-      socket.off('expense:comment_deleted');
-      socket.off('settlement:request');
-      socket.off('settlement:completed');
-      socket.off('settlement:updated');
-      socket.off('invitation:received');
-      socket.off('invitation:accepted');
-      socket.off('invitation:declined');
-      socket.off('trip:updated');
-      socket.off('trip:member_joined');
-      socket.off('stop:added');
-      socket.off('stop:rate_updated');
-      socket.off('user:preferences_updated');
-      socket.off('trip:member_updated');
-      socket.off('app:update_broadcast');
-      socket.off('reminder:ping');
-      socket.off('booking:status_updated');
-      socket.off('notification:new');
-      socket.off('inbox:message');
-      socket.off('inbox:read');
+      if (socketRef.current === socket) socketRef.current = null;
+      socket.removeAllListeners();
+      socket.disconnect();
+      sent.current.clear();
+      connectionCycle.current++;
     };
-  }, [socketRef.current?.connected, queryClient]);
+  }, [
+    tokens?.accessToken,
+    signedIn,
+    accountId,
+    queryClient,
+    currentSocket,
+    sendRoom,
+  ]);
 
-  // ============================================================
-  // Room Management
-  // ============================================================
-
-  const subscribeToTrip = useCallback((tripId: string) => {
-    if (socketRef.current?.connected) {
-      socketRef.current.emit('subscribe:trip', tripId);
-      logSocket('📨 Subscribed to trip:', tripId);
-    }
-  }, []);
+  const subscribeToTrip = useCallback(
+    (tripId: string, proof?: ITrip, routeId = tripId) => {
+      if (!proof || !activeOwnTrip(proof, tripId)) return;
+      const epoch = getSessionEpoch();
+      if (deniedProofs.current.get(tripId) === proof) return;
+      deniedProofs.current.delete(tripId);
+      const previous = desired.current.get(tripId);
+      if (
+        previous?.epoch === epoch &&
+        previous.proof === proof &&
+        previous.routeId === routeId
+      )
+        return;
+      const entry = { id: tripId, routeId, epoch, proof };
+      desired.current.set(tripId, entry);
+      const socket = socketRef.current;
+      const token = useAuthStore.getState().tokens?.accessToken;
+      if (socket && token) void sendRoom(entry, socket, token);
+    },
+    [sendRoom],
+  );
 
   const unsubscribeFromTrip = useCallback((tripId: string) => {
-    if (socketRef.current?.connected) {
+    desired.current.delete(tripId);
+    sent.current.delete(tripId);
+    if (socketRef.current?.connected)
       socketRef.current.emit('unsubscribe:trip', tripId);
-      logSocket('📨 Unsubscribed from trip:', tripId);
-    }
   }, []);
 
-  return {
-    socket: socketRef.current,
-    subscribeToTrip,
-    unsubscribeFromTrip,
-  };
+  return { socket: socketRef.current, subscribeToTrip, unsubscribeFromTrip };
 }

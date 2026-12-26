@@ -3,11 +3,20 @@ import { useTripDetails } from '../components/trips/detail/useTripDetails';
 import { usePlannerWorkspace } from '../components/trips/planner/sections/usePlannerWorkspace';
 
 const mockTrip = {
+  _id: 'trip-one',
   title: 'Weekend',
   createdBy: 'owner',
   startDate: '2026-04-01',
   endDate: '2026-04-03',
-  members: [],
+  members: [
+    { userId: 'owner', role: 'owner', isActive: true, joinedAt: '2026-04-01' },
+    {
+      userId: 'member',
+      role: 'member',
+      isActive: true,
+      joinedAt: '2026-04-02',
+    },
+  ],
   totalBudget: 1000,
   totalSpentBase: 250,
 };
@@ -57,7 +66,10 @@ jest.mock('../hooks/useSocket', () => ({
   }),
 }));
 jest.mock('../stores/auth.store', () => ({
-  useAuthStore: () => ({ user: { _id: mockUser } }),
+  useAuthStore: (selector?: (state: any) => any) => {
+    const state = { user: { _id: mockUser } };
+    return selector ? selector(state) : state;
+  },
 }));
 jest.mock('../hooks', () => ({
   useTrip: () => ({ data: mockTrip }),
@@ -126,7 +138,7 @@ it('retains named and numeric links, gates pending requests and confirms archive
   const view = renderHook(() => useTripDetails());
   expect(view.result.current.activeTab).toBe(4);
   expect(view.result.current.isTripAdmin).toBe(true);
-  expect(mockSubscribe).toHaveBeenCalledWith('trip-one');
+  expect(mockSubscribe).toHaveBeenCalledWith('trip-one', mockTrip, 'trip-one');
   act(() => view.result.current.handleArchive?.());
   expect(mockArchive).not.toHaveBeenCalled();
   act(() => mockConfirm.mock.calls[0][0].onConfirm());

@@ -13,8 +13,6 @@ import {
 import legacyConfig from '../config';
 import coreConfig from '../core/config';
 
-const mockNativeConfig: Record<string, string | undefined> =
-  require('react-native-config').default;
 const mockInitialize = jest.fn();
 const mockServices = jest.fn();
 let mockProviderFailure = false;
@@ -55,7 +53,6 @@ const saved = new Map(envKeys.map(key => [key, process.env[key]]));
 beforeEach(() => {
   jest.clearAllMocks();
   mockInitialize.mockReset();
-  Object.keys(mockNativeConfig).forEach(key => delete mockNativeConfig[key]);
   envKeys.forEach(key => delete process.env[key]);
   mockProviderFailure = false;
 });
@@ -156,8 +153,8 @@ it('shows configuration failure before constructing DI/providers or making any n
   const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async () => {
     throw new Error('must not request');
   });
-  mockNativeConfig.ENVIRONMENT = 'staging';
-  mockNativeConfig.API_URL = 'https://wakeru.onrender.com/api/v1';
+  process.env.ENVIRONMENT = 'staging';
+  process.env.API_URL = 'https://wakeru.onrender.com/api/v1';
   render(<AppRoot />);
   await waitFor(() =>
     expect(screen.getByText('Configuration error')).toBeTruthy(),
@@ -168,7 +165,7 @@ it('shows configuration failure before constructing DI/providers or making any n
   expect(() => legacyConfig.API_URL).toThrow();
   expect(() => coreConfig.API_URL).toThrow();
   expect(fetch).not.toHaveBeenCalled();
-  mockNativeConfig.API_URL = 'https://staging-fixture.example.test/api/v1';
+  process.env.API_URL = 'https://staging-fixture.example.test/api/v1';
   fireEvent.press(screen.getByText('Retry'));
   await waitFor(() =>
     expect(screen.getByText('Application shell')).toBeTruthy(),
@@ -182,7 +179,7 @@ it('shows configuration failure before constructing DI/providers or making any n
 });
 
 it('renders a real DI initialization error without providers and recovers when Retry succeeds', async () => {
-  mockNativeConfig.ENVIRONMENT = 'development';
+  process.env.ENVIRONMENT = 'development';
   mockInitialize.mockImplementationOnce(() => {
     throw new Error('Sensitive secret');
   });
@@ -198,7 +195,7 @@ it('renders a real DI initialization error without providers and recovers when R
 });
 
 it('provider construction failure renders a provider-independent boundary and Retry remounts', async () => {
-  mockNativeConfig.ENVIRONMENT = 'development';
+  process.env.ENVIRONMENT = 'development';
   jest.spyOn(console, 'error').mockImplementation(() => {});
   mockProviderFailure = true;
   render(<AppRoot />);

@@ -719,7 +719,25 @@ class ApiClient {
   // Token Refresh
   // ============================================================
 
-  private async refreshAccessToken(): Promise<string> {
+  /** Socket expiry uses the same epoch-scoped single-flight refresh as
+   * ordinary HTTP, never an independent token write. */
+  public async refreshSocketSession(
+    expectedAccessToken: string,
+    epoch: number,
+  ): Promise<boolean> {
+    assertApiSession(epoch);
+    const stored = await storage.getTokens();
+    assertApiSession(epoch);
+    if (!stored?.refreshToken || stored.accessToken !== expectedAccessToken)
+      return false;
+    await this.refreshAccessToken(expectedAccessToken);
+    assertApiSession(epoch);
+    return true;
+  }
+
+  private async refreshAccessToken(
+    expectedAccessToken?: string,
+  ): Promise<string> {
     // Deduplicate concurrent refresh attempts
     const epoch = getSessionEpoch();
     if (this.refreshPromise && this.refreshEpoch === epoch) {
@@ -734,6 +752,8 @@ class ApiClient {
         if (!tokens?.refreshToken) {
           throw new Error('No refresh token available');
         }
+        if (expectedAccessToken && tokens.accessToken !== expectedAccessToken)
+          return tokens.accessToken;
 
         const isJest =
           typeof process !== 'undefined' &&
@@ -745,7 +765,14 @@ class ApiClient {
         );
 
         const newTokens = response.data.data?.tokens;
-        if (!newTokens) throw new Error('No tokens in response');
+        if (
+          !newTokens ||
+          typeof newTokens.accessToken !== 'string' ||
+          !newTokens.accessToken ||
+          typeof newTokens.refreshToken !== 'string' ||
+          !newTokens.refreshToken
+        )
+          throw new Error('No valid token pair in response');
 
         assertApiSession(epoch);
         await storage.saveTokens(newTokens);

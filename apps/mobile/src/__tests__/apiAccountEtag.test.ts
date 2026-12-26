@@ -1,4 +1,6 @@
-import { bindSyncAccount } from '../db/sessionEpoch';
+import { bindSyncAccount, getSessionEpoch } from '../db/sessionEpoch';
+import axios from 'axios';
+import { storage } from '../utils/storage';
 import apiClient, {
   clearApiEtagCache,
   reactNativeFetchAdapter,
@@ -17,6 +19,7 @@ jest.mock('../utils/storage', () => ({
       accessToken: 'synthetic-same-token',
       refreshToken: 'synthetic-refresh',
     })),
+    saveTokens: jest.fn(async () => {}),
   },
 }));
 jest.mock('../services/logger/appLogger', () => ({
@@ -118,4 +121,71 @@ it('does not convert a strict fresh-membership request or skip-ETag 304 into cac
       ...{ _skipEtagCache: true },
     }),
   ).rejects.toMatchObject({ statusCode: 304 });
+});
+
+it('rejects delayed expired-socket refresh from old account before any token write', async () => {
+  let finish!: (response: any) => void;
+  let started!: () => void;
+  const waiting = new Promise<void>(resolve => {
+    started = resolve;
+  });
+  jest.spyOn(axios, 'post').mockImplementationOnce(() => {
+    started();
+    return new Promise(resolve => {
+      finish = resolve;
+    });
+  });
+  jest.mocked(storage.saveTokens).mockClear();
+  const pending = apiClient.refreshSocketSession(
+    'synthetic-same-token',
+    getSessionEpoch(),
+  );
+  const rejected = expect(pending).rejects.toMatchObject({
+    code: 'SESSION_CHANGED',
+  });
+  await waiting;
+  bindSyncAccount('bob');
+  finish({
+    data: {
+      success: true,
+      data: {
+        tokens: {
+          accessToken: 'old-account-fresh',
+          refreshToken: 'old-account-refresh',
+        },
+      },
+    },
+  });
+  await rejected;
+  expect(storage.saveTokens).not.toHaveBeenCalled();
+});
+
+it('shares one valid same-account expiry refresh and refuses an obsolete expected token', async () => {
+  jest.mocked(storage.saveTokens).mockClear();
+  const post = jest
+    .spyOn(axios, 'post')
+    .mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          tokens: {
+            accessToken: 'new-fixture',
+            refreshToken: 'new-fixture-refresh',
+          },
+        },
+      },
+    });
+  const epoch = getSessionEpoch();
+  expect(await apiClient.refreshSocketSession('not-current', epoch)).toBe(
+    false,
+  );
+  expect(post).not.toHaveBeenCalled();
+  await expect(
+    Promise.all([
+      apiClient.refreshSocketSession('synthetic-same-token', epoch),
+      apiClient.refreshSocketSession('synthetic-same-token', epoch),
+    ]),
+  ).resolves.toEqual([true, true]);
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(storage.saveTokens).toHaveBeenCalledTimes(1);
 });

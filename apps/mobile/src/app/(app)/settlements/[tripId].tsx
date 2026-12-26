@@ -80,15 +80,33 @@ export default function SettlementScreen() {
     [theme, isDesktop],
   );
 
-  React.useEffect(() => {
-    if (tripId) {
-      subscribeToTrip(tripId);
-      return () => unsubscribeFromTrip(tripId);
-    }
-  }, [tripId, subscribeToTrip, unsubscribeFromTrip]);
-
   // Queries
-  const { data: trip } = useTrip(tripId);
+  const {
+    data: trip,
+    isError: tripError,
+    isPlaceholderData: tripPlaceholder,
+  } = useTrip(tripId);
+  const roomMember = trip?.members?.find(
+    (member: { isActive?: boolean; userId: string; joinedAt?: string }) =>
+      member.isActive === true &&
+      [user?._id, user?.firebaseUid, (user as any)?.id].includes(member.userId),
+  );
+  const roomId =
+    !tripError && !tripPlaceholder && roomMember ? trip?._id : undefined;
+  const roomProof = React.useRef(trip);
+  roomProof.current = trip;
+  React.useEffect(() => {
+    if (!roomId || !roomProof.current) return;
+    subscribeToTrip(roomId, roomProof.current, tripId);
+    return () => unsubscribeFromTrip(roomId);
+  }, [
+    tripId,
+    roomId,
+    roomMember?.joinedAt,
+    user?._id,
+    subscribeToTrip,
+    unsubscribeFromTrip,
+  ]);
   const {
     data: summaryData,
     isError: summaryError,

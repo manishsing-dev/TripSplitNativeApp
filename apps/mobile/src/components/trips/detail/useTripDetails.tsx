@@ -104,13 +104,6 @@ export function useTripDetails() {
 
   const [refreshing, setRefreshing] = useState(false);
 
-  useEffect(() => {
-    if (id) {
-      subscribeToTrip(id);
-      return () => unsubscribeFromTrip(id);
-    }
-  }, [id, subscribeToTrip, unsubscribeFromTrip]);
-
   const {
     data: trip,
     isLoading,
@@ -118,6 +111,31 @@ export function useTripDetails() {
     isPlaceholderData: tripPlaceholder,
     refetch: refetchTrip,
   } = useTrip(id);
+
+  const roomUser = useAuthStore(state => state.user);
+  const roomMember = trip?.members?.find(
+    (member: { isActive?: boolean; userId: string; joinedAt?: string }) =>
+      member.isActive === true &&
+      [roomUser?._id, roomUser?.firebaseUid, (roomUser as any)?.id].includes(
+        member.userId,
+      ),
+  );
+  const roomId =
+    !tripError && !tripPlaceholder && roomMember ? trip?._id : undefined;
+  const roomProof = useRef(trip);
+  roomProof.current = trip;
+  useEffect(() => {
+    if (!roomId || !roomProof.current) return;
+    subscribeToTrip(roomId, roomProof.current, id);
+    return () => unsubscribeFromTrip(roomId);
+  }, [
+    id,
+    roomId,
+    roomMember?.joinedAt,
+    roomUser?._id,
+    subscribeToTrip,
+    unsubscribeFromTrip,
+  ]);
 
   const { data: settlementData, isError: settlementError } = useSettlement(
     id as string,
