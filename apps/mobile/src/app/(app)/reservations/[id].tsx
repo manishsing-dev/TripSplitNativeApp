@@ -29,6 +29,7 @@ import { TripSplitPickerModal } from '../bookings/components/TripSplitPickerModa
 import { useTravelerReservationDetail } from '../../../hooks/useLocal';
 import { useMyTrips } from '../../../hooks';
 import { offlineVoucherVault } from '../../../services/local/offlineVoucherVault';
+import { getSessionEpoch, getSyncAccountId } from '../../../db/sessionEpoch';
 import { networkStateService } from '../../../services/network/networkState';
 import { BottomSheet } from '../../../components/ui/BottomSheet';
 import { appAlert, showConfirmDialog } from '../../../utils/dialog';
@@ -41,6 +42,7 @@ export default function ReservationDetailScreen() {
   const insets = useSafeAreaInsets();
 
   const { data: reservation, isLoading } = useTravelerReservationDetail(id);
+  const epoch = getSessionEpoch();
   const { data: myTripsData } = useMyTrips();
   const trips = visibleBookingTrips(myTripsData);
 
@@ -61,15 +63,15 @@ export default function ReservationDetailScreen() {
   }, []);
 
   useEffect(() => {
-    if (reservation) {
-      offlineVoucherVault.saveVoucher(reservation);
-      setIsSavedOffline(true);
-    }
-  }, [reservation]);
+    setIsSavedOffline(
+      Boolean(
+        reservation && offlineVoucherVault.isVoucherSaved(reservation.id),
+      ),
+    );
+  }, [reservation, epoch]);
 
   const handleManualSaveOffline = () => {
-    if (reservation) {
-      offlineVoucherVault.saveVoucher(reservation);
+    if (reservation && offlineVoucherVault.saveVoucher(reservation, epoch)) {
       setIsSavedOffline(true);
       haptics.success();
       showToast.success(
@@ -151,8 +153,12 @@ export default function ReservationDetailScreen() {
   }
 
   const biz = reservation.business as any;
-  const bookingRef =
-    reservation.bookingReference || reservation.id?.slice(0, 8)?.toUpperCase();
+  const actualBookingRef =
+    typeof reservation.bookingReference === 'string' &&
+    reservation.bookingReference.trim()
+      ? reservation.bookingReference
+      : null;
+  const bookingRef = actualBookingRef ?? 'Reference unavailable';
   const phone =
     biz?.phone || biz?.contactInfo?.phone || (reservation as any).businessPhone;
   const address =
@@ -162,12 +168,12 @@ export default function ReservationDetailScreen() {
     (reservation as any).businessLocation;
 
   // Status & Presentation Resolution
-  const normalizedStatus = (reservation.status || 'CONFIRMED').toUpperCase();
+  const normalizedStatus = String(reservation.status || '').toUpperCase();
   const isCompleted = normalizedStatus === 'COMPLETED';
   const isCancelled = normalizedStatus === 'CANCELLED';
   const isDeclined =
     normalizedStatus === 'DECLINED' || normalizedStatus === 'REJECTED';
-  const isConfirmed = !isCompleted && !isCancelled && !isDeclined;
+  const isConfirmed = normalizedStatus === 'CONFIRMED';
 
   const headerTitle = isCompleted
     ? 'Completed Stay'
@@ -175,7 +181,9 @@ export default function ReservationDetailScreen() {
       ? 'Cancelled Reservation'
       : isDeclined
         ? 'Reservation Declined'
-        : 'Confirmed Reservation';
+        : isConfirmed
+          ? 'Confirmed Reservation'
+          : 'Reservation Status Unavailable';
 
   const headerSubtitle = isCompleted
     ? 'Archived Check-in Voucher'
@@ -183,7 +191,9 @@ export default function ReservationDetailScreen() {
       ? 'Deactivated Check-in Pass'
       : isDeclined
         ? 'Host Notice & Pass Void'
-        : 'Digital Check-in Voucher';
+        : isConfirmed
+          ? 'Digital Check-in Voucher'
+          : 'Check-in not verified';
 
   const bannerBadgeLabel = isCompleted
     ? '✓ COMPLETED & VERIFIED'
@@ -191,13 +201,17 @@ export default function ReservationDetailScreen() {
       ? '✕ CANCELLED'
       : isDeclined
         ? '✕ DECLINED BY HOST'
-        : '✓ CONFIRMED & GUARANTEED';
+        : isConfirmed
+          ? '✓ CONFIRMED & GUARANTEED'
+          : 'STATUS UNAVAILABLE';
 
   const bannerBadgeVariant = isCompleted
     ? 'verified'
     : isCancelled || isDeclined
       ? 'danger'
-      : 'verified';
+      : isConfirmed
+        ? 'verified'
+        : 'neutral';
 
   const bannerSubtitle = isCompleted
     ? 'This stay & itinerary concluded successfully. Voucher archived for your records.'
@@ -205,7 +219,9 @@ export default function ReservationDetailScreen() {
       ? 'This reservation was cancelled. The room hold and voucher code have been deactivated.'
       : isDeclined
         ? 'The host was unable to accommodate this reservation inquiry for the selected dates.'
-        : 'Present this digital voucher upon arrival for guaranteed check-in.';
+        : isConfirmed && actualBookingRef
+          ? 'Present this digital voucher upon arrival for guaranteed check-in.'
+          : 'A verified check-in reference is unavailable.';
 
   const rejectionReason =
     reservation.rejectionReason ||
@@ -334,6 +350,13 @@ export default function ReservationDetailScreen() {
 
   // Share voucher handler
   const handleShareVoucher = async () => {
+    if (
+      !getSyncAccountId() ||
+      epoch !== getSessionEpoch() ||
+      !isConfirmed ||
+      !actualBookingRef
+    )
+      return;
     try {
       haptics.light();
       await Share.share({
@@ -702,7 +725,13 @@ export default function ReservationDetailScreen() {
             ]}
           >
             <View style={{ alignItems: 'center' }}>
-              <VoucherQRCode code={bookingRef} size={170} />
+              {isConfirmed && actualBookingRef ? (
+                <VoucherQRCode code={actualBookingRef} size={170} />
+              ) : (
+                <Typography variant="bodySm">
+                  Check-in code unavailable
+                </Typography>
+              )}
               {(isCancelled || isDeclined) && (
                 <View
                   style={[
@@ -1030,7 +1059,7 @@ export default function ReservationDetailScreen() {
             phone={phone}
             rating={biz?.rating ?? (reservation as any)?.rating}
             cardTitle="Arrival & Location Map"
-            isConfirmedBooking={true}
+            isConfirmedBooking={isConfirmed}
             bookingRef={bookingRef}
           />
 

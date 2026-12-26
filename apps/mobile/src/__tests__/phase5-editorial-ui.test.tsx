@@ -355,6 +355,7 @@ import { BentoSearchCard } from '../app/(app)/explore/components/BentoSearchCard
 import { PriceDetailsAccordion } from '../components/local/PriceDetailsAccordion';
 import { BookingVoucherPass } from '../app/(app)/bookings/components/BookingVoucherPass';
 import { offlineVoucherVault } from '../services/local/offlineVoucherVault';
+import { bindSyncAccount } from '../db/sessionEpoch';
 import { useWishlistStore } from '../stores/wishlist.store';
 import { getRegionMeta, useRegionStore } from '../stores/region.store';
 import { TimeSlotManagerSection } from '../app/(app)/vendor/business/components/TimeSlotManagerSection';
@@ -601,6 +602,7 @@ describe('Phase 5 Editorial UI, Offline Vault & Vendor Controls', () => {
   });
 
   it('persists fulfillmentPayload in MMKV offline vault and renders Saved Offline badge', () => {
+    bindSyncAccount('synthetic-traveler', true);
     const bookingPayload = {
       id: 'bk-901',
       bookingReference: 'WK-778899',
@@ -612,6 +614,18 @@ describe('Phase 5 Editorial UI, Offline Vault & Vendor Controls', () => {
       currency: 'INR',
       bookingDate: '2026-12-15',
       createdAt: '2026-12-03T00:00:00Z',
+      reservation: {
+        id: 'res-901',
+        bookingRequestId: 'bk-901',
+        bookingReference: 'WK-778899',
+        businessId: 'biz-1',
+        status: 'CONFIRMED' as const,
+        priceSnapshotMinor: 250000,
+        currency: 'INR',
+        bookingDate: '2026-12-15',
+        createdAt: '2026-12-03T00:00:00Z',
+        vendorConfirmedAt: '2026-12-03T00:00:00Z',
+      },
       fulfillmentPayload: {
         mode: 'OTP_START_END' as const,
         vaultPin: '8842',
@@ -631,6 +645,31 @@ describe('Phase 5 Editorial UI, Offline Vault & Vendor Controls', () => {
       <BookingVoucherPass booking={restored!} isOfflineSaved />,
     );
     expect(getByText('Saved Offline')).toBeTruthy();
+    bindSyncAccount(null);
+  });
+
+  it('accepted booking without actual reservation cannot render a fabricated credential or reference', () => {
+    bindSyncAccount('synthetic-traveler', true);
+    const { queryByText } = render(
+      <BookingVoucherPass
+        booking={
+          {
+            id: 'booking-no-voucher',
+            status: 'ACCEPTED',
+            currency: 'KWD',
+            priceSnapshotMinor: 12345,
+            fulfillmentPayload: {
+              mode: 'OTP_START_END',
+              rideStartOtp: 'DUMMY-UNVERIFIED',
+            },
+          } as any
+        }
+      />,
+    );
+    expect(queryByText('DUMMY-UNVERIFIED')).toBeNull();
+    expect(queryByText('4-DIGIT RIDE START OTP')).toBeNull();
+    expect(queryByText('TS-849201')).toBeNull();
+    bindSyncAccount(null);
   });
 
   it('switches region currency in region.store and invokes vendor organization + time slot mutations', async () => {

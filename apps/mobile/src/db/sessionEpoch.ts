@@ -14,6 +14,8 @@ export function assertSessionEpoch(started: number): void {
   if (started !== epoch) throw new AccountSessionChangedError();
 }
 export const hasSyncAccount = () => account !== null;
+/** Only the authenticated, canonical offline account binding may scope private caches. */
+export const getSyncAccountId = () => account;
 const detach = new Set<() => void>();
 
 export function onSyncAccountChange(listener: () => void) {

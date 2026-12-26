@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, fireEvent, waitFor } from '@testing-library/react-native';
+import { act, render, fireEvent, waitFor } from '@testing-library/react-native';
 
 const mockMmkvMap = new Map<string, string>();
 jest.mock('../core/storage/MMKVStorage', () => ({
@@ -133,6 +133,8 @@ jest.mock('../services/api/local/discover.api', () => ({
 }));
 
 import { apiClient } from '../services/api/client';
+import { bindSyncAccount } from '../db/sessionEpoch';
+import { offlineVoucherVault } from '../services/local/offlineVoucherVault';
 import { getRegionMeta, useRegionStore } from '../stores/region.store';
 import { formatAmount, minorStringToMajor } from '../utils/formatters';
 import { PaymentGatewaySheet } from '../components/local/PaymentGatewaySheet';
@@ -141,7 +143,9 @@ describe('Phase 4B Mobile Checkout, Region & Vendor UI Fixes', () => {
   beforeEach(() => {
     mockMmkvMap.clear();
     jest.clearAllMocks();
+    bindSyncAccount('synthetic-traveler', true);
   });
+  afterEach(() => bindSyncAccount(null));
 
   it('persists marketplace region in MMKV and updates apiClient header regionCode', () => {
     useRegionStore.getState().setRegionCode('EU');
@@ -207,5 +211,71 @@ describe('Phase 4B Mobile Checkout, Region & Vendor UI Fixes', () => {
       expect(mockGetBookingDetail).toHaveBeenCalledWith('bk_in_123');
       expect(onSuccess).toHaveBeenCalled();
     });
+  });
+  it('old account checkout verification callback cannot write any voucher or report success after account switch', async () => {
+    const onSuccess = jest.fn();
+    let resolveOld: (data: any) => void = () => {};
+    mockGetBookingDetail.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveOld = resolve;
+        }),
+    );
+    const { getByText, queryByText } = render(
+      <PaymentGatewaySheet
+        visible
+        bookingId="bk_in_123"
+        businessName="Synthetic venue"
+        checkoutResult={{
+          bookingPayment: {
+            id: 'pay_synthetic',
+            paymentMode: 'ONLINE_ESCROW',
+            provider: 'mock',
+            providerOrderId: 'order_mock_synthetic',
+            grossAmountMinor: 12345,
+            currency: 'INR',
+            status: 'CREATED',
+          },
+          provider: 'mock',
+          orderId: 'order_mock_synthetic',
+          amountMinor: 12345,
+          currency: 'INR',
+          paymentMode: 'ONLINE_ESCROW',
+          requiresGatewayCheckout: true,
+        }}
+        onSuccess={onSuccess}
+        onClose={jest.fn()}
+      />,
+    );
+    fireEvent.press(getByText('Authorize Escrow Payment'));
+    await waitFor(() =>
+      expect(mockGetBookingDetail).toHaveBeenCalledWith('bk_in_123'),
+    );
+    act(() => bindSyncAccount('second-synthetic-traveler', true));
+    expect(queryByText('Authorize Escrow Payment')).toBeNull();
+    await act(async () =>
+      resolveOld({
+        success: true,
+        data: {
+          id: 'bk_in_123',
+          status: 'CONFIRMED',
+          reservation: {
+            id: 'res_synthetic',
+            bookingRequestId: 'bk_in_123',
+            status: 'CONFIRMED',
+            bookingReference: 'DUMMY-REF',
+            priceSnapshotMinor: 12345,
+            currency: 'INR',
+            fulfillmentPayload: {
+              mode: 'OTP_START_END',
+              rideStartOtp: 'DUMMY',
+            },
+          },
+        },
+      }),
+    );
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(offlineVoucherVault.getVoucher('DUMMY-REF')).toBeNull();
+    expect(offlineVoucherVault.getBookingDetail('bk_in_123')).toBeNull();
   });
 });

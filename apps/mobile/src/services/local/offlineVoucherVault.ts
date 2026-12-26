@@ -1,4 +1,5 @@
 import { MMKVStorage } from '../../core/storage/MMKVStorage';
+import { getSessionEpoch, getSyncAccountId } from '../../db/sessionEpoch';
 import type {
   BookingRequest,
   FulfillmentPayload,
@@ -22,348 +23,338 @@ export interface CachedBookingRequest extends BookingRequest {
   _cachedAt?: string;
 }
 
-const VAULT_KEYS = {
-  VOUCHER_PREFIX: 'voucher_vault_res_',
-  REF_MAP_PREFIX: 'voucher_vault_ref_',
-  BOOKINGS_LIST: 'voucher_vault_traveler_bookings',
-  BOOKING_DETAIL_PREFIX: 'voucher_vault_booking_detail_',
-  SAVED_IDS_INDEX: 'voucher_vault_saved_ids',
-};
+// Legacy unscoped entries may have another owner's credentials. Never adopt,
+// read, migrate or delete them. Only authenticated canonical account bindings
+// can open the v2 namespace, and asynchronous callers pass their captured epoch.
+const SCOPE = 'voucher_vault_v2:';
+const validId = (v: unknown): v is string =>
+  typeof v === 'string' && v.length > 0 && v.trim() === v;
+const idKey = (v: string) => encodeURIComponent(v);
+const refKey = (v: string) => idKey(v.toUpperCase());
+
+function namespace(epoch = getSessionEpoch()) {
+  const owner = getSyncAccountId();
+  return owner && epoch === getSessionEpoch()
+    ? SCOPE + idKey(owner) + ':'
+    : null;
+}
+function aliases(...values: unknown[]): string[] {
+  return [...new Set(values.filter(validId).map(v => v.toUpperCase()))];
+}
+function reservationAliases(v: Partial<Reservation>) {
+  return aliases(v.id, v.bookingRequestId, v.bookingReference);
+}
+function bookingAliases(v: Partial<BookingRequest>) {
+  return aliases(
+    v.id,
+    v.bookingReference,
+    v.reservation?.id,
+    v.reservation?.bookingReference,
+  );
+}
+function validReservation(v: unknown): v is CachedReservation {
+  if (!v || typeof v !== 'object') return false;
+  const row = v as CachedReservation;
+  return (
+    validId(row.id) &&
+    validId(row.bookingRequestId) &&
+    ['CONFIRMED', 'COMPLETED', 'CANCELLED'].includes(
+      String(row.status).toUpperCase(),
+    )
+  );
+}
+function validBooking(v: unknown): v is CachedBookingRequest {
+  return Boolean(
+    v && typeof v === 'object' && validId((v as BookingRequest).id),
+  );
+}
+function blocked(ns: string, kind: 'booking' | 'voucher', keys: string[]) {
+  return keys.some(
+    k => MMKVStorage.getString(ns + 'denied:' + kind + ':' + idKey(k)) === '1',
+  );
+}
+function setBlocked(
+  ns: string,
+  kind: 'booking' | 'voucher',
+  keys: string[],
+  value: boolean,
+) {
+  for (const k of keys) {
+    const key = ns + 'denied:' + kind + ':' + idKey(k);
+    if (value) MMKVStorage.setItem(key, '1');
+    else MMKVStorage.deleteItem(key);
+  }
+}
 
 class OfflineVoucherVault {
-  /**
-   * Returns list of all reservation IDs currently saved in the offline vault.
-   */
+  private revision = 0;
+  private listeners = new Set<() => void>();
+  public subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+  public getRevision = () => this.revision;
+  private notify() {
+    this.revision++;
+    this.listeners.forEach(listener => listener());
+  }
+
+  public isBookingDenied(id?: string): boolean {
+    const ns = namespace();
+    if (!ns || !validId(id)) return true;
+    const row = this.rawBooking(ns, id);
+    return blocked(
+      ns,
+      'booking',
+      aliases(id, ...(row ? bookingAliases(row) : [])),
+    );
+  }
+  public isVoucherDenied(id?: string): boolean {
+    const ns = namespace();
+    if (!ns || !validId(id)) return true;
+    const row = this.rawVoucher(ns, id);
+    return blocked(
+      ns,
+      'voucher',
+      aliases(id, ...(row ? reservationAliases(row) : [])),
+    );
+  }
+  public isListDenied(): boolean {
+    const ns = namespace();
+    return !ns || MMKVStorage.getString(ns + 'listDenied') === '1';
+  }
+
+  private rawBookings(ns: string): BookingRequest[] {
+    const rows = MMKVStorage.getObject<BookingRequest[]>(ns + 'bookings');
+    return Array.isArray(rows) ? rows.filter(validBooking) : [];
+  }
+  private rawVoucher(ns: string, idOrRef: string): CachedReservation | null {
+    const direct = MMKVStorage.getObject<CachedReservation>(
+      ns + 'reservation:' + idKey(idOrRef),
+    );
+    const mapped = MMKVStorage.getString(ns + 'reference:' + refKey(idOrRef));
+    const row =
+      direct ??
+      (mapped
+        ? MMKVStorage.getObject<CachedReservation>(
+            ns + 'reservation:' + idKey(mapped),
+          )
+        : null);
+    return validReservation(row) ? row : null;
+  }
+  private rawBooking(ns: string, idOrRef: string): CachedBookingRequest | null {
+    const direct = MMKVStorage.getObject<CachedBookingRequest>(
+      ns + 'booking:' + idKey(idOrRef),
+    );
+    const fallback = this.rawBookings(ns).find(b =>
+      bookingAliases(b).includes(idOrRef.toUpperCase()),
+    );
+    if (validBooking(direct)) {
+      const latest = MMKVStorage.getObject<CachedBookingRequest>(
+        ns + 'booking:' + idKey(direct.id),
+      );
+      if (validBooking(latest))
+        return bookingAliases(latest).includes(idOrRef.toUpperCase())
+          ? latest
+          : null;
+    }
+    return validBooking(fallback) ? fallback : null;
+  }
+  private rawIds(ns: string): string[] {
+    const ids = MMKVStorage.getObject<string[]>(ns + 'savedIds');
+    return Array.isArray(ids) ? ids.filter(validId) : [];
+  }
+
   public getSavedReservationIds(): string[] {
-    try {
-      const ids = MMKVStorage.getObject<string[]>(VAULT_KEYS.SAVED_IDS_INDEX);
-      return Array.isArray(ids) ? ids : [];
-    } catch {
-      return [];
-    }
+    return this.getAllVouchers().map(v => v.id);
   }
 
-  /**
-   * Checks whether a specific reservation or voucher is safely stored offline.
-   */
   public isVoucherSaved(idOrRef?: string): boolean {
-    if (!idOrRef) return false;
-    const direct = MMKVStorage.getObject<Reservation>(
-      `${VAULT_KEYS.VOUCHER_PREFIX}${idOrRef}`,
-    );
-    if (direct) return true;
-
-    const mappedId = MMKVStorage.getString(
-      `${VAULT_KEYS.REF_MAP_PREFIX}${idOrRef.toUpperCase()}`,
-    );
-    return Boolean(mappedId);
+    return Boolean(this.getVoucher(idOrRef));
   }
 
-  /**
-   * Persists a confirmed reservation / check-in voucher to the device's encrypted MMKV storage.
-   */
-  public saveVoucher(reservation: CachedReservation): void {
-    if (!reservation || !reservation.id) return;
-
-    try {
-      const cachedData: CachedReservation = {
-        ...reservation,
-        _isOfflineCached: true,
-        _cachedAt: new Date().toISOString(),
-      };
-
-      // 1. Save by primary reservation ID
-      MMKVStorage.setObject(
-        `${VAULT_KEYS.VOUCHER_PREFIX}${reservation.id}`,
-        cachedData,
+  /** Store actual authorized reservation only. No fabricated reference or
+   * money fields, no adoption of an old account's response. */
+  public saveVoucher(
+    reservation: CachedReservation,
+    epoch = getSessionEpoch(),
+  ): boolean {
+    const ns = namespace(epoch);
+    if (!ns || !validReservation(reservation)) return false;
+    const row: CachedReservation = {
+      ...reservation,
+      _isOfflineCached: true,
+      _cachedAt: new Date().toISOString(),
+    };
+    if (String(row.status).toUpperCase() === 'CANCELLED')
+      delete row.fulfillmentPayload;
+    setBlocked(ns, 'voucher', reservationAliases(row), false);
+    MMKVStorage.setObject(ns + 'reservation:' + idKey(row.id), row);
+    if (validId(row.bookingReference))
+      MMKVStorage.setItem(
+        ns + 'reference:' + refKey(row.bookingReference),
+        row.id,
       );
-
-      // 2. Map bookingReference to reservation ID for quick resolution
-      if (reservation.bookingReference) {
-        const refUpper = reservation.bookingReference.trim().toUpperCase();
-        MMKVStorage.setItem(
-          `${VAULT_KEYS.REF_MAP_PREFIX}${refUpper}`,
-          reservation.id,
-        );
-      }
-
-      // 3. Map bookingRequestId to reservation ID if present
-      if (reservation.bookingRequestId) {
-        MMKVStorage.setItem(
-          `${VAULT_KEYS.REF_MAP_PREFIX}${reservation.bookingRequestId}`,
-          reservation.id,
-        );
-      }
-
-      // 4. Update the saved IDs index
-      const savedIds = this.getSavedReservationIds();
-      if (!savedIds.includes(reservation.id)) {
-        savedIds.push(reservation.id);
-        MMKVStorage.setObject(VAULT_KEYS.SAVED_IDS_INDEX, savedIds);
-      }
-    } catch (err) {
-      console.warn(
-        '[OfflineVoucherVault] Failed to save voucher offline:',
-        err,
-      );
-    }
+    MMKVStorage.setItem(
+      ns + 'reference:' + refKey(row.bookingRequestId),
+      row.id,
+    );
+    const ids = this.rawIds(ns);
+    if (!ids.includes(row.id))
+      MMKVStorage.setObject(ns + 'savedIds', [...ids, row.id]);
+    this.notify();
+    return true;
   }
 
-  /**
-   * Retrieves a reservation voucher from the offline vault by ID, booking reference, or request ID.
-   */
   public getVoucher(idOrRef?: string): CachedReservation | null {
-    if (!idOrRef) return null;
-
-    try {
-      // Direct lookup by ID
-      const direct = MMKVStorage.getObject<CachedReservation>(
-        `${VAULT_KEYS.VOUCHER_PREFIX}${idOrRef}`,
-      );
-      if (direct) return { ...direct, _isOfflineCached: true };
-
-      // Lookup via reference mapping
-      const mappedId = MMKVStorage.getString(
-        `${VAULT_KEYS.REF_MAP_PREFIX}${idOrRef.trim().toUpperCase()}`,
-      );
-      if (mappedId) {
-        const mappedVoucher = MMKVStorage.getObject<CachedReservation>(
-          `${VAULT_KEYS.VOUCHER_PREFIX}${mappedId}`,
-        );
-        if (mappedVoucher) return { ...mappedVoucher, _isOfflineCached: true };
-      }
-
-      // Fallback search across all saved vouchers
-      const allSaved = this.getAllVouchers();
-      const match = allSaved.find(
-        v =>
-          v.id === idOrRef ||
-          (v as any)._id === idOrRef ||
-          v.bookingReference?.toUpperCase() === idOrRef.toUpperCase() ||
-          v.bookingRequestId === idOrRef,
-      );
-      return match ? { ...match, _isOfflineCached: true } : null;
-    } catch (err) {
-      console.warn('[OfflineVoucherVault] Failed to get voucher offline:', err);
-      return null;
-    }
+    const ns = namespace();
+    if (!ns || !validId(idOrRef)) return null;
+    const row = this.rawVoucher(ns, idOrRef);
+    if (!row || blocked(ns, 'voucher', reservationAliases(row))) return null;
+    return { ...row, _isOfflineCached: true };
   }
 
-  /**
-   * Returns all vouchers currently saved offline in chronological order.
-   */
   public getAllVouchers(): CachedReservation[] {
-    const ids = this.getSavedReservationIds();
-    const list: CachedReservation[] = [];
-
-    for (const id of ids) {
-      const v = MMKVStorage.getObject<CachedReservation>(
-        `${VAULT_KEYS.VOUCHER_PREFIX}${id}`,
+    const ns = namespace();
+    if (!ns) return [];
+    return this.rawIds(ns)
+      .map(id => this.getVoucher(id))
+      .filter((v): v is CachedReservation => !!v)
+      .sort(
+        (a, b) =>
+          new Date(b.bookingDate || b.createdAt).getTime() -
+          new Date(a.bookingDate || a.createdAt).getTime(),
       );
-      if (v) {
-        list.push({ ...v, _isOfflineCached: true });
-      }
-    }
-
-    return list.sort((a, b) => {
-      const dateA = new Date(a.bookingDate || a.createdAt).getTime();
-      const dateB = new Date(b.bookingDate || b.createdAt).getTime();
-      return dateB - dateA;
-    });
   }
 
-  /**
-   * Caches the user's booking requests list. If any request contains an accepted reservation
-   * or fulfillmentPayload (vaultPin / rideStartOtp / WK reference), automatically caches it offline.
-   */
-  public saveBookings(bookings: BookingRequest[]): void {
-    if (!Array.isArray(bookings)) return;
-
-    try {
-      MMKVStorage.setObject(VAULT_KEYS.BOOKINGS_LIST, bookings);
-
-      for (const booking of bookings) {
-        const cachedRes = booking.reservation as CachedReservation | undefined;
-        const fulfillmentPayload =
-          booking.fulfillmentPayload ?? cachedRes?.fulfillmentPayload;
-
-        if (cachedRes) {
-          this.saveVoucher(
-            fulfillmentPayload && !cachedRes.fulfillmentPayload
-              ? { ...cachedRes, fulfillmentPayload }
-              : cachedRes,
-          );
-        } else if (
-          booking.id &&
-          (fulfillmentPayload || booking.bookingReference)
-        ) {
-          const status = String(booking.status || '').toUpperCase();
-          if (
-            status === 'CONFIRMED' ||
-            status === 'COMPLETED' ||
-            status === 'ACCEPTED' ||
-            fulfillmentPayload
-          ) {
-            this.saveVoucher({
-              id: booking.id,
-              bookingRequestId: booking.id,
-              bookingReference:
-                booking.bookingReference ||
-                `WK-${booking.id.slice(-6).toUpperCase()}`,
-              businessId: booking.businessId,
-              businessName: booking.businessName,
-              businessCategory: booking.businessCategory,
-              serviceName: booking.serviceName,
-              bookingDate: booking.bookingDate,
-              checkInDate: booking.checkInDate,
-              checkOutDate: booking.checkOutDate,
-              startAt: booking.startAt,
-              endAt: booking.endAt,
-              guestCount: booking.guestCount,
-              unitsCount: booking.unitsCount,
-              travelerHash: booking.travelerHash,
-              status:
-                status === 'COMPLETED'
-                  ? 'COMPLETED'
-                  : status === 'CANCELLED'
-                    ? 'CANCELLED'
-                    : 'CONFIRMED',
-              vendorConfirmedAt: booking.confirmedAt || booking.createdAt,
-              priceSnapshotMinor: booking.priceSnapshotMinor,
-              currency: booking.currency,
-              fulfillmentPayload: fulfillmentPayload ?? undefined,
-              createdAt: booking.createdAt,
-            });
-          }
-        }
-
-        if (booking.id) {
-          const enriched: CachedBookingRequest = {
-            ...booking,
-            fulfillmentPayload: fulfillmentPayload ?? undefined,
-          };
-          MMKVStorage.setObject(
-            `${VAULT_KEYS.BOOKING_DETAIL_PREFIX}${booking.id}`,
-            enriched,
-          );
-          if (cachedRes?.id) {
-            MMKVStorage.setObject(
-              `${VAULT_KEYS.BOOKING_DETAIL_PREFIX}${cachedRes.id}`,
-              enriched,
-            );
-          }
-        }
-      }
-    } catch (err) {
-      console.warn('[OfflineVoucherVault] Failed to save bookings list:', err);
-    }
-  }
-
-  /**
-   * Retrieves offline cached booking requests.
-   */
-  public getBookings(): BookingRequest[] {
-    try {
-      const list = MMKVStorage.getObject<BookingRequest[]>(
-        VAULT_KEYS.BOOKINGS_LIST,
-      );
-      return Array.isArray(list) ? list : [];
-    } catch {
-      return [];
-    }
-  }
-
-  /**
-   * Retrieves offline cached booking request detail by ID, reservation ID, or booking reference,
-   * hydrating fulfillmentPayload (vaultPin, rideStartOtp, QR ref) from the voucher vault.
-   */
-  public getBookingDetail(id?: string): CachedBookingRequest | null {
-    if (!id) return null;
-    try {
-      const cachedVoucher = this.getVoucher(id);
-      const direct = MMKVStorage.getObject<CachedBookingRequest>(
-        `${VAULT_KEYS.BOOKING_DETAIL_PREFIX}${id}`,
-      );
-      const base =
-        direct ||
-        this.getBookings().find(
-          b =>
-            b.id === id ||
-            b.reservation?.id === id ||
-            b.bookingReference?.toUpperCase() === id.toUpperCase(),
-        ) ||
-        null;
-
-      if (!base && !cachedVoucher) return null;
-
-      if (!base && cachedVoucher) {
-        return {
-          id: cachedVoucher.bookingRequestId || cachedVoucher.id,
-          bookingReference: cachedVoucher.bookingReference || cachedVoucher.id,
-          businessId: cachedVoucher.businessId,
-          businessName: cachedVoucher.businessName,
-          businessCategory: cachedVoucher.businessCategory,
-          serviceId: cachedVoucher.service?.id,
-          serviceName: cachedVoucher.serviceName,
-          bookingDate: cachedVoucher.bookingDate,
-          checkInDate: cachedVoucher.checkInDate,
-          checkOutDate: cachedVoucher.checkOutDate,
-          startAt: cachedVoucher.startAt,
-          endAt: cachedVoucher.endAt,
-          guestCount: cachedVoucher.guestCount,
-          unitsCount: cachedVoucher.unitsCount,
-          travelerHash: cachedVoucher.travelerHash || '',
-          status: cachedVoucher.status,
-          currency: cachedVoucher.currency || 'INR',
-          priceSnapshotMinor: cachedVoucher.priceSnapshotMinor || 0,
-          reservation: cachedVoucher,
-          fulfillmentPayload: cachedVoucher.fulfillmentPayload ?? undefined,
-          createdAt: cachedVoucher.createdAt,
-          _isOfflineCached: true,
-          _cachedAt: cachedVoucher._cachedAt,
+  /** A single authorized detail updates just that booking. A complete list
+   * replaces the list index, not unrelated saved records. */
+  public saveBookings(
+    bookings: BookingRequest[],
+    epoch = getSessionEpoch(),
+    replaceList = false,
+  ): boolean {
+    const ns = namespace(epoch);
+    if (!ns || !Array.isArray(bookings) || !bookings.every(validBooking))
+      return false;
+    const merged = new Map(
+      (replaceList ? [] : this.rawBookings(ns)).map(b => [b.id, b]),
+    );
+    for (const booking of bookings) {
+      const row: CachedBookingRequest = { ...booking };
+      const actual =
+        validReservation(booking.reservation) &&
+        booking.reservation.bookingRequestId === booking.id
+          ? booking.reservation
+          : null;
+      // Do not manufacture a voucher from a host's ACCEPTED status or a
+      // booking-only payload. Never carry an old reservation into a new read.
+      if (actual) {
+        const voucher = {
+          ...actual,
+          fulfillmentPayload:
+            actual.fulfillmentPayload ?? booking.fulfillmentPayload,
         };
+        if (String(voucher.status).toUpperCase() === 'CANCELLED')
+          delete voucher.fulfillmentPayload;
+        row.reservation = voucher;
+        row.fulfillmentPayload = voucher.fulfillmentPayload;
+        this.saveVoucher(voucher, epoch);
+      } else {
+        const previous = this.rawVoucher(ns, booking.id);
+        if (previous)
+          setBlocked(ns, 'voucher', reservationAliases(previous), true);
+        delete row.reservation;
+        delete row.fulfillmentPayload;
       }
-
-      if (!base) return null;
-
-      const fulfillmentPayload =
-        base.fulfillmentPayload ??
-        (base.reservation as CachedReservation | undefined)
-          ?.fulfillmentPayload ??
-        cachedVoucher?.fulfillmentPayload;
-
-      return {
-        ...base,
-        reservation: base.reservation ?? cachedVoucher ?? undefined,
-        fulfillmentPayload: fulfillmentPayload ?? undefined,
-        _isOfflineCached: true,
-        _cachedAt: cachedVoucher?._cachedAt ?? new Date().toISOString(),
-      };
-    } catch {
-      return null;
+      setBlocked(ns, 'booking', bookingAliases(row), false);
+      MMKVStorage.setObject(ns + 'booking:' + idKey(row.id), row);
+      if (row.reservation)
+        MMKVStorage.setObject(ns + 'booking:' + idKey(row.reservation.id), row);
+      merged.set(row.id, row);
     }
+    MMKVStorage.setObject(ns + 'bookings', [...merged.values()]);
+    if (replaceList) MMKVStorage.deleteItem(ns + 'listDenied');
+    this.notify();
+    return true;
   }
 
-  /**
-   * Deletes a reservation from offline storage.
-   */
-  public removeVoucher(id: string): void {
-    try {
-      const v = MMKVStorage.getObject<Reservation>(
-        `${VAULT_KEYS.VOUCHER_PREFIX}${id}`,
-      );
-      if (v?.bookingReference) {
-        MMKVStorage.deleteItem(
-          `${VAULT_KEYS.REF_MAP_PREFIX}${v.bookingReference.trim().toUpperCase()}`,
-        );
-      }
-      MMKVStorage.deleteItem(`${VAULT_KEYS.VOUCHER_PREFIX}${id}`);
+  public getBookings(): CachedBookingRequest[] {
+    const ns = namespace();
+    if (!ns || MMKVStorage.getString(ns + 'listDenied') === '1') return [];
+    return this.rawBookings(ns)
+      .map(b => this.getBookingDetail(b.id))
+      .filter((b): b is CachedBookingRequest => !!b);
+  }
 
-      const savedIds = this.getSavedReservationIds().filter(i => i !== id);
-      MMKVStorage.setObject(VAULT_KEYS.SAVED_IDS_INDEX, savedIds);
-    } catch (err) {
-      console.warn('[OfflineVoucherVault] Failed to remove voucher:', err);
+  public getBookingDetail(id?: string): CachedBookingRequest | null {
+    const ns = namespace();
+    if (!ns || !validId(id)) return null;
+    const row = this.rawBooking(ns, id);
+    if (!row || blocked(ns, 'booking', bookingAliases(row))) return null;
+    if (row.reservation && !this.getVoucher(row.reservation.id)) {
+      const {
+        reservation: _reservation,
+        fulfillmentPayload: _fulfillmentPayload,
+        ...withoutDenied
+      } = row;
+      return { ...withoutDenied, _isOfflineCached: true };
     }
+    return { ...row, _isOfflineCached: true };
+  }
+
+  /** Explicit server denial hides every known alias, without erasing any
+   * saved records. Only a fresh authorized exact response clears its marker. */
+  public denyBooking(id: string, epoch = getSessionEpoch()): void {
+    const ns = namespace(epoch);
+    if (!ns || !validId(id)) return;
+    const booking = this.rawBooking(ns, id);
+    const voucher = this.rawVoucher(ns, id);
+    setBlocked(
+      ns,
+      'booking',
+      aliases(
+        id,
+        ...(booking ? bookingAliases(booking) : []),
+        ...(voucher ? reservationAliases(voucher) : []),
+      ),
+      true,
+    );
+    if (voucher) setBlocked(ns, 'voucher', reservationAliases(voucher), true);
+    this.notify();
+  }
+
+  public denyReservation(id: string, epoch = getSessionEpoch()): void {
+    const ns = namespace(epoch);
+    if (!ns || !validId(id)) return;
+    setBlocked(ns, 'voucher', aliases(id), true);
+    this.denyBooking(id, epoch);
+  }
+
+  public denyBookings(epoch = getSessionEpoch()): void {
+    const ns = namespace(epoch);
+    if (!ns) return;
+    MMKVStorage.setItem(ns + 'listDenied', '1');
+    for (const b of this.rawBookings(ns)) this.denyBooking(b.id, epoch);
+    for (const id of this.rawIds(ns)) this.denyReservation(id, epoch);
+    this.notify();
+  }
+
+  public removeVoucher(id: string): void {
+    const ns = namespace();
+    if (!ns || !validId(id)) return;
+    const v = this.rawVoucher(ns, id);
+    if (!v) return;
+    if (validId(v.bookingReference))
+      MMKVStorage.deleteItem(ns + 'reference:' + refKey(v.bookingReference));
+    MMKVStorage.deleteItem(ns + 'reference:' + refKey(v.bookingRequestId));
+    MMKVStorage.deleteItem(ns + 'reservation:' + idKey(v.id));
+    MMKVStorage.setObject(
+      ns + 'savedIds',
+      this.rawIds(ns).filter(i => i !== v.id),
+    );
   }
 }
 

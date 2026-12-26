@@ -22,6 +22,7 @@ import { BookingRequest } from '../../../../types/local.types';
 import { formatBookingSnapshotMoney } from '../../../../utils/bookingSnapshotMoney';
 import { haptics } from '../../../../utils/haptics';
 import { showToast } from '../../../../utils/toast';
+import { getSessionEpoch, getSyncAccountId } from '../../../../db/sessionEpoch';
 
 export function isFulfillmentUnlocked(status?: string): boolean {
   const s = (status || '').toUpperCase();
@@ -38,6 +39,7 @@ export function BookingVoucherPass({
   isOfflineSaved = false,
 }: BookingVoucherPassProps) {
   const theme = useTheme();
+  const epoch = getSessionEpoch();
   const [isFlipped, setIsFlipped] = useState(false);
   const flipProgress = useSharedValue(0);
   const showOfflinePill =
@@ -142,15 +144,21 @@ export function BookingVoucherPass({
 
   const bookingRef =
     (booking as any)?.bookingReference ||
-    (booking as any)?.confirmationCode ||
-    (booking?.id ? `TS-${booking.id.slice(-6).toUpperCase()}` : 'TS-849201');
+    booking.reservation?.bookingReference ||
+    'Reference unavailable';
 
   const normalizedStatus = (booking?.status || '').toUpperCase();
   const isCompleted = normalizedStatus === 'COMPLETED';
+  const hasVerifiedVoucher = Boolean(
+    booking.reservation?.id &&
+    booking.reservation.bookingRequestId === booking.id &&
+    ['CONFIRMED', 'COMPLETED'].includes(
+      String(booking.reservation.status).toUpperCase(),
+    ),
+  );
   const isKeyUnlocked =
-    normalizedStatus === 'CONFIRMED' ||
-    normalizedStatus === 'ACCEPTED' ||
-    normalizedStatus === 'CHECKED_IN';
+    hasVerifiedVoucher &&
+    ['CONFIRMED', 'ACCEPTED', 'CHECKED_IN'].includes(normalizedStatus);
   const isPending =
     normalizedStatus === 'REQUESTED' ||
     normalizedStatus === 'PENDING' ||
@@ -162,9 +170,15 @@ export function BookingVoucherPass({
     normalizedStatus === 'REJECTED';
 
   const copyCredential = async (label: string, value: string) => {
+    if (
+      !getSyncAccountId() ||
+      epoch !== getSessionEpoch() ||
+      !hasVerifiedVoucher
+    )
+      return;
     haptics.selection();
     await Clipboard.setStringAsync(value);
-    showToast.success(`${label} Copied! 📋`, value);
+    if (epoch === getSessionEpoch()) showToast.success(`${label} Copied! 📋`);
   };
 
   return (
@@ -846,7 +860,7 @@ export function BookingVoucherPass({
               </View>
 
               {/* Conditional Content: Unlocked vs Locked Vault */}
-              {isKeyUnlocked || isCompleted ? (
+              {isKeyUnlocked || (isCompleted && hasVerifiedVoucher) ? (
                 (() => {
                   const fp = booking.fulfillmentPayload;
                   if (fp?.mode === 'OTP_START_END') {

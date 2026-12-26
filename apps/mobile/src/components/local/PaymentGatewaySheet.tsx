@@ -1,4 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -21,6 +27,12 @@ import { normalizeApiError } from '../../utils/error';
 import { appAlert } from '../../utils/dialog';
 import { haptics } from '../../utils/haptics';
 import { showToast } from '../../utils/toast';
+import {
+  assertSessionEpoch,
+  getSessionEpoch,
+  getSyncAccountId,
+  onSyncAccountChange,
+} from '../../db/sessionEpoch';
 
 interface PaymentGatewaySheetProps {
   visible: boolean;
@@ -60,6 +72,21 @@ export function PaymentGatewaySheet({
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
   const [isProcessing, setIsProcessing] = useState(false);
+  const sessionEpoch = useSyncExternalStore(
+    onSyncAccountChange,
+    getSessionEpoch,
+    getSessionEpoch,
+  );
+  const intentScope = useRef<{
+    result: BookingCheckoutResult;
+    epoch: number;
+  } | null>(null);
+  if (!checkoutResult) intentScope.current = null;
+  else if (intentScope.current?.result !== checkoutResult)
+    intentScope.current = { result: checkoutResult, epoch: sessionEpoch };
+  const epoch = intentScope.current?.epoch ?? sessionEpoch;
+  const isCurrentAccount = () =>
+    Boolean(getSyncAccountId()) && epoch === getSessionEpoch();
 
   const provider = (
     checkoutResult?.provider ||
@@ -176,6 +203,8 @@ export function PaymentGatewaySheet({
   ]);
 
   const syncConfirmedBookingToVault = async (): Promise<any> => {
+    assertSessionEpoch(epoch);
+    if (!isCurrentAccount()) throw new Error('Booking session changed');
     const {
       localDiscoverApi,
     } = require('../../services/api/local/discover.api');
@@ -183,13 +212,11 @@ export function PaymentGatewaySheet({
       offlineVoucherVault,
     } = require('../../services/local/offlineVoucherVault');
     const res = await localDiscoverApi.getTravelerBookingDetail(bookingId);
-    const updated = (res as any)?.data || res;
-    if (updated && typeof updated === 'object') {
-      offlineVoucherVault.saveBookings([updated]);
-      if (updated.reservation) {
-        offlineVoucherVault.saveVoucher(updated.reservation);
-      }
-    }
+    assertSessionEpoch(epoch);
+    const updated = res?.success === true ? res.data : null;
+    if (updated?.id !== bookingId)
+      throw new Error('Booking information unavailable');
+    offlineVoucherVault.saveBookings([updated], epoch);
     queryClient.invalidateQueries({
       queryKey: queryKeys.local.travelerBookings,
     });
@@ -213,6 +240,7 @@ export function PaymentGatewaySheet({
         }
         await new Promise(r => setTimeout(r, 1200));
       }
+      if (!isCurrentAccount()) return;
       haptics.success();
       showToast.success('Escrow Payment Captured!');
       onSuccess(confirmed);
@@ -222,7 +250,13 @@ export function PaymentGatewaySheet({
   };
 
   useEffect(() => {
-    if (!visible || !hasNativeRazorpay || nativeAttemptedFallback) return;
+    if (
+      !visible ||
+      !hasNativeRazorpay ||
+      nativeAttemptedFallback ||
+      !isCurrentAccount()
+    )
+      return;
     let cancelled = false;
 
     const launchNativeCheckout = async () => {
@@ -242,11 +276,11 @@ export function PaymentGatewaySheet({
             contact: travelerPhone || '',
           },
         });
-        if (!cancelled) {
+        if (!cancelled && isCurrentAccount()) {
           await pollAndConfirmEscrow();
         }
       } catch (err: any) {
-        if (cancelled) return;
+        if (cancelled || !isCurrentAccount()) return;
         const desc = String(
           err?.description || err?.message || '',
         ).toLowerCase();
@@ -265,6 +299,7 @@ export function PaymentGatewaySheet({
     };
   }, [
     visible,
+    sessionEpoch,
     hasNativeRazorpay,
     nativeAttemptedFallback,
     keyId,
@@ -279,6 +314,7 @@ export function PaymentGatewaySheet({
   ]);
 
   const handleSandboxAuthorize = async () => {
+    if (!isCurrentAccount()) return;
     setIsProcessing(true);
     haptics.medium();
     try {
@@ -318,6 +354,7 @@ export function PaymentGatewaySheet({
       }
 
       const updated = await syncConfirmedBookingToVault();
+      if (!isCurrentAccount()) return;
       haptics.success();
       showToast.success(
         'Escrow Payment Confirmed',
@@ -325,6 +362,7 @@ export function PaymentGatewaySheet({
       );
       onSuccess(updated);
     } catch (err: any) {
+      if (!isCurrentAccount()) return;
       appAlert(
         'Payment Authorization Failed',
         normalizeApiError(err).message || 'Could not confirm sandbox payment.',
@@ -335,9 +373,11 @@ export function PaymentGatewaySheet({
   };
 
   const handlePollStatus = async () => {
+    if (!isCurrentAccount()) return;
     setIsProcessing(true);
     try {
       const updated = await syncConfirmedBookingToVault();
+      if (!isCurrentAccount()) return;
       const status = String(updated?.status || '').toLowerCase();
       if (
         status === 'confirmed' ||
@@ -354,13 +394,14 @@ export function PaymentGatewaySheet({
         );
       }
     } catch (err: any) {
+      if (!isCurrentAccount()) return;
       appAlert('Verification Error', normalizeApiError(err).message);
     } finally {
       setIsProcessing(false);
     }
   };
 
-  if (!visible || !checkoutResult) return null;
+  if (!visible || !checkoutResult || !isCurrentAccount()) return null;
 
   return (
     <Modal
@@ -420,6 +461,7 @@ export function PaymentGatewaySheet({
                   source={{ html: razorpayHtml }}
                   javaScriptEnabled
                   onMessage={async (evt: { nativeEvent: { data: string } }) => {
+                    if (!isCurrentAccount()) return;
                     try {
                       const data = JSON.parse(evt.nativeEvent.data);
                       if (data.type === 'razorpay_success') {
