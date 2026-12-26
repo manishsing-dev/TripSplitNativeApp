@@ -132,6 +132,7 @@ it('preserves legitimate same-account offline trip fallback but rejects server d
     {
       id: 'alice-trip',
       title: 'Alice offline trip',
+      baseCurrency: 'INR',
       totalBudgetMinor: 0,
       totalSpentMinor: 0,
     },

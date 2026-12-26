@@ -3,7 +3,7 @@ import { renderHook, waitFor } from '@testing-library/react-native';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createTestQueryClient } from '../../test-utils/queryClient';
 import { bindSyncAccount } from '../db/sessionEpoch';
-import { useTripSummary } from '../hooks/useTrips';
+import { useMyTrips, useTrip, useTripSummary } from '../hooks/useTrips';
 import { useUserAnalytics } from '../hooks/useAnalytics';
 import {
   expenseReportMoney,
@@ -18,7 +18,11 @@ import { tripRepository } from '../repositories/trip.repository';
 import { expenseRepository } from '../repositories/expense.repository';
 
 jest.mock('../services/api', () => ({
-  tripsApi: { getTripSummary: jest.fn() },
+  tripsApi: {
+    getTripSummary: jest.fn(),
+    getTrip: jest.fn(),
+    getMyTrips: jest.fn(),
+  },
 }));
 jest.mock('../services/api/client', () => ({
   __esModule: true,
@@ -328,4 +332,69 @@ it('shows year comparison only in the selected report currency', () => {
   expect(
     yearlyCurrencyAnalytics({ yearOverYear: { changePercent: 20 } }, 'USD'),
   ).toBeNull();
+});
+
+it.each([
+  ['JPY', 1234, 5000],
+  ['KWD', 1.234, 5],
+  ['INR', 12.34, 50],
+  ['IDR', 12.34, 50],
+])(
+  'IMP-17 raw cached list and trip member values preserve the %s exponent',
+  async (baseCurrency, spent, budget) => {
+    const row = {
+      id: 'trip-a',
+      title: 'Synthetic trip',
+      baseCurrency,
+      status: 'active',
+      totalSpentMinor: 1234,
+      totalBudgetMinor: 5000,
+    };
+    jest.mocked(tripRepository.getLocalTripById).mockResolvedValue(row as any);
+    jest.mocked(tripRepository.getLocalTrips).mockResolvedValue([row] as any);
+    jest
+      .mocked(tripsApi.getTrip)
+      .mockRejectedValueOnce({ code: 'NETWORK_OFFLINE' });
+    jest
+      .mocked(tripsApi.getMyTrips)
+      .mockRejectedValueOnce({ code: 'NETWORK_OFFLINE' });
+    const detail = renderHook(() => useTrip('trip-a'), { wrapper });
+    const list = renderHook(() => useMyTrips(), { wrapper });
+    await waitFor(() => expect(detail.result.current.isSuccess).toBe(true));
+    await waitFor(() => expect(list.result.current.isSuccess).toBe(true));
+    expect(detail.result.current.data).toMatchObject({
+      baseCurrency,
+      totalBudget: budget,
+      totalSpentBase: spent,
+      members: [{ totalPaidBase: spent, totalOwesBase: spent }],
+    });
+    expect(list.result.current.data?.pages[0]?.trips[0]).toMatchObject({
+      baseCurrency,
+      totalBudget: budget,
+      totalSpentBase: spent,
+    });
+  },
+);
+
+it('IMP-17 raw cached row of unknown historical exponent is unavailable, not INR or guessed cents', async () => {
+  jest.mocked(tripRepository.getLocalTripById).mockResolvedValue({
+    id: 'trip-a',
+    title: 'Synthetic trip',
+    baseCurrency: 'ZZZ',
+    status: 'active',
+    totalSpentMinor: 1234,
+    totalBudgetMinor: 5000,
+  } as any);
+  jest
+    .mocked(tripsApi.getTrip)
+    .mockRejectedValueOnce({ code: 'NETWORK_OFFLINE' });
+  jest
+    .mocked(tripsApi.getTripSummary)
+    .mockRejectedValueOnce({ code: 'NETWORK_OFFLINE' });
+  const detail = renderHook(() => useTrip('trip-a'), { wrapper });
+  const summary = renderHook(() => useTripSummary('trip-a'), { wrapper });
+  await waitFor(() => expect(detail.result.current.isError).toBe(true));
+  await waitFor(() => expect(summary.result.current.isError).toBe(true));
+  expect(detail.result.current.data).toBeUndefined();
+  expect(summary.result.current.data).toBeUndefined();
 });

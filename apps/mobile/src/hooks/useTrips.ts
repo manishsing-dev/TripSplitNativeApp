@@ -18,6 +18,24 @@ import { expenseRepository } from '../repositories/expense.repository';
 import { syncEngine } from '../sync/syncEngine';
 import { isTransientOfflineError } from '../utils/networkErrors';
 import { toMajorUnits } from '../utils/money/money';
+import { CURRENCY_CONFIGS } from '../utils/money/money.types';
+
+// Raw rows have only minor units, so an unknown legacy exponent cannot
+// safely be recovered. These additional explicit backend currency specs
+// match the historical native two-decimal writer. Legacy OMR/BHD/KRW/VND
+// rows without a major-unit snapshot are not reinterpreted.
+const verifiedLegacyTwoDecimal = new Set(['CHF', 'SAR', 'MYR', 'IDR', 'PHP']);
+function cachedTripMajor(minor: number, currency: string): number {
+  if (
+    !Number.isSafeInteger(minor) ||
+    typeof currency !== 'string' ||
+    (!Object.prototype.hasOwnProperty.call(CURRENCY_CONFIGS, currency) &&
+      !verifiedLegacyTwoDecimal.has(currency))
+  ) {
+    throw new Error('Cached trip amount unavailable');
+  }
+  return toMajorUnits(minor, currency);
+}
 
 // ============================================================
 // Trip Templates
@@ -87,8 +105,11 @@ export function useMyTrips(filters?: {
             endDate: lt.endDate,
             status: lt.status,
             baseCurrency: lt.baseCurrency,
-            totalBudget: lt.totalBudgetMinor / 100,
-            totalSpentBase: lt.totalSpentMinor / 100,
+            totalBudget: cachedTripMajor(lt.totalBudgetMinor, lt.baseCurrency),
+            totalSpentBase: cachedTripMajor(
+              lt.totalSpentMinor,
+              lt.baseCurrency,
+            ),
             members: [],
             stops: [],
           };
@@ -237,15 +258,27 @@ export function useTrip(tripId: string) {
           endDate: local.endDate,
           status: local.status,
           baseCurrency: local.baseCurrency,
-          totalBudget: local.totalBudgetMinor / 100,
-          totalSpentBase: local.totalSpentMinor / 100,
+          totalBudget: cachedTripMajor(
+            local.totalBudgetMinor,
+            local.baseCurrency,
+          ),
+          totalSpentBase: cachedTripMajor(
+            local.totalSpentMinor,
+            local.baseCurrency,
+          ),
           members: members.map(m => ({
             userId: m.userId,
             displayName: m.displayName,
             role: m.role,
             isActive: m.isActive,
-            totalPaidBase: m.totalPaidMinor / 100,
-            totalOwesBase: m.totalOwesMinor / 100,
+            totalPaidBase: cachedTripMajor(
+              m.totalPaidMinor,
+              local.baseCurrency,
+            ),
+            totalOwesBase: cachedTripMajor(
+              m.totalOwesMinor,
+              local.baseCurrency,
+            ),
           })),
           stops: [
             {
@@ -329,8 +362,8 @@ export function useTripSummary(tripId: string) {
           status: localTrip.status,
           startDate: localTrip.startDate,
           endDate: localTrip.endDate,
-          totalSpentBase: toMajorUnits(localTrip.totalSpentMinor, currency),
-          totalBudget: toMajorUnits(localTrip.totalBudgetMinor, currency),
+          totalSpentBase: cachedTripMajor(localTrip.totalSpentMinor, currency),
+          totalBudget: cachedTripMajor(localTrip.totalBudgetMinor, currency),
           offlineSnapshot: true,
           members: members
             .filter(
@@ -344,9 +377,9 @@ export function useTripSummary(tripId: string) {
               displayName: member.displayName,
               role: member.role,
               photoURL: member.photoURL,
-              totalPaidBase: toMajorUnits(member.totalPaidMinor, currency),
-              totalOwesBase: toMajorUnits(member.totalOwesMinor, currency),
-              netBalance: toMajorUnits(
+              totalPaidBase: cachedTripMajor(member.totalPaidMinor, currency),
+              totalOwesBase: cachedTripMajor(member.totalOwesMinor, currency),
+              netBalance: cachedTripMajor(
                 member.totalPaidMinor - member.totalOwesMinor,
                 currency,
               ),
@@ -437,7 +470,12 @@ export function useCreateTrip() {
         endDate: localTrip.endDate,
         status: localTrip.status,
         baseCurrency: localTrip.baseCurrency,
-        totalBudget: localTrip.totalBudgetMinor / 100,
+        // This row was just written by the current local writer, so invert
+        // its exact conversion without reinterpreting historical data.
+        totalBudget: toMajorUnits(
+          localTrip.totalBudgetMinor,
+          localTrip.baseCurrency,
+        ),
         totalSpentBase: 0,
         members: [],
         stops: [
