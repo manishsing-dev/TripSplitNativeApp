@@ -13,7 +13,7 @@ import { Card } from '../ui/Card';
 import AppIcon from '../common/AppIcon';
 import { BottomSheet } from '../ui/BottomSheet';
 import { BookingRequest } from '../../types/local.types';
-import { formatAmount } from '../../utils/formatters';
+import { formatBookingSnapshotMoney } from '../../utils/bookingSnapshotMoney';
 import { haptics } from '../../utils/haptics';
 import { BOOKING_REJECTION_PRESETS } from './RejectBookingModal';
 import {
@@ -91,8 +91,8 @@ export function BookingRequestSheet({
     booking?.travelerNote ||
     booking?.requestedDates?.notes ||
     null;
-  const currency = booking?.currency || 'INR';
-  const totalMinor = booking?.priceSnapshotMinor || 0;
+  const currency = booking?.currency;
+  const totalMinor = booking?.priceSnapshotMinor;
   const breakdown = booking?.priceBreakdown;
 
   const bookingId = booking?.id || (booking as any)?._id || '';
@@ -260,8 +260,11 @@ export function BookingRequestSheet({
                   variant="caption"
                   style={{ color: theme.colors.textSecondary }}
                 >
-                  {formatAmount(breakdown.unitPriceMinor / 100, currency)} ×{' '}
-                  {breakdown.durationCount} {breakdown.durationLabel} ×{' '}
+                  {formatBookingSnapshotMoney(
+                    breakdown.unitPriceMinor,
+                    currency,
+                  )}{' '}
+                  × {breakdown.durationCount} {breakdown.durationLabel} ×{' '}
                   {breakdown.unitsCount} {breakdown.unitLabel}
                 </Typography>
                 <Typography
@@ -269,7 +272,10 @@ export function BookingRequestSheet({
                   weight="semibold"
                   style={{ color: theme.colors.textPrimary }}
                 >
-                  {formatAmount(breakdown.subtotalMinor / 100, currency)}
+                  {formatBookingSnapshotMoney(
+                    breakdown.subtotalMinor,
+                    currency,
+                  )}
                 </Typography>
               </View>
             ) : null}
@@ -286,7 +292,7 @@ export function BookingRequestSheet({
                 weight="bold"
                 style={{ color: theme.colors.accent }}
               >
-                {formatAmount(totalMinor / 100, currency)}
+                {formatBookingSnapshotMoney(totalMinor, currency)}
               </Typography>
             </View>
           </Card>

@@ -118,6 +118,8 @@ jest.mock('react-native-reanimated', () => {
     useAnimatedStyle: (fn: () => any) => fn(),
     useReducedMotion: () => false,
     withSpring: (val: number) => val,
+    withTiming: (val: number) => val,
+    Easing: { in: (e: any) => e, out: (e: any) => e, cubic: (v: number) => v },
     interpolate: (val: number) => val,
   };
 });
@@ -159,6 +161,7 @@ jest.mock('react-native-safe-area-context', () => ({
 jest.mock('../providers/ThemeProvider', () => ({
   useTheme: () => ({
     isDark: false,
+    typography: { fontFamily: { preset: 'system' } },
     spacing: { '1': 4, '2': 8, '3': 12, '4': 16 },
     borderRadius: { sm: 6, md: 10, lg: 14, xl: 20 },
     colors: {
@@ -361,6 +364,7 @@ import { MasterUnitDropdown } from '../components/vendor/MasterUnitDropdown';
 import { VendorHomeCockpit } from '../components/vendor/VendorHomeCockpit';
 import { LiveListingPreviewBanner } from '../components/vendor/LiveListingPreviewBanner';
 import { BookingCard } from '../components/local/BookingCard';
+import { BookingRequestSheet } from '../components/local/BookingRequestSheet';
 import { getServiceTypeOptionsForCategory } from '../constants/serviceCatalog';
 import { resolveMediaUri } from '../utils/formatters';
 import { normalizeApiError, stripInternalErrorTraces } from '../utils/error';
@@ -916,5 +920,46 @@ describe('Phase 5 Editorial UI, Offline Vault & Vendor Controls', () => {
     );
     expect(travelerCardTree.getByText('Kayon Resort')).toBeTruthy();
     expect(travelerCardTree.getByText('Voucher')).toBeTruthy();
+  });
+  it('renders saved JPY/KWD booking amounts exactly and missing payout/currency as unavailable', () => {
+    const fixture = {
+      id: 'bk-currency',
+      bookingReference: 'SYNTHETIC',
+      businessId: 'biz',
+      businessName: 'Synthetic',
+      travelerHash: 'hash',
+      travelerName: 'Traveler',
+      status: 'REQUESTED',
+      bookingDate: '2026-12-25',
+      priceSnapshotMinor: 20000,
+      currency: 'JPY',
+      createdAt: '2026-12-03T11:00:00Z',
+    } as any;
+    const voucher = render(<BookingVoucherPass booking={fixture} />);
+    expect(voucher.getByText('JPY 20,000')).toBeTruthy();
+    voucher.unmount();
+    const traveler = render(
+      <BookingCard
+        variant="traveler"
+        booking={{ ...fixture, currency: 'KWD', priceSnapshotMinor: 1234 }}
+        onPress={jest.fn()}
+      />,
+    );
+    expect(traveler.getByText('KWD 1.234')).toBeTruthy();
+    traveler.unmount();
+    const vendor = render(
+      <BookingCard variant="vendor" booking={fixture} onPress={jest.fn()} />,
+    );
+    expect(vendor.getByText('Amount unavailable')).toBeTruthy(); // no authoritative host payout
+    vendor.unmount();
+    const sheet = render(
+      <BookingRequestSheet
+        booking={{ ...fixture, currency: undefined }}
+        visible
+        onClose={jest.fn()}
+        onAction={jest.fn()}
+      />,
+    );
+    expect(sheet.getByText('Amount unavailable')).toBeTruthy();
   });
 });

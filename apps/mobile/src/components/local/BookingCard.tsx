@@ -1,3 +1,4 @@
+import { formatBookingSnapshotMoney } from '../../utils/bookingSnapshotMoney';
 import React, { useMemo } from 'react';
 import {
   View,
@@ -12,11 +13,7 @@ import { Typography } from '../ui/Typography';
 import { Card } from '../ui/Card';
 import AppIcon from '../common/AppIcon';
 import { BookingRequest } from '../../types/local.types';
-import {
-  formatCurrency,
-  formatAmount,
-  resolveMediaUri,
-} from '../../utils/formatters';
+import { resolveMediaUri } from '../../utils/formatters';
 import { haptics } from '../../utils/haptics';
 
 interface BookingCardProps {
@@ -261,31 +258,23 @@ export function BookingCard({
     };
   }, [rawDate]);
 
-  const resolvedPriceMinor =
-    booking?.priceSnapshotMinor ?? (booking as any)?.priceMinor ?? 0;
-
-  const formattedPrice = useMemo(() => {
-    const amount = resolvedPriceMinor / 100;
-    try {
-      return formatCurrency(amount, booking?.currency || 'INR');
-    } catch {
-      return formatAmount(amount, booking?.currency || 'INR');
-    }
-  }, [resolvedPriceMinor, booking?.currency]);
+  const formattedPrice = useMemo(
+    () =>
+      formatBookingSnapshotMoney(
+        booking?.priceSnapshotMinor,
+        booking?.currency,
+      ),
+    [booking?.priceSnapshotMinor, booking?.currency],
+  );
 
   const netHostPayoutMinor =
     booking?.priceBreakdown?.hostReceivesMinor ??
-    (booking as any)?.hostReceivesMinor ??
-    resolvedPriceMinor;
+    (booking as any)?.hostReceivesMinor;
 
-  const formattedHostPayout = useMemo(() => {
-    const amount = netHostPayoutMinor / 100;
-    try {
-      return formatCurrency(amount, booking?.currency || 'INR');
-    } catch {
-      return formatAmount(amount, booking?.currency || 'INR');
-    }
-  }, [netHostPayoutMinor, booking?.currency]);
+  const formattedHostPayout = useMemo(
+    () => formatBookingSnapshotMoney(netHostPayoutMinor, booking?.currency),
+    [netHostPayoutMinor, booking?.currency],
+  );
 
   if (!booking) {
     return null;

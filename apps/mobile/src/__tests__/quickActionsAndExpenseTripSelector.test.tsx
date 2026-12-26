@@ -416,6 +416,68 @@ describe('Add Expense Trip Selector & Quick Actions Fixes', () => {
     expect(payload).not.toHaveProperty('split');
   });
 
+  it('booking draft only prefills actual matching stop denomination and clears on a currency switch', () => {
+    const bookingTrip = {
+      ...mockTripDetailsMap.trip_in_1,
+      _id: 'booking-trip',
+      stops: [
+        {
+          _id: '65f000000000000000000777',
+          name: 'Goa',
+          currency: 'INR',
+          currentExchangeRate: 1,
+        },
+        {
+          _id: '65f000000000000000000778',
+          name: 'Bali',
+          currency: 'IDR',
+          currentExchangeRate: 0.005,
+        },
+      ],
+    };
+    mockTripDetailsMap[bookingTrip._id] = bookingTrip;
+    mockTripsList = [bookingTrip];
+    mockRouteParams = {
+      id: bookingTrip._id,
+      presetTitle: 'Synthetic booking',
+      bookingDraft: 'true',
+      bookingCurrency: 'IDR',
+      bookingAmountMinor: '2000000',
+    };
+    const ui = renderWithQuery(<AddExpenseScreen />);
+    expect(ui.getByPlaceholderText('0.00').props.value).toBe('');
+    expect(ui.queryByText(/Saved booking currency is IDR/)).toBeTruthy();
+    fireEvent.press(ui.getByLabelText('Bali · IDR'));
+    expect(ui.getByPlaceholderText('0.00').props.value).toBe('20000.00');
+    expect(ui.queryByText(/100 INR/)).toBeTruthy();
+    fireEvent.press(ui.getByLabelText('Goa · INR'));
+    expect(ui.getByPlaceholderText('0.00').props.value).toBe('');
+    expect(mockCreateExpense).not.toHaveBeenCalled();
+  });
+
+  it('unlabelled legacy preset amount or unsupported booking currency never becomes a nominal expense', () => {
+    mockRouteParams = {
+      id: 'trip_in_1',
+      presetTitle: 'Old booking',
+      presetAmount: '200',
+    };
+    const legacy = renderWithQuery(<AddExpenseScreen />);
+    expect(legacy.getByPlaceholderText('0.00').props.value).toBe('');
+    expect(
+      legacy.queryByText(/Booking price or currency unavailable/),
+    ).toBeTruthy();
+    legacy.unmount();
+    mockRouteParams = {
+      id: 'trip_in_1',
+      presetTitle: 'Unknown booking',
+      bookingDraft: 'true',
+      bookingCurrency: 'ZZZ',
+      bookingAmountMinor: '2000000',
+    };
+    const unknown = renderWithQuery(<AddExpenseScreen />);
+    expect(unknown.getByPlaceholderText('0.00').props.value).toBe('');
+  });
+
   it('routes Quick Actions Preferences -> /appearance, Privacy -> /privacy, and Add Expense -> /expenses/create', () => {
     const { getByTestId } = renderWithQuery(<QuickActionsScreen />);
 

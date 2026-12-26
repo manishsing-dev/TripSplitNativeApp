@@ -1,4 +1,8 @@
 import {
+  bookingExpenseDraftFromParams,
+  bookingExpenseDraftAmount,
+} from '../../../../utils/bookingSnapshotMoney';
+import {
   expenseStopReview,
   expenseCurrencyExponent,
   reviewedBaseMinor,
@@ -92,6 +96,9 @@ export default function AddExpenseScreen({
     stopId: paramStopId,
     presetTitle,
     presetAmount,
+    bookingDraft,
+    bookingCurrency,
+    bookingAmountMinor,
     presetCategory,
     presetNotes,
   } = useLocalSearchParams<{
@@ -99,10 +106,24 @@ export default function AddExpenseScreen({
     stopId?: string;
     presetTitle?: string;
     presetAmount?: string;
+    bookingDraft?: string;
+    bookingCurrency?: string;
+    bookingAmountMinor?: string;
     presetCategory?: string;
     presetNotes?: string;
   }>();
   const routeTripId = initialTripId ?? paramTripId ?? '';
+  const hasBookingDraft =
+    bookingDraft === 'true' ||
+    bookingCurrency !== undefined ||
+    bookingAmountMinor !== undefined ||
+    presetAmount !== undefined;
+  const bookingSnapshot = useMemo(
+    () => bookingExpenseDraftFromParams(bookingAmountMinor, bookingCurrency),
+    [bookingAmountMinor, bookingCurrency],
+  );
+  const amountCurrencyRef = React.useRef<string | null>(null);
+  const bookingDraftApplied = React.useRef<string | null>(null);
   const [selectedTripId, setSelectedTripId] = useState<string>(routeTripId);
   const [showTripSelectorSheet, setShowTripSelectorSheet] = useState(false);
   const [currentStep, setCurrentStep] = useState(0);
@@ -221,7 +242,7 @@ export default function AddExpenseScreen({
     stopId: paramStopId || stops[0]?._id || '',
     title: presetTitle || '',
     category: presetCategory || 'other',
-    amountLocal: presetAmount || '',
+    amountLocal: '',
     paidBy:
       user?._id && activeMembers.some((m: any) => m.userId === user._id)
         ? user._id
@@ -242,10 +263,10 @@ export default function AddExpenseScreen({
           prev.stopId && stops.some((s: any) => s._id === prev.stopId);
         const isValidParam =
           paramStopId && stops.some((s: any) => s._id === paramStopId);
-        const targetStopId = isValidParam
-          ? paramStopId
-          : isValidCurrent
-            ? prev.stopId
+        const targetStopId = isValidCurrent
+          ? prev.stopId
+          : isValidParam
+            ? paramStopId
             : stops[0]._id;
         if (prev.stopId !== targetStopId) {
           return { ...prev, stopId: targetStopId };
@@ -312,6 +333,30 @@ export default function AddExpenseScreen({
     baseCurrency,
     selectedStop?.currentExchangeRate,
   ]);
+  const bookingDraftKey = JSON.stringify([
+    bookingDraft,
+    bookingCurrency,
+    bookingAmountMinor,
+    presetTitle,
+    presetNotes,
+  ]);
+  useEffect(() => {
+    if (!currency) return;
+    const previous = amountCurrencyRef.current;
+    const changed = previous !== null && previous !== currency;
+    amountCurrencyRef.current = currency;
+    if (
+      hasBookingDraft &&
+      (bookingDraftApplied.current !== bookingDraftKey || changed)
+    ) {
+      bookingDraftApplied.current = bookingDraftKey;
+      const amount = bookingExpenseDraftAmount(bookingSnapshot, currency);
+      setFormData(prev => ({ ...prev, amountLocal: amount }));
+    } else if (changed) {
+      // Manually entered nominal amounts are also not transferable between currencies.
+      setFormData(prev => ({ ...prev, amountLocal: '' }));
+    }
+  }, [currency, hasBookingDraft, bookingSnapshot, bookingDraftKey]);
   const [reviewedParity, setReviewedParity] = useState('');
   useEffect(() => {
     setReviewedParity('');
@@ -932,6 +977,20 @@ export default function AddExpenseScreen({
                       {currency}
                     </Text>
                   </View>
+                  {hasBookingDraft && (
+                    <Text
+                      style={[
+                        styles.heroConversion,
+                        { color: theme.colors.textSecondary },
+                      ]}
+                    >
+                      {bookingSnapshot
+                        ? bookingSnapshot.currency === currency
+                          ? 'Booking snapshot in matching currency. Confirm the amount you actually paid before saving.'
+                          : `Saved booking currency is ${bookingSnapshot.currency}. Select a matching stop or enter the actual paid amount manually; no conversion is assumed.`
+                        : 'Booking price or currency unavailable. Enter the actual paid amount in the selected stop currency.'}
+                    </Text>
+                  )}
                   {currency !== baseCurrency && formData.amountLocal ? (
                     <Text
                       style={[
@@ -1069,6 +1128,8 @@ export default function AddExpenseScreen({
                             return (
                               <Pressable
                                 key={stop._id}
+                                accessibilityRole="button"
+                                accessibilityLabel={`${stop.name || stop.title || 'Stop'} · ${stop.currency || 'Currency unavailable'}`}
                                 style={({ hovered }: WebPressableState) => [
                                   styles.pill,
                                   {
@@ -1101,7 +1162,8 @@ export default function AddExpenseScreen({
                                     },
                                   ]}
                                 >
-                                  {stop.name}
+                                  {stop.name || stop.title || 'Stop'} ·{' '}
+                                  {stop.currency || 'Currency unavailable'}
                                 </Text>
                               </Pressable>
                             );

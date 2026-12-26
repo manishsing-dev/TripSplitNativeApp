@@ -1,3 +1,7 @@
+import {
+  bookingExpenseDraftParams,
+  visibleBookingTrips,
+} from '../../../utils/bookingSnapshotMoney';
 import React, { useState, useEffect, useMemo } from 'react';
 import { View, StyleSheet, ScrollView, Platform } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -58,9 +62,7 @@ export default function BookingDetailScreen() {
     useState<BookingCheckoutResult | null>(null);
 
   const { data: myTripsData } = useMyTrips();
-  const trips =
-    (myTripsData as any)?.trips ||
-    (Array.isArray(myTripsData) ? myTripsData : []);
+  const trips = visibleBookingTrips(myTripsData);
 
   useEffect(() => {
     if (!networkStateService?.subscribe) return;
@@ -296,7 +298,10 @@ export default function BookingDetailScreen() {
       pathname: `/(app)/trips/${targetTripId}/add-expense`,
       params: {
         presetTitle: `${booking.businessName || 'Sanctuary Booking'} (#${booking.bookingReference})`,
-        presetAmount: (booking.priceSnapshotMinor / 100).toString(),
+        ...bookingExpenseDraftParams(
+          booking.priceSnapshotMinor,
+          booking.currency,
+        ),
         presetCategory: category,
         presetNotes: `Booking Ref: #${booking.bookingReference}. Reserved at ${booking.businessName}.`,
       },
@@ -470,7 +475,7 @@ export default function BookingDetailScreen() {
                   weight="bold"
                   style={{ color: theme.colors.success, flex: 1 }}
                 >
-                  Synced to TripSplit Itinerary
+                  Linked trip
                 </Typography>
                 <Typography
                   variant="caption"

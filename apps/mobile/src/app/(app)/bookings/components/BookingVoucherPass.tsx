@@ -19,7 +19,7 @@ import { Typography } from '../../../../components/ui/Typography';
 import { GlassCard } from '../../../../components/ui/GlassCard';
 import AppIcon from '../../../../components/common/AppIcon';
 import { BookingRequest } from '../../../../types/local.types';
-import { formatCurrency, formatAmount } from '../../../../utils/formatters';
+import { formatBookingSnapshotMoney } from '../../../../utils/bookingSnapshotMoney';
 import { haptics } from '../../../../utils/haptics';
 import { showToast } from '../../../../utils/toast';
 
@@ -131,17 +131,14 @@ export function BookingVoucherPass({
     (booking as any)?.service?.name ||
     'Standard Reservation';
 
-  const resolvedPriceMinor =
-    booking?.priceSnapshotMinor ?? (booking as any)?.priceMinor ?? 0;
-
-  const formattedPrice = useMemo(() => {
-    const amount = resolvedPriceMinor / 100;
-    try {
-      return formatCurrency(amount, booking?.currency || 'INR');
-    } catch {
-      return formatAmount(amount, booking?.currency || 'INR');
-    }
-  }, [resolvedPriceMinor, booking?.currency]);
+  const formattedPrice = useMemo(
+    () =>
+      formatBookingSnapshotMoney(
+        booking?.priceSnapshotMinor,
+        booking?.currency,
+      ),
+    [booking?.priceSnapshotMinor, booking?.currency],
+  );
 
   const bookingRef =
     (booking as any)?.bookingReference ||
