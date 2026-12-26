@@ -28,6 +28,7 @@ const mockDb = {
   deleteExpense: jest.fn(async () => {}),
   saveSettlement: jest.fn(async () => {}),
   getPendingSyncQueue: jest.fn(async () => [] as any[]),
+  getConflictSyncQueue: jest.fn(async () => [] as any[]),
   updateSyncQueueItem: jest.fn(async () => {}),
 };
 
@@ -36,7 +37,11 @@ jest.mock('../db', () => ({
 }));
 
 jest.mock('../providers/QueryProvider', () => ({
-  queryClient: { invalidateQueries: jest.fn() },
+  queryClient: {
+    invalidateQueries: jest.fn(),
+    cancelQueries: jest.fn(async () => {}),
+    resetQueries: jest.fn(async () => {}),
+  },
 }));
 
 jest.mock('./syncQueue', () => ({ syncQueue: {} }), { virtual: true });
@@ -48,6 +53,7 @@ jest.mock('../sync/conflictResolver', () => ({
 }));
 
 import { SyncEngine } from '../sync/syncEngine';
+import { tripRevocationKey } from '../db/tripRevocation';
 
 describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Pagination & Revocation', () => {
   beforeEach(() => {
@@ -176,6 +182,9 @@ describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Paginatio
     await engine.pullRemoteChanges();
     expect(mockDb.deleteExpense).toHaveBeenCalledWith('exp_synced', false);
     expect(mockDb.deleteTrip).toHaveBeenCalledWith('trip_revoked_clean');
+    expect(mockMetadata.has(tripRevocationKey('trip_revoked_clean'))).toBe(
+      true,
+    );
 
     // Case 2: Revoked trip WITH unsynced local expense -> flags CONFLICT and preserves unsynced expense
     jest.clearAllMocks();
@@ -213,5 +222,46 @@ describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Paginatio
     });
     expect(mockDb.deleteExpense).not.toHaveBeenCalled();
     expect(mockDb.deleteTrip).not.toHaveBeenCalled();
+    expect(mockMetadata.has(tripRevocationKey('trip_revoked_dirty'))).toBe(
+      true,
+    );
+  });
+  it('revocation wins over same and later page rows; a failed durable write never advances cursor', async () => {
+    const engine = new SyncEngine();
+    const row = {
+      data: {
+        serverTimestamp: '2026-12-18T00:00:00.000Z',
+        trips: [{ _id: 'revoked', title: 'Stale' }],
+        expenses: [{ _id: 'stale', tripId: 'revoked' }],
+        settlements: [{ tripId: 'revoked' }],
+        revokedTripIds: ['revoked'],
+        hasMore: false,
+      },
+    };
+    mockMetadata.set('last_sync_timestamp', '2026-12-17T00:00:00.000Z');
+    mockDb.setSyncMetadata.mockRejectedValueOnce(new Error('disk unavailable'));
+    mockPost.mockResolvedValueOnce(row);
+    expect((await engine.pullRemoteChanges()).errors).toContain(
+      'disk unavailable',
+    );
+    expect(mockMetadata.get('last_sync_timestamp')).toBe(
+      '2026-12-17T00:00:00.000Z',
+    );
+    expect(mockDb.saveTrip).not.toHaveBeenCalled();
+
+    mockPost.mockResolvedValueOnce(row);
+    await engine.pullRemoteChanges();
+    expect(mockMetadata.has(tripRevocationKey('revoked'))).toBe(true);
+    expect(mockDb.saveTrip).not.toHaveBeenCalled();
+    expect(mockDb.saveExpense).not.toHaveBeenCalled();
+    expect(mockDb.saveSettlement).not.toHaveBeenCalled();
+
+    mockPost.mockResolvedValueOnce({
+      data: { ...row.data, revokedTripIds: [] },
+    });
+    await engine.pullRemoteChanges();
+    expect(mockDb.saveTrip).not.toHaveBeenCalled();
+    expect(mockDb.saveExpense).not.toHaveBeenCalled();
+    expect(mockDb.saveSettlement).not.toHaveBeenCalled();
   });
 });

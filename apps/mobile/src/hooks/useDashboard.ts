@@ -1,4 +1,8 @@
 import {
+  getTripRevocationRevision,
+  onTripRevocation,
+} from '../db/tripRevocation';
+import {
   assertSessionEpoch,
   getSessionEpoch,
   onSyncAccountChange,
@@ -264,9 +268,8 @@ function getOfflineDashboardSnapshot(
 ): Promise<OfflineDashboardPayload> {
   if (!accountResetBound && typeof onSyncAccountChange === 'function') {
     accountResetBound = true;
-    onSyncAccountChange(() => {
-      offlineSnapshotCache.clear();
-    });
+    onSyncAccountChange(clearOfflineDashboardSnapshotCache);
+    onTripRevocation(clearOfflineDashboardSnapshotCache);
   }
   const now = Date.now();
   const key = getOfflineSnapshotKey(epoch, filters);
@@ -303,24 +306,34 @@ async function fetchDashboardWithOfflineFallback<T>(
   projectOffline: (offline: OfflineDashboardPayload) => T,
 ): Promise<T> {
   const epoch = getSessionEpoch();
+  const accessRevision = getTripRevocationRevision();
+  const assertAccess = () => {
+    assertSessionEpoch(epoch);
+    if (accessRevision !== getTripRevocationRevision())
+      throw new Error('Trip access changed during dashboard request');
+  };
   try {
     const result = await fetcher();
-    assertSessionEpoch(epoch);
+    assertAccess();
     return result;
   } catch (error) {
     // Never mask auth/server/timeout errors or empty local caches as zero-balance dashboards
-    if (epoch !== getSessionEpoch() || !isTransientOfflineError(error)) {
+    if (
+      epoch !== getSessionEpoch() ||
+      accessRevision !== getTripRevocationRevision() ||
+      !isTransientOfflineError(error)
+    ) {
       throw error;
     }
     const offline = await getOfflineDashboardSnapshot(epoch, filters);
-    assertSessionEpoch(epoch);
+    assertAccess();
     const hasLocalData =
       offline.quickStats.totalTrips > 0 || offline.recentExpenses.length > 0;
     if (!hasLocalData) {
       throw error;
     }
     const projected = projectOffline(offline);
-    assertSessionEpoch(epoch);
+    assertAccess();
     return projected;
   }
 }

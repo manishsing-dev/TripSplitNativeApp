@@ -3,6 +3,7 @@ import { renderHook, waitFor } from '@testing-library/react-native';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createTestQueryClient } from '../../test-utils/queryClient';
 import { bindSyncAccount } from '../db/sessionEpoch';
+import { notifyTripRevocation } from '../db/tripRevocation';
 
 const mockGetLocalTrips = jest.fn();
 const mockGetDashboardExpenses = jest.fn();
@@ -199,5 +200,42 @@ describe('IMP-10: shared offline dashboard snapshot deduplication', () => {
     expect(mockGetLocalTrips).toHaveBeenCalledTimes(2);
 
     client.clear();
+  });
+  it('evicts the same-account offline snapshot immediately when trip access is revoked', async () => {
+    const { client, wrapper } = makeWrapper();
+    const first = renderHook(() => useDashboardTrips(), { wrapper });
+    await waitFor(() => expect(first.result.current.isSuccess).toBe(true));
+    expect(first.result.current.data?.activeTrips).toHaveLength(1);
+    first.unmount();
+    client.clear();
+    mockGetLocalTrips.mockResolvedValue([]);
+    notifyTripRevocation();
+    const second = renderHook(() => useDashboardTrips(), { wrapper });
+    await waitFor(() => expect(second.result.current.isError).toBe(true));
+    expect(second.result.current.data).toBeUndefined();
+    expect(mockGetLocalTrips).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects an in-flight pre-revocation snapshot instead of re-caching its old trip', async () => {
+    let resolveExpenses!: (value: any[]) => void;
+    mockGetDashboardExpenses.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveExpenses = resolve;
+        }),
+    );
+    const { client, wrapper } = makeWrapper();
+    const pending = renderHook(() => useDashboardTrips(), { wrapper });
+    await waitFor(() => expect(resolveExpenses).toBeDefined());
+    notifyTripRevocation();
+    resolveExpenses([]);
+    await waitFor(() => expect(pending.result.current.isError).toBe(true));
+    expect(pending.result.current.data).toBeUndefined();
+    pending.unmount();
+    client.clear();
+    mockGetLocalTrips.mockResolvedValue([]);
+    const retry = renderHook(() => useDashboardTrips(), { wrapper });
+    await waitFor(() => expect(retry.result.current.isError).toBe(true));
+    expect(mockGetLocalTrips).toHaveBeenCalledTimes(2);
   });
 });
