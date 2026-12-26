@@ -1,5 +1,7 @@
 import {
   selectedRangeSummary,
+  selectCurrencyAnalytics,
+  yearlyCurrencyAnalytics,
   formatVerifiedReportMoney,
 } from '../../utils/reportMoney';
 import React, { useState, useMemo, useCallback, useEffect } from 'react';
@@ -119,6 +121,7 @@ export default function AnalyticsScreen() {
     '3M',
   );
   const [refreshing, setRefreshing] = useState(false);
+  const [selectedCurrency, setSelectedCurrency] = useState<string>();
 
   // Ads & Placement Lifecycle
   const { isAdFree } = useAds();
@@ -127,7 +130,7 @@ export default function AnalyticsScreen() {
   useAdPlacement('analytics', { autoTriggerOnMount: true, delayMs: 600 });
 
   // Queries
-  const { data: rawDashboard, refetch: refetchDashboard } = useDashboard();
+  const { refetch: refetchDashboard } = useDashboard();
 
   const {
     data: rawAnalyticsData,
@@ -140,23 +143,28 @@ export default function AnalyticsScreen() {
     ...(timeRange !== 'ALL' && { startDate: getStartDate(timeRange) }),
   });
 
-  const { data: rawYearlyData, refetch: refetchYearly } =
-    useYearlySummary(selectedYear);
+  const {
+    data: rawYearlyData,
+    isError: yearlyError,
+    refetch: refetchYearly,
+  } = useYearlySummary(selectedYear);
 
   // ── Safe Data Normalization ────────────────────────────────
-  const analytics = useMemo(() => {
+  const analyticsPayload = useMemo(() => {
     return rawAnalyticsData?.data || rawAnalyticsData || {};
   }, [rawAnalyticsData]);
-
-  const yearly = useMemo(() => {
-    return rawYearlyData?.data || rawYearlyData || {};
-  }, [rawYearlyData]);
-
-  const dashboard = useMemo(() => {
-    return rawDashboard?.data || rawDashboard || {};
-  }, [rawDashboard]);
-
+  const selectedReport = useMemo(
+    () => selectCurrencyAnalytics(analyticsPayload, selectedCurrency),
+    [analyticsPayload, selectedCurrency],
+  );
+  const analytics = selectedReport.report || {};
   const rangeSummary = selectedRangeSummary(analytics);
+  const yearly = yearlyError
+    ? null
+    : yearlyCurrencyAnalytics(
+        rawYearlyData?.data || rawYearlyData,
+        rangeSummary?.currency,
+      );
   const categories = analytics?.categories || [];
   const monthlySpending = analytics?.monthlySpending || [];
   const dailySpending = analytics?.dailySpending || [];
@@ -201,7 +209,10 @@ export default function AnalyticsScreen() {
   }, [dayPattern]);
 
   const hasData =
-    totalSpent > 0 || categories.length > 0 || monthlySpending.length > 0;
+    totalTransactions > 0 ||
+    totalSpent !== 0 ||
+    categories.length > 0 ||
+    monthlySpending.length > 0;
 
   if (analyticsLoading && !rangeSummary) {
     return (
@@ -222,7 +233,7 @@ export default function AnalyticsScreen() {
     );
   }
 
-  if (analyticsError || !rangeSummary) {
+  if (analyticsError || (!rangeSummary && !selectedReport.knownEmpty)) {
     return (
       <GlobalBackground>
         <View style={styles.loadingContainer}>
@@ -313,9 +324,11 @@ export default function AnalyticsScreen() {
               <Text
                 style={[styles.headerSub, { color: theme.colors.textTertiary }]}
               >
-                {analytics.offlineSnapshot
+                {analyticsPayload.offlineSnapshot
                   ? 'Cached spending · offline'
-                  : 'Macro spending telemetry & trip breakdown'}
+                  : reportCurrency
+                    ? `Spending in ${reportCurrency} · selected dates`
+                    : 'Spending · selected dates'}
               </Text>
             </View>
           </View>
@@ -381,6 +394,44 @@ export default function AnalyticsScreen() {
             />
           </Card>
 
+          {selectedReport.currencies.length > 1 && (
+            <Card variant="outlined" padding={12} style={styles.filterBarCard}>
+              <Text
+                style={[
+                  styles.filterBarLabel,
+                  { color: theme.colors.textTertiary },
+                ]}
+              >
+                REPORT CURRENCY (totals are separate)
+              </Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                {selectedReport.currencies.map(currency => (
+                  <Pressable
+                    key={currency}
+                    accessibilityRole="button"
+                    accessibilityState={{
+                      selected: currency === reportCurrency,
+                    }}
+                    onPress={() => setSelectedCurrency(currency)}
+                    style={{
+                      padding: 10,
+                      borderRadius: 6,
+                      borderWidth: 1,
+                      borderColor:
+                        currency === reportCurrency
+                          ? theme.colors.primary
+                          : theme.colors.border,
+                    }}
+                  >
+                    <Text style={{ color: theme.colors.textPrimary }}>
+                      {currency}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+            </Card>
+          )}
+
           {/* AdMob Banner Slot for Free Users */}
           {!isAdFree && (
             <AdMobBanner
@@ -392,8 +443,8 @@ export default function AnalyticsScreen() {
           {!hasData ? (
             <EmptyState
               icon="📊"
-              title="No Analytics Available"
-              description="Record some trip expenses to populate your visual telemetry and breakdowns."
+              title="No expenses in selected dates"
+              description="No spending was recorded in this date range. Change the timeframe to see other dates."
               actionLabel="Log Expense"
               onAction={() => router.push('/(app)/expenses/new' as any)}
             />
@@ -806,7 +857,7 @@ export default function AnalyticsScreen() {
                               { color: theme.colors.textTertiary },
                             ]}
                           >
-                            Recorded monthly volume
+                            Recorded monthly volume ({reportCurrency})
                           </Text>
                         </View>
                       </View>
@@ -911,7 +962,8 @@ export default function AnalyticsScreen() {
                               { color: theme.colors.textTertiary },
                             ]}
                           >
-                            Active & completed trip distribution
+                            Active & completed trip distribution (
+                            {reportCurrency})
                           </Text>
                         </View>
                       </View>
@@ -1073,72 +1125,74 @@ export default function AnalyticsScreen() {
                   )}
 
                   {/* Year-over-Year Delta Tile */}
-                  {yearly?.yearOverYear && (
-                    <Card
-                      variant="outlined"
-                      padding={18}
-                      style={styles.panelCard}
-                    >
-                      <View style={styles.panelHeader}>
-                        <View
-                          style={[
-                            styles.panelIconWrap,
-                            {
-                              backgroundColor: theme.colors.surfaceElevated,
-                              borderColor: theme.colors.border,
-                              borderWidth: 1,
-                            },
-                          ]}
-                        >
-                          <AppIcon
-                            name="trending-up"
-                            size={16}
-                            color={theme.colors.accent}
-                          />
-                        </View>
-                        <View style={{ flex: 1 }}>
-                          <Text
+                  {yearly?.yearOverYear &&
+                    Number.isFinite(yearly.yearOverYear.changePercent) && (
+                      <Card
+                        variant="outlined"
+                        padding={18}
+                        style={styles.panelCard}
+                      >
+                        <View style={styles.panelHeader}>
+                          <View
                             style={[
-                              styles.panelTitle,
-                              { color: theme.colors.textPrimary },
+                              styles.panelIconWrap,
+                              {
+                                backgroundColor: theme.colors.surfaceElevated,
+                                borderColor: theme.colors.border,
+                                borderWidth: 1,
+                              },
                             ]}
                           >
-                            Year-over-Year Velocity
-                          </Text>
-                          <Text
-                            style={[
-                              styles.panelSub,
-                              { color: theme.colors.textTertiary },
-                            ]}
-                          >
-                            Comparison vs previous calendar year
-                          </Text>
+                            <AppIcon
+                              name="trending-up"
+                              size={16}
+                              color={theme.colors.accent}
+                            />
+                          </View>
+                          <View style={{ flex: 1 }}>
+                            <Text
+                              style={[
+                                styles.panelTitle,
+                                { color: theme.colors.textPrimary },
+                              ]}
+                            >
+                              Year-over-Year Velocity
+                            </Text>
+                            <Text
+                              style={[
+                                styles.panelSub,
+                                { color: theme.colors.textTertiary },
+                              ]}
+                            >
+                              Comparison vs previous calendar year (
+                              {reportCurrency})
+                            </Text>
+                          </View>
                         </View>
-                      </View>
 
-                      <View style={styles.yoyBlock}>
-                        <View style={styles.yoyDeltaRow}>
-                          <Text
-                            style={[
-                              styles.yoyDeltaValue,
-                              { color: theme.colors.positive },
-                            ]}
-                          >
-                            {yearly.yearOverYear.trend === 'up' ? '↑' : '↓'}
-                            {yearly.yearOverYear.changePercent}%
-                          </Text>
-                          <Text
-                            style={[
-                              styles.yoyDeltaLabel,
-                              { color: theme.colors.textSecondary },
-                            ]}
-                          >
-                            relative pace change in {selectedYear}
-                          </Text>
+                        <View style={styles.yoyBlock}>
+                          <View style={styles.yoyDeltaRow}>
+                            <Text
+                              style={[
+                                styles.yoyDeltaValue,
+                                { color: theme.colors.positive },
+                              ]}
+                            >
+                              {yearly.yearOverYear.trend === 'up' ? '↑' : '↓'}
+                              {yearly.yearOverYear.changePercent}%
+                            </Text>
+                            <Text
+                              style={[
+                                styles.yoyDeltaLabel,
+                                { color: theme.colors.textSecondary },
+                              ]}
+                            >
+                              relative pace change in {selectedYear}
+                            </Text>
+                          </View>
                         </View>
-                      </View>
-                    </Card>
-                  )}
+                      </Card>
+                    )}
 
                   {/* Contextual Affiliate Banner & Pro Upgrade for Free Users */}
                   {!isAdFree && (

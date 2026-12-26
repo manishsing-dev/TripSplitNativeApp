@@ -87,3 +87,60 @@ export function selectedRangeSummary(data: any) {
       : null,
   };
 }
+
+/** New analytics payloads contain complete reports per currency. Select exactly
+ * one group, never combine groups or fall back to a legacy aggregate when
+ * the server has declared a grouped payload. Older homogeneous snapshots
+ * remain usable until the grouped backend is deployed. */
+export function selectCurrencyAnalytics(data: any, preferred?: string) {
+  const invalid = {
+    report: null,
+    currencies: [] as string[],
+    knownEmpty: false,
+  };
+  if (!data || typeof data !== 'object') return invalid;
+  if (!Object.prototype.hasOwnProperty.call(data, 'byCurrency')) {
+    const summary = selectedRangeSummary(data);
+    return summary
+      ? { report: data, currencies: [summary.currency], knownEmpty: false }
+      : invalid;
+  }
+  if (!Array.isArray(data.byCurrency)) return invalid;
+  if (data.byCurrency.length === 0) {
+    return {
+      ...invalid,
+      knownEmpty:
+        data.summary?.totalSpent === 0 && data.summary?.totalExpenses === 0,
+    };
+  }
+  const groups = new Map<string, any>();
+  for (const group of data.byCurrency) {
+    const summary = selectedRangeSummary(group);
+    if (
+      !summary ||
+      group.currency !== summary.currency ||
+      groups.has(summary.currency)
+    )
+      return invalid;
+    groups.set(summary.currency, group);
+  }
+  const currencies = [...groups.keys()];
+  const chosen = preferred && groups.has(preferred) ? preferred : currencies[0];
+  return { report: groups.get(chosen), currencies, knownEmpty: false };
+}
+
+/** Year comparisons are independent of date range but must be in the same
+ * currency as the report; never substitute another currency or legacy sum. */
+export function yearlyCurrencyAnalytics(data: any, currency?: string) {
+  if (!currency || !data) return null;
+  if (Object.prototype.hasOwnProperty.call(data, 'byCurrency')) {
+    if (!Array.isArray(data.byCurrency)) return null;
+    const matching = data.byCurrency.filter(
+      (group: any) => group.currency === currency,
+    );
+    return matching.length === 1 ? matching[0] : null;
+  }
+  return data.currency === currency || data.baseCurrency === currency
+    ? data
+    : null;
+}

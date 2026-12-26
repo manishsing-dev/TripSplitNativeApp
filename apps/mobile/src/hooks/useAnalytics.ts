@@ -207,27 +207,15 @@ export function useYearlySummary(year: number) {
   return useQuery({
     queryKey: ['analytics', 'yearly', year],
     queryFn: async () => {
-      try {
-        const response = await apiClient.get(`/analytics/yearly/${year}`);
-        return response.data;
-      } catch {
-        const localTrips = await tripRepository.getLocalTrips().catch(() => []);
-        const currentYearTrips = localTrips.filter(t => {
-          const d = t.startDate ? new Date(t.startDate).getFullYear() : null;
-          return d === year;
+      const epoch = getSessionEpoch();
+      const response = await apiClient.get(`/analytics/yearly/${year}`);
+      assertSessionEpoch(epoch);
+      if (response.success === false || !response.data) {
+        throw Object.assign(new Error('Yearly analytics unavailable'), {
+          statusCode: 502,
         });
-        const totalSpent = currentYearTrips.reduce(
-          (s, t) => s + (t.totalSpentMinor || 0) / 100,
-          0,
-        );
-        return {
-          year,
-          totalSpent,
-          totalTrips: currentYearTrips.length,
-          monthlyBreakdown: [],
-          categories: [],
-        };
       }
+      return response.data;
     },
     staleTime: 300000,
   });

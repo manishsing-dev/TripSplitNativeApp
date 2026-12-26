@@ -9,6 +9,8 @@ import {
   expenseReportMoney,
   recentExpensePanelState,
   selectedRangeSummary,
+  selectCurrencyAnalytics,
+  yearlyCurrencyAnalytics,
 } from '../utils/reportMoney';
 import { tripsApi } from '../services/api';
 import apiClient from '../services/api/client';
@@ -50,26 +52,22 @@ const wrapper = ({ children }: React.PropsWithChildren) => (
 beforeEach(() => {
   bindSyncAccount('alice', true);
   jest.clearAllMocks();
-  jest
-    .mocked(tripRepository.getLocalTripById)
-    .mockResolvedValue({
-      id: 'trip-a',
-      title: 'Synthetic trip',
-      baseCurrency: 'KWD',
-      status: 'active',
-      totalSpentMinor: 1234,
-      totalBudgetMinor: 5000,
-    } as any);
-  jest
-    .mocked(tripRepository.getLocalTripMembers)
-    .mockResolvedValue([
-      {
-        userId: 'alice',
-        isActive: true,
-        totalPaidMinor: 1234,
-        totalOwesMinor: 1234,
-      },
-    ] as any);
+  jest.mocked(tripRepository.getLocalTripById).mockResolvedValue({
+    id: 'trip-a',
+    title: 'Synthetic trip',
+    baseCurrency: 'KWD',
+    status: 'active',
+    totalSpentMinor: 1234,
+    totalBudgetMinor: 5000,
+  } as any);
+  jest.mocked(tripRepository.getLocalTripMembers).mockResolvedValue([
+    {
+      userId: 'alice',
+      isActive: true,
+      totalPaidMinor: 1234,
+      totalOwesMinor: 1234,
+    },
+  ] as any);
 });
 afterEach(() => {
   client.clear();
@@ -263,4 +261,71 @@ it('offline selected-range report uses own verified split, filters dates, and re
   );
   await waitFor(() => expect(mixed.result.current.isError).toBe(true));
   expect(mixed.result.current.data).toBeUndefined();
+});
+
+it('selects exactly one verified backend currency group and never uses the mixed legacy aggregate', () => {
+  const usd = {
+    currency: 'USD',
+    summary: { totalSpent: 10, totalExpenses: 1, baseCurrency: 'USD' },
+    categories: [{ currency: 'USD', totalAmount: 10 }],
+  };
+  const inr = {
+    currency: 'INR',
+    summary: { totalSpent: 270, totalExpenses: 2, baseCurrency: 'INR' },
+    categories: [{ currency: 'INR', totalAmount: 270 }],
+  };
+  const mixed = {
+    summary: { totalSpent: null, totalExpenses: 3, baseCurrency: null },
+    byCurrency: [usd, inr],
+  };
+  expect(selectCurrencyAnalytics(mixed, 'INR')).toEqual({
+    report: inr,
+    currencies: ['USD', 'INR'],
+    knownEmpty: false,
+  });
+  expect(selectCurrencyAnalytics(mixed, 'USD').report).toEqual(usd);
+  expect(selectCurrencyAnalytics(mixed, 'JPY').report).toEqual(usd);
+  expect(
+    selectCurrencyAnalytics({
+      ...mixed,
+      summary: { totalSpent: 280, totalExpenses: 3, baseCurrency: 'USD' },
+      byCurrency: [usd, usd],
+    }).report,
+  ).toBeNull();
+  expect(
+    selectCurrencyAnalytics({
+      ...mixed,
+      byCurrency: [usd, { ...inr, currency: 'JPY' }],
+    }).report,
+  ).toBeNull();
+});
+
+it('treats explicit empty grouped date report as known zero without inventing currency, never falls back to year', () => {
+  expect(
+    selectCurrencyAnalytics({
+      byCurrency: [],
+      summary: { totalSpent: 0, totalExpenses: 0, baseCurrency: null },
+      yearly: { totalSpent: 51800 },
+    }),
+  ).toEqual({ report: null, currencies: [], knownEmpty: true });
+  expect(
+    selectCurrencyAnalytics({
+      byCurrency: [],
+      summary: { totalSpent: null, totalExpenses: 2 },
+    }).knownEmpty,
+  ).toBe(false);
+  expect(
+    selectCurrencyAnalytics({
+      summary: { totalSpent: 0, totalExpenses: 0, baseCurrency: 'KWD' },
+    }).currencies,
+  ).toEqual(['KWD']);
+});
+
+it('shows year comparison only in the selected report currency', () => {
+  const usd = { currency: 'USD', yearOverYear: { changePercent: 5 } };
+  expect(yearlyCurrencyAnalytics({ byCurrency: [usd] }, 'USD')).toEqual(usd);
+  expect(yearlyCurrencyAnalytics({ byCurrency: [usd] }, 'INR')).toBeNull();
+  expect(
+    yearlyCurrencyAnalytics({ yearOverYear: { changePercent: 20 } }, 'USD'),
+  ).toBeNull();
 });
