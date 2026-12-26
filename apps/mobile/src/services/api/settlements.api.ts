@@ -1,3 +1,5 @@
+import { exactMinorV1 } from '../../utils/money/exactExpenseV1';
+import { serverCurrencyExponent } from '../../utils/bookingSnapshotMoney';
 import { operationKey } from './operationKey';
 import apiClient, { ApiResponse } from './client';
 import { ISettlement } from '../../types/settlement.types';
@@ -5,11 +7,16 @@ import { getSessionEpoch, assertSessionEpoch } from '../../db/sessionEpoch';
 import {
   settlementRevertReview,
   type SettlementRevertReview,
+  type SettlementPayerReview,
+  settlementPayerReview,
+  verifiedPayerAcknowledgement,
 } from '../../utils/settlementState';
 import {
   reviewedSettlementOperationId,
   isSettlementOperationId,
   settlementReviewError,
+  reviewedPayerOperationId,
+  readReviewedPayerReceipt,
 } from '../settlementOperationIdentity';
 
 function requireClaimId(claimId: unknown): string {
@@ -94,6 +101,68 @@ async function postReviewedRevert(
   return response;
 }
 
+/** Exact reviewed payer action; backend checks this version/claim under
+ * the transaction lock and replays the same authorized receipt. */
+async function postReviewedPayer<T>(
+  url: string,
+  transactionId: string,
+  value: unknown,
+  body: Record<string, unknown>,
+  partialAmount?: number,
+  key?: string,
+): Promise<ApiResponse<T>> {
+  const review = settlementPayerReview(value);
+  if (
+    !review ||
+    (partialAmount !== undefined &&
+      (typeof partialAmount !== 'number' ||
+        !Number.isFinite(partialAmount) ||
+        partialAmount <= 0 ||
+        partialAmount > review.balance ||
+        !exactMinorV1(partialAmount, serverCurrencyExponent(review.currency)!)))
+  )
+    throw settlementReviewError();
+  const request = {
+    ...body,
+    claimId: review.claimId,
+    version: review.version,
+    ...(partialAmount === undefined ? {} : { partialAmount }),
+  };
+  const epoch = getSessionEpoch();
+  const operationId = await reviewedPayerOperationId(
+    url,
+    transactionId,
+    review,
+    request,
+    partialAmount,
+    key,
+    epoch,
+  );
+  assertSessionEpoch(epoch);
+  const response = await apiClient.post<ApiResponse<T>>(
+    url,
+    request,
+    operationKey(operationId),
+  );
+  assertSessionEpoch(epoch);
+  if (
+    response?.success !== true ||
+    !verifiedPayerAcknowledgement(
+      (response.data as any)?.transaction,
+      transactionId,
+      review,
+      partialAmount,
+    )
+  )
+    throw Object.assign(
+      new Error(
+        'Payment acknowledgement unavailable. Retry the exact reviewed claim; no new payment was requested.',
+      ),
+      { statusCode: 502, code: 'SETTLEMENT_ACK_UNVERIFIED' },
+    );
+  return response;
+}
+
 export const settlementsApi = {
   getSettlement: async (
     tripId: string,
@@ -125,16 +194,18 @@ export const settlementsApi = {
   initiatePayment: async (
     tripId: string,
     transactionId: string,
+    review: SettlementPayerReview,
     idempotencyKey?: string,
-  ): Promise<ApiResponse<{ transaction: any; upiDeepLink: string }>> => {
-    return apiClient.post(
-      `/settlements/trip/${tripId}/pay`,
+    partialAmount?: number,
+  ): Promise<ApiResponse<{ transaction: any; upiDeepLink: string }>> =>
+    postReviewedPayer(
+      reviewedRoute(tripId, transactionId, '/pay', true),
+      transactionId,
+      review,
       { transactionId },
-      idempotencyKey
-        ? { headers: { 'Idempotency-Key': idempotencyKey } }
-        : undefined,
-    );
-  },
+      partialAmount,
+      idempotencyKey,
+    ),
 
   /** Receiver confirms a payment (body-based, legacy) */
   confirmPayment: async (
@@ -190,19 +261,36 @@ export const settlementsApi = {
     );
   },
 
-  /** Payer marks a single transaction as paid (initiates it, notifies receiver) */
+  /** Payer reports a single already-made payment against the reviewed row. */
   settleSingle: async (
     tripId: string,
     transactionId: string,
-    idempotencyKey?: string,
+    review: SettlementPayerReview,
     partialAmount?: number,
-  ): Promise<ApiResponse<{ transaction: any; settlement: ISettlement }>> => {
-    return apiClient.post(
-      `/settlements/trip/${tripId}/transactions/${transactionId}/settle`,
-      partialAmount === undefined ? undefined : { partialAmount },
-      idempotencyKey
-        ? { headers: { 'Idempotency-Key': idempotencyKey } }
-        : undefined,
+    idempotencyKey?: string,
+  ): Promise<ApiResponse<{ transaction: any; settlement: ISettlement }>> =>
+    postReviewedPayer(
+      reviewedRoute(tripId, transactionId, '/settle'),
+      transactionId,
+      review,
+      {},
+      partialAmount,
+      idempotencyKey,
+    ),
+
+  /** Recover the exact same reviewed payment amount after an uncertain
+   * response or restart; never infer another amount or issue a fresh key. */
+  readSinglePaymentReview: async (
+    tripId: string,
+    transactionId: string,
+    value: SettlementPayerReview,
+  ) => {
+    const review = settlementPayerReview(value);
+    if (!review) throw settlementReviewError();
+    return readReviewedPayerReceipt(
+      reviewedRoute(tripId, transactionId, '/settle'),
+      transactionId,
+      review,
     );
   },
 
@@ -281,11 +369,17 @@ export const settlementsApi = {
   retryPayment: async (
     tripId: string,
     transactionId: string,
-  ): Promise<ApiResponse<any>> => {
-    return apiClient.post(`/settlements/trip/${tripId}/retry`, {
+    review: SettlementPayerReview,
+    idempotencyKey?: string,
+  ): Promise<ApiResponse<any>> =>
+    postReviewedPayer(
+      reviewedRoute(tripId, transactionId, '/retry', true),
       transactionId,
-    });
-  },
+      review,
+      { transactionId },
+      undefined,
+      idempotencyKey,
+    ),
 
   exportSettlement: async (
     tripId: string,
@@ -365,27 +459,44 @@ export async function replaySettlement(
       );
     case 'initiate':
     case 'settle':
-    case 'settle_single':
+    case 'settle_single': {
+      const review = settlementPayerReview(payload);
+      if (
+        !review ||
+        (partialAmount !== undefined && typeof partialAmount !== 'number') ||
+        (paymentMethod !== undefined && typeof paymentMethod !== 'string') ||
+        (notes !== undefined && typeof notes !== 'string')
+      )
+        throw settlementReviewError();
       if (
         paymentMethod === 'upi' ||
         (action === 'initiate' && !paymentMethod)
       ) {
-        return apiClient.post(
-          root + '/pay',
-          { transactionId, partialAmount },
-          config,
+        return settlementsApi.initiatePayment(
+          tripId,
+          transactionId,
+          review,
+          key,
+          partialAmount as number | undefined,
         );
       }
-      if (partialAmount != null)
-        throw Object.assign(
-          new Error('Manual settlement requires the full amount'),
-          { statusCode: 422 },
-        );
-      return apiClient.post(
+      return postReviewedPayer(
         tx + '/settle',
-        paymentMethod || notes ? { paymentMethod, notes } : undefined,
-        config,
+        transactionId,
+        review,
+        {
+          ...(paymentMethod ? { paymentMethod } : {}),
+          ...(notes !== undefined ? { notes } : {}),
+        },
+        partialAmount as number | undefined,
+        key,
       );
+    }
+    case 'retry': {
+      const review = settlementPayerReview(payload);
+      if (!review) throw settlementReviewError();
+      return settlementsApi.retryPayment(tripId, transactionId, review, key);
+    }
     default:
       throw Object.assign(
         new Error(

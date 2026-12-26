@@ -437,6 +437,57 @@ test('settlement confirmation retries the same claim and key after response loss
   assert.deepEqual(calls[1], calls[0]);
 });
 
+test('reviewed payer queue retains original UUID and exact review after lost response; missing review never posts', async () => {
+  const { calls, queue, engine, replies, items, db } = fixture();
+  const metadata = new Map();
+  db.getSyncMetadata = async key => metadata.get(key) ?? null;
+  db.setSyncMetadata = async (key, value) => metadata.set(key, value);
+  await queue.enqueue(id, 'settlement', 'tx', 'UPDATE', {
+    action: 'settle_single',
+    tripId: 'trip',
+    version: 4,
+    claimId: null,
+    currency: 'INR',
+    balance: 200,
+    paymentMethod: 'cash',
+    partialAmount: 70,
+  });
+  replies.push(timeout(), {
+    success: true,
+    data: {
+      transaction: {
+        _id: 'tx',
+        version: 5,
+        claimId: 'claim_new',
+        status: 'initiated',
+        amountBase: 200,
+        baseCurrency: 'INR',
+        claimedAmountBase: 70,
+      },
+    },
+  });
+  assert.equal((await engine.pushPendingChanges(true)).pushedCount, 0);
+  assert.equal(items.size, 1);
+  assert.equal((await engine.pushPendingChanges(true)).pushedCount, 1);
+  assert.equal(items.size, 0);
+  assert.deepEqual(calls[1], calls[0]);
+  assert.equal(calls[0].key, id);
+  assert.deepEqual(calls[0].body, {
+    paymentMethod: 'cash',
+    version: 4,
+    claimId: null,
+    partialAmount: 70,
+  });
+  await queue.enqueue(id, 'settlement', 'tx', 'UPDATE', {
+    action: 'settle_single',
+    tripId: 'trip',
+    partialAmount: 50,
+  });
+  assert.equal((await engine.pushPendingChanges(true)).conflicts, 1);
+  assert.equal(calls.length, 2);
+  assert.equal(items.get(id).status, 'CONFLICT');
+});
+
 test('SET-01 withdrawn or replaced claim stays a manual conflict and legacy missing identity never posts', async () => {
   for (const activeClaim of [null, 'replacement']) {
     const { calls, queue, engine, replies, items } = fixture();

@@ -54,10 +54,14 @@ import {
   isOutstandingSettlement,
   canRevertSettlement,
   reviewedRevertTransaction,
+  reviewedPayerTransaction,
+  isVerifiedSettlementSnapshot,
+  type SettlementPayerReview,
   matchesSettlementParticipant,
   settlementIdentity,
 } from '../../../utils/settlementState';
 import { getSessionEpoch } from '../../../db/sessionEpoch';
+import { exactMinorV1 } from '../../../utils/money/exactExpenseV1';
 import type { Theme } from '../../../theme';
 
 const CATEGORY_ICONS: Record<string, string> = {
@@ -161,8 +165,23 @@ export default function SettlementScreen() {
     id: string;
     recipient: string;
     balance: number;
+    currency: string;
+    exponent: number;
+    from: string;
+    to: string;
+    review: SettlementPayerReview;
+    epoch: number;
+    receiptLocked: boolean;
   } | null>(null);
   const [paymentAmount, setPaymentAmount] = useState('');
+  const paymentClaimRef = React.useRef(paymentClaim);
+  paymentClaimRef.current = paymentClaim;
+  const payerReviewRequest = React.useRef(0);
+  const closePaymentClaim = () => {
+    if (activeAction === 'mark_paid') return;
+    paymentClaimRef.current = null;
+    setPaymentClaim(null);
+  };
 
   // Premium Notice / Confirmation Modal
   const [noticeModal, setNoticeModal] = useState<{
@@ -414,47 +433,158 @@ export default function SettlementScreen() {
     );
   };
 
-  const handleMarkPaid = (txnId: string) => {
-    const targetTxn = (transactions || []).find(
+  const handleMarkPaid = async (txnId: string) => {
+    const targetTxn = transactions.find(
       (t: any) => String(t._id) === String(txnId),
     );
-    if (!targetTxn) return;
-    setPaymentAmount('');
-    setPaymentClaim({
-      id: txnId,
-      recipient: targetTxn.toName || 'Recipient',
-      balance: targetTxn.amountBase,
-    });
+    const target = reviewedPayerTransaction(targetTxn);
+    if (
+      !target ||
+      !isFromMe(targetTxn) ||
+      settlementError ||
+      settlementFetching ||
+      settlementPlaceholder ||
+      settlementData?.canonicalTripId !== actionTripId ||
+      !isVerifiedSettlementSnapshot(settlement, actionTripId)
+    ) {
+      showToast.info(
+        'Refresh required',
+        'Review the current outstanding payment and version before reporting it.',
+      );
+      return;
+    }
+    const epoch = getSessionEpoch();
+    const request = ++payerReviewRequest.current;
+    try {
+      const prior = await settlementsApi.readSinglePaymentReview(
+        actionTripId,
+        target.id,
+        target.review,
+      );
+      if (epoch !== getSessionEpoch() || request !== payerReviewRequest.current)
+        return;
+      setPaymentAmount(
+        prior?.partialAmount == null ? '' : String(prior.partialAmount),
+      );
+      setPaymentClaim({
+        id: target.id,
+        recipient: targetTxn.toName || 'Recipient',
+        balance: target.balance,
+        currency: target.currency,
+        exponent: target.exponent,
+        from: target.from,
+        to: target.to,
+        review: target.review,
+        epoch,
+        receiptLocked: !!prior,
+      });
+    } catch {
+      if (epoch === getSessionEpoch())
+        showToast.info(
+          'Review required',
+          'Cannot recover the exact previous payment review. Refresh before reporting another payment.',
+        );
+    }
   };
 
-  const submitPaymentClaim = () => {
-    if (!paymentClaim || activeAction === 'mark_paid') return;
+  const submitPaymentClaim = async () => {
+    const claim = paymentClaim;
+    if (
+      !claim ||
+      activeAction === 'mark_paid' ||
+      claim.epoch !== getSessionEpoch()
+    )
+      return;
     const enteredAmount = paymentAmount.trim();
     const partialAmount = enteredAmount ? Number(enteredAmount) : undefined;
     if (
       partialAmount !== undefined &&
       (!/^\d+(?:\.\d+)?$/.test(enteredAmount) ||
-        !Number.isFinite(partialAmount) ||
+        exactMinorV1(partialAmount, claim.exponent) === null ||
         partialAmount <= 0 ||
-        partialAmount > paymentClaim.balance)
+        partialAmount > claim.balance)
     ) {
       showToast.info(
         'Invalid payment amount',
-        'Enter a positive amount up to the outstanding balance.',
+        `Enter a positive ${claim.currency} amount up to the reviewed balance, with at most ${claim.exponent} decimals.`,
       );
       return;
     }
-    setActiveTxnId(paymentClaim.id);
+    setActiveTxnId(claim.id);
     setActiveAction('mark_paid');
     haptics.selection();
+    // First dispatch must review fresh authoritative state. A known uncertain
+    // receipt, however, must replay its exact prior version/body rather than
+    // silently becoming an action on a newer balance.
+    if (!claim.receiptLocked) {
+      try {
+        const refreshed = await refetchSettlement();
+        if (
+          claim.epoch !== getSessionEpoch() ||
+          paymentClaimRef.current !== claim
+        ) {
+          setActiveTxnId(null);
+          setActiveAction(null);
+          return;
+        }
+        const latest = reviewedPayerTransaction(
+          refreshed.data?.settlement?.transactions?.find(
+            (t: any) => t._id === claim.id,
+          ),
+        );
+        if (
+          refreshed.isError ||
+          refreshed.data?.canonicalTripId !== actionTripId ||
+          !isVerifiedSettlementSnapshot(
+            refreshed.data?.settlement,
+            actionTripId,
+          ) ||
+          !latest ||
+          latest.review.version !== claim.review.version ||
+          latest.review.claimId !== claim.review.claimId ||
+          latest.from !== claim.from ||
+          latest.to !== claim.to ||
+          latest.balance !== claim.balance ||
+          latest.currency !== claim.currency ||
+          !currentUids.has(latest.from)
+        ) {
+          setPaymentClaim(null);
+          setActiveTxnId(null);
+          setActiveAction(null);
+          showToast.info(
+            'Payment changed',
+            'Review the current transfer again before reporting a payment.',
+          );
+          return;
+        }
+      } catch {
+        setActiveTxnId(null);
+        setActiveAction(null);
+        if (claim.epoch === getSessionEpoch())
+          showToast.info(
+            'Refresh required',
+            'The current transfer could not be verified.',
+          );
+        return;
+      }
+    }
+    if (claim.epoch !== getSessionEpoch()) return;
+    setPaymentClaim({ ...claim, receiptLocked: true });
     settleSingle(
-      { tripId: actionTripId, transactionId: paymentClaim.id, partialAmount },
+      {
+        tripId: actionTripId,
+        transactionId: claim.id,
+        review: claim.review,
+        partialAmount,
+      },
       {
         onSettled: () => {
+          if (claim.epoch !== getSessionEpoch()) return;
           setActiveTxnId(null);
           setActiveAction(null);
         },
         onSuccess: () => {
+          if (claim.epoch !== getSessionEpoch()) return;
           setPaymentClaim(null);
           refreshData();
         },
@@ -1721,31 +1851,41 @@ export default function SettlementScreen() {
 
       <CenterDialog
         visible={paymentClaim !== null}
-        onClose={() => setPaymentClaim(null)}
+        onClose={closePaymentClaim}
         title="Send payment claim"
         description={
           paymentClaim
-            ? `Only report a payment you have already made to ${paymentClaim.recipient}. The outstanding balance is ${formatCurrency(paymentClaim.balance, baseCurrency)}. The recipient must confirm receipt.`
+            ? `Only report a payment you have already made to ${paymentClaim.recipient}. The reviewed balance is ${paymentClaim.currency} ${paymentClaim.balance.toLocaleString('en-IN', { minimumFractionDigits: paymentClaim.exponent, maximumFractionDigits: paymentClaim.exponent })}. The recipient must confirm receipt.${paymentClaim.receiptLocked ? ' A previous reviewed request is saved; retry only that exact amount.' : ''}`
             : undefined
         }
         primaryAction={{
-          label: 'Send payment claim',
-          onPress: submitPaymentClaim,
+          label: paymentClaim?.receiptLocked
+            ? 'Retry exact claim'
+            : 'Send payment claim',
+          onPress: () => {
+            void submitPaymentClaim();
+          },
           disabled: activeAction === 'mark_paid',
         }}
         secondaryAction={{
           label: 'Cancel',
-          onPress: () => setPaymentClaim(null),
+          onPress: closePaymentClaim,
         }}
         testID="settlement-payment-claim"
       >
         <TextInput
-          accessibilityLabel={`Payment amount (${baseCurrency})`}
+          accessibilityLabel={`Payment amount (${paymentClaim?.currency || baseCurrency})`}
           placeholder="Leave blank for the full balance"
           placeholderTextColor={theme.colors.textTertiary}
           keyboardType="decimal-pad"
           value={paymentAmount}
-          onChangeText={setPaymentAmount}
+          editable={
+            !paymentClaim?.receiptLocked && activeAction !== 'mark_paid'
+          }
+          onChangeText={value => {
+            if (!paymentClaim?.receiptLocked && activeAction !== 'mark_paid')
+              setPaymentAmount(value);
+          }}
           style={[
             styles.reasonInput,
             {

@@ -47,18 +47,191 @@ test('ARCH-04 both settlement service paths share one implementation', () => {
   expect(coreReplaySettlement).toBe(replaySettlement);
 });
 
-test('WAK-36 forwards an explicit installment and preserves the full payment request', async () => {
+const payerAck = (version: number, amount?: number, balance = 100) =>
+  ({
+    success: true,
+    data: {
+      transaction: {
+        _id: 'tx',
+        status: 'initiated',
+        claimId: 'claim_new_' + version,
+        version: version + 1,
+        amountBase: balance,
+        baseCurrency: 'INR',
+        claimedAmountBase: amount ?? balance,
+      },
+    },
+  }) as any;
+
+test('WAK-36 forwards exact reviewed installment and preserves full payment as a new reviewed version', async () => {
   const endpoint = '/settlements/trip/trip/transactions/tx/settle';
-  await settlementsApi.settleSingle('trip', 'tx', 'partial-1', 12.34);
+  jest.mocked(client.post).mockResolvedValueOnce(payerAck(1, 12.34));
+  await settlementsApi.settleSingle(
+    'trip',
+    'tx',
+    { version: 1, claimId: null, currency: 'INR', balance: 100 },
+    12.34,
+    fixedUuid,
+  );
   expect(client.post).toHaveBeenLastCalledWith(
     endpoint,
-    { partialAmount: 12.34 },
-    {
-      headers: { 'Idempotency-Key': 'partial-1' },
-    },
+    { version: 1, claimId: null, partialAmount: 12.34 },
+    { headers: { 'Idempotency-Key': fixedUuid } },
   );
-  await settlementsApi.settleSingle('trip', 'tx');
-  expect(client.post).toHaveBeenLastCalledWith(endpoint, undefined, undefined);
+  jest.mocked(client.post).mockResolvedValueOnce(payerAck(2));
+  await settlementsApi.settleSingle('trip', 'tx', {
+    version: 2,
+    claimId: null,
+    currency: 'INR',
+    balance: 100,
+  });
+  const call = jest.mocked(client.post).mock.calls.at(-1)!;
+  expect(call[0]).toBe(endpoint);
+  expect(call[1]).toEqual({ version: 2, claimId: null });
+  expect(
+    isSettlementOperationId((call[2]!.headers as any)['Idempotency-Key']),
+  ).toBe(true);
+  expect((call[2]!.headers as any)['Idempotency-Key']).not.toBe(fixedUuid);
+});
+
+test('reviewed payer receipt survives uncertain response and restart, blocks changed amount same version, new review gets new UUID', async () => {
+  const review = { version: 7, claimId: null, currency: 'INR', balance: 100 };
+  const post = jest.mocked(client.post);
+  post.mockClear();
+  post.mockRejectedValueOnce({ code: 'TIMEOUT' });
+  await expect(
+    settlementsApi.settleSingle('trip', 'tx', review, 12.34),
+  ).rejects.toMatchObject({ code: 'TIMEOUT' });
+  const first = post.mock.calls[0]!;
+  expect(
+    isSettlementOperationId((first[2]!.headers as any)['Idempotency-Key']),
+  ).toBe(true);
+  bindSyncAccount('alice', true);
+  expect(
+    await settlementsApi.readSinglePaymentReview('trip', 'tx', review),
+  ).toEqual({ partialAmount: 12.34 });
+  await expect(
+    settlementsApi.settleSingle('trip', 'tx', review, 25),
+  ).rejects.toMatchObject({ code: 'SETTLEMENT_REVIEW_REQUIRED' });
+  expect(post).toHaveBeenCalledTimes(1);
+  post.mockResolvedValueOnce(payerAck(7, 12.34));
+  await settlementsApi.settleSingle('trip', 'tx', review, 12.34);
+  expect(post.mock.calls[1]).toEqual(first);
+  post.mockResolvedValueOnce(payerAck(8, 25));
+  await settlementsApi.settleSingle(
+    'trip',
+    'tx',
+    { version: 8, claimId: null, currency: 'INR', balance: 100 },
+    25,
+  );
+  expect((post.mock.calls[2]![2]!.headers as any)['Idempotency-Key']).not.toBe(
+    (first[2]!.headers as any)['Idempotency-Key'],
+  );
+});
+
+test('missing reviewed payer identity cannot dispatch; pay and retry bind exact separate body and UUID', async () => {
+  const post = jest.mocked(client.post);
+  post.mockClear();
+  await expect(
+    settlementsApi.settleSingle('trip', 'tx', undefined as any),
+  ).rejects.toMatchObject({ code: 'SETTLEMENT_REVIEW_REQUIRED' });
+  await expect(
+    settlementsApi.retryPayment('trip', 'tx', undefined as any),
+  ).rejects.toMatchObject({ code: 'SETTLEMENT_REVIEW_REQUIRED' });
+  await expect(
+    replaySettlement('trip', 'tx', fixedUuid, { action: 'initiate' }, 'UPDATE'),
+  ).rejects.toMatchObject({ code: 'SETTLEMENT_REVIEW_REQUIRED' });
+  expect(post).not.toHaveBeenCalled();
+  post.mockResolvedValueOnce(payerAck(3));
+  await settlementsApi.initiatePayment('trip', 'tx', {
+    version: 3,
+    claimId: null,
+    currency: 'INR',
+    balance: 100,
+  });
+  expect(post.mock.calls[0]![0]).toBe('/settlements/trip/trip/pay');
+  expect(post.mock.calls[0]![1]).toEqual({
+    transactionId: 'tx',
+    version: 3,
+    claimId: null,
+  });
+  post.mockResolvedValueOnce(payerAck(4));
+  await settlementsApi.retryPayment('trip', 'tx', {
+    version: 4,
+    claimId: 'claim_previous',
+    currency: 'INR',
+    balance: 100,
+  });
+  expect(post.mock.calls[1]![0]).toBe('/settlements/trip/trip/retry');
+  expect(post.mock.calls[1]![1]).toEqual({
+    transactionId: 'tx',
+    version: 4,
+    claimId: 'claim_previous',
+  });
+  expect((post.mock.calls[0]![2]!.headers as any)['Idempotency-Key']).not.toBe(
+    (post.mock.calls[1]![2]!.headers as any)['Idempotency-Key'],
+  );
+});
+
+test('pay partial acknowledgement must report exact amount and uncertain receipt keeps UUID', async () => {
+  const post = jest.mocked(client.post);
+  post.mockClear();
+  const review = { version: 13, claimId: null, currency: 'INR', balance: 100 };
+  post.mockResolvedValueOnce(payerAck(13, 40));
+  await expect(
+    settlementsApi.initiatePayment('trip', 'tx', review, undefined, 12.34),
+  ).rejects.toMatchObject({ code: 'SETTLEMENT_ACK_UNVERIFIED' });
+  post.mockResolvedValueOnce(payerAck(13, 12.34));
+  await settlementsApi.initiatePayment('trip', 'tx', review, undefined, 12.34);
+  expect(post.mock.calls[1]).toEqual(post.mock.calls[0]);
+});
+
+test('same claim and version but different response currency or balance stays uncertain with exact receipt', async () => {
+  const post = jest.mocked(client.post);
+  post.mockClear();
+  const review = { version: 14, claimId: null, currency: 'INR', balance: 100 };
+  const wrongCurrency = payerAck(14, 12.34);
+  wrongCurrency.data.transaction.baseCurrency = 'USD';
+  post
+    .mockResolvedValueOnce(wrongCurrency)
+    .mockResolvedValueOnce(payerAck(14, 12.34, 75));
+  for (let i = 0; i < 2; i++) {
+    await expect(
+      settlementsApi.settleSingle('trip', 'tx', review, 12.34),
+    ).rejects.toMatchObject({ code: 'SETTLEMENT_ACK_UNVERIFIED' });
+  }
+  await expect(
+    settlementsApi.readSinglePaymentReview('trip', 'tx', {
+      ...review,
+      currency: 'USD',
+    }),
+  ).rejects.toMatchObject({ code: 'SETTLEMENT_REVIEW_REQUIRED' });
+  await expect(
+    settlementsApi.settleSingle(
+      'trip',
+      'tx',
+      { ...review, balance: 75 },
+      12.34,
+    ),
+  ).rejects.toMatchObject({ code: 'SETTLEMENT_REVIEW_REQUIRED' });
+  expect(post).toHaveBeenCalledTimes(2);
+  expect(post.mock.calls[1]).toEqual(post.mock.calls[0]);
+  post.mockResolvedValueOnce(payerAck(14, 12.34));
+  await settlementsApi.settleSingle('trip', 'tx', review, 12.34);
+  expect(post.mock.calls[2]).toEqual(post.mock.calls[0]);
+});
+
+test('malformed partial acknowledgement does not pretend payment succeeded; same exact UUID retries', async () => {
+  const post = jest.mocked(client.post);
+  post.mockClear();
+  const review = { version: 5, claimId: null, currency: 'INR', balance: 100 };
+  post.mockResolvedValueOnce(payerAck(5, 40));
+  await expect(
+    settlementsApi.settleSingle('trip', 'tx', review, 12.34),
+  ).rejects.toMatchObject({ code: 'SETTLEMENT_ACK_UNVERIFIED' });
+  post.mockResolvedValueOnce(payerAck(5, 12.34));
+  await settlementsApi.settleSingle('trip', 'tx', review, 12.34);
+  expect(post.mock.calls[1]).toEqual(post.mock.calls[0]);
 });
 
 test('WAK-36 / ARCH-04 sends default or supplied dispute reason and optional idempotency key on both paths', async () => {

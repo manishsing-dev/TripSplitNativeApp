@@ -1,3 +1,8 @@
+import { type SettlementPayerReview } from '../../../../utils/settlementState';
+import {
+  assertSessionEpoch,
+  getSessionEpoch,
+} from '../../../../db/sessionEpoch';
 import {
   useQuery,
   useMutation,
@@ -78,20 +83,29 @@ export function useInitiatePayment() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    onMutate: () => getSessionEpoch(),
     mutationFn: async ({
       tripId,
       transactionId,
+      review,
     }: {
       tripId: string;
       transactionId: string;
+      review: SettlementPayerReview;
     }) => {
+      const epoch = getSessionEpoch();
       const response = await settlementsApi.initiatePayment(
         tripId,
         transactionId,
+        review,
       );
+      assertSessionEpoch(epoch);
+      if (!response.success)
+        throw new Error(response.message || 'Payment action unavailable');
       return response.data;
     },
-    onSuccess: (_, { tripId }) => {
+    onSuccess: (_, { tripId }, epoch) => {
+      if (epoch !== getSessionEpoch()) return;
       invalidateSettlementRelatedQueries(queryClient, tripId);
     },
   });
@@ -206,17 +220,29 @@ export function useRetryPayment() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    onMutate: () => getSessionEpoch(),
     mutationFn: async ({
       tripId,
       transactionId,
+      review,
     }: {
       tripId: string;
       transactionId: string;
+      review: SettlementPayerReview;
     }) => {
-      const response = await settlementsApi.retryPayment(tripId, transactionId);
+      const epoch = getSessionEpoch();
+      const response = await settlementsApi.retryPayment(
+        tripId,
+        transactionId,
+        review,
+      );
+      assertSessionEpoch(epoch);
+      if (!response.success)
+        throw new Error(response.message || 'Payment action unavailable');
       return response.data;
     },
-    onSuccess: (_, { tripId }) => {
+    onSuccess: (_, { tripId }, epoch) => {
+      if (epoch !== getSessionEpoch()) return;
       invalidateSettlementRelatedQueries(queryClient, tripId);
     },
   });

@@ -22,6 +22,7 @@ let mockUser: any;
 let mockExpense: any;
 let mockCalculating = false;
 const mockAction = jest.fn();
+const mockReadPayerReceipt = jest.fn(async () => null as any);
 const mockRefetch = jest.fn(async () => ({}));
 const mockNoop = jest.fn();
 const mockTrip = {
@@ -52,7 +53,11 @@ jest.mock('../services/api', () => ({
   },
 }));
 jest.mock('../services/api/settlements.api', () => ({
-  settlementsApi: { exportSettlement: jest.fn() },
+  settlementsApi: {
+    exportSettlement: jest.fn(),
+    readSinglePaymentReview: (...args: any[]) =>
+      (mockReadPayerReceipt as any)(...args),
+  },
 }));
 jest.mock('../repositories/settlement.repository', () => ({
   settlementRepository: { reconcileServerSettlement: jest.fn(async () => {}) },
@@ -155,13 +160,27 @@ jest.mock('../components/ui/Card', () => ({
 }));
 jest.mock('../components/ui/BottomSheet', () => ({ BottomSheet: () => null }));
 jest.mock('../components/ui/CenterDialog', () => ({
-  CenterDialog: ({ visible, title, primaryAction }: any) => {
+  CenterDialog: ({
+    visible,
+    title,
+    description,
+    primaryAction,
+    children,
+    testID,
+  }: any) => {
     const { View: V, Text, Pressable } = require('react-native');
     return visible ? (
-      <V>
+      <V testID={testID}>
         <Text>{title}</Text>
+        {description && <Text>{description}</Text>}
+        {children}
         {primaryAction && (
-          <Pressable onPress={primaryAction.onPress}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={primaryAction.label}
+            disabled={primaryAction.disabled}
+            onPress={primaryAction.onPress}
+          >
             <Text>{primaryAction.label}</Text>
           </Pressable>
         )}
@@ -235,6 +254,8 @@ beforeEach(() => {
   mockCalculating = false;
   mockGetSettlement.mockReset();
   mockAction.mockClear();
+  mockReadPayerReceipt.mockReset();
+  mockReadPayerReceipt.mockResolvedValue(null);
 });
 afterEach(() => bindSyncAccount(null, true));
 
@@ -482,5 +503,96 @@ it('stale reviewed Revert modal refuses replacement claim/version, current exact
       expect.any(Object),
     ),
   );
+  qc.clear();
+});
+
+it('reviewed partial payer modal dispatches only fresh exact version and locks amount on same uncertain retry', async () => {
+  mockUser = { _id: 'member', firebaseUid: 'member-fb', displayName: 'Member' };
+  bindSyncAccount('member', true);
+  const qc = client();
+  const current = txn(100);
+  mockGetSettlement.mockResolvedValueOnce(response([current]));
+  render(pair(qc));
+  await waitFor(() =>
+    expect(pane('standalone').getByText('Report Payment')).toBeTruthy(),
+  );
+  fireEvent.press(pane('standalone').getByText('Report Payment'));
+  const input = await screen.findByLabelText('Payment amount (INR)');
+  fireEvent.changeText(input, '12.34');
+  mockGetSettlement.mockResolvedValueOnce(response([current]));
+  fireEvent.press(screen.getByRole('button', { name: 'Send payment claim' }));
+  await waitFor(() => expect(mockAction).toHaveBeenCalledTimes(1));
+  const first = mockAction.mock.calls[0];
+  expect(first[0]).toEqual({
+    tripId,
+    transactionId: 'txn',
+    review: { version: 1, claimId: null, currency: 'INR', balance: 100 },
+    partialAmount: 12.34,
+  });
+  act(() => first[1].onSettled());
+  await waitFor(() =>
+    expect(screen.getByLabelText('Payment amount (INR)').props.editable).toBe(
+      false,
+    ),
+  );
+  fireEvent.changeText(screen.getByLabelText('Payment amount (INR)'), '50');
+  expect(screen.getByLabelText('Payment amount (INR)').props.value).toBe(
+    '12.34',
+  );
+  fireEvent.press(screen.getByRole('button', { name: 'Retry exact claim' }));
+  await waitFor(() => expect(mockAction).toHaveBeenCalledTimes(2));
+  expect(mockAction.mock.calls[1][0]).toEqual(first[0]);
+  expect(mockGetSettlement).toHaveBeenCalledTimes(2);
+  qc.clear();
+});
+
+it('stale payer review detects new current balance/version before any mutation', async () => {
+  mockUser = { _id: 'member', firebaseUid: 'member-fb', displayName: 'Member' };
+  bindSyncAccount('member', true);
+  const qc = client();
+  mockGetSettlement.mockResolvedValueOnce(response([txn(100)]));
+  render(pair(qc));
+  await waitFor(() =>
+    expect(pane('standalone').getByText('Report Payment')).toBeTruthy(),
+  );
+  fireEvent.press(pane('standalone').getByText('Report Payment'));
+  await screen.findByLabelText('Payment amount (INR)');
+  mockGetSettlement.mockResolvedValueOnce(
+    response([{ ...txn(50), version: 2 }]),
+  );
+  fireEvent.press(screen.getByRole('button', { name: 'Send payment claim' }));
+  await waitFor(() => expect(mockGetSettlement).toHaveBeenCalledTimes(2));
+  await waitFor(() =>
+    expect(screen.queryByLabelText('Payment amount (INR)')).toBeNull(),
+  );
+  expect(mockAction).not.toHaveBeenCalled();
+  qc.clear();
+});
+
+it('payer modal restores exact saved reviewed amount from durable receipt after reopen', async () => {
+  mockUser = { _id: 'member', firebaseUid: 'member-fb', displayName: 'Member' };
+  bindSyncAccount('member', true);
+  const qc = client();
+  mockReadPayerReceipt.mockResolvedValueOnce({ partialAmount: 33.33 });
+  mockGetSettlement.mockResolvedValueOnce(response([txn(100)]));
+  render(pair(qc));
+  await waitFor(() =>
+    expect(pane('standalone').getByText('Report Payment')).toBeTruthy(),
+  );
+  fireEvent.press(pane('standalone').getByText('Report Payment'));
+  const input = await screen.findByLabelText('Payment amount (INR)');
+  expect(input.props.value).toBe('33.33');
+  expect(input.props.editable).toBe(false);
+  fireEvent.press(screen.getByRole('button', { name: 'Retry exact claim' }));
+  expect(mockAction).toHaveBeenCalledWith(
+    {
+      tripId,
+      transactionId: 'txn',
+      review: { version: 1, claimId: null, currency: 'INR', balance: 100 },
+      partialAmount: 33.33,
+    },
+    expect.any(Object),
+  );
+  expect(mockGetSettlement).toHaveBeenCalledTimes(1);
   qc.clear();
 });

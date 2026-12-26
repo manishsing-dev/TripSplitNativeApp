@@ -27,6 +27,15 @@ const EXPONENTS: Readonly<Record<string, number>> = {
   PHP: 2,
 };
 
+/** Explicit current server currency specs, for authoritative major/minor
+ * amounts only (never historical native legacy raw rows). */
+export function serverCurrencyExponent(currency: unknown): number | null {
+  return typeof currency === 'string' &&
+    Object.prototype.hasOwnProperty.call(EXPONENTS, currency)
+    ? EXPONENTS[currency]!
+    : null;
+}
+
 export interface BookingSnapshotMoney {
   currency: string;
   exponent: number;

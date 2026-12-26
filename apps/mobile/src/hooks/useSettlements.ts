@@ -2,6 +2,7 @@ import {
   isVerifiedSettlementSnapshot,
   settlementIdentity,
   type SettlementRevertReview,
+  type SettlementPayerReview,
 } from '../utils/settlementState';
 import {
   useQuery,
@@ -243,20 +244,29 @@ export function useInitiatePayment() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    onMutate: () => getSessionEpoch(),
     mutationFn: async ({
       tripId,
       transactionId,
+      review,
     }: {
       tripId: string;
       transactionId: string;
+      review: SettlementPayerReview;
     }) => {
+      const epoch = getSessionEpoch();
       const response = await settlementsApi.initiatePayment(
         tripId,
         transactionId,
+        review,
       );
+      assertSessionEpoch(epoch);
+      if (!response.success)
+        throw new Error(response.message || 'Payment action unavailable');
       return response.data;
     },
-    onSuccess: (_, { tripId }) => {
+    onSuccess: (_, { tripId }, epoch) => {
+      if (epoch !== getSessionEpoch()) return;
       invalidateSettlementRelatedQueries(queryClient, tripId);
     },
   });
@@ -491,16 +501,18 @@ export function useSettleSingle() {
       tripId,
       transactionId,
       partialAmount,
+      review,
     }: {
       tripId: string;
       transactionId: string;
       partialAmount?: number;
+      review: SettlementPayerReview;
     }) => {
       const epoch = getSessionEpoch();
       const response = await settlementsApi.settleSingle(
         tripId,
         transactionId,
-        undefined,
+        review,
         partialAmount,
       );
       assertSessionEpoch(epoch);
@@ -509,13 +521,13 @@ export function useSettleSingle() {
       return response.data;
     },
     onSuccess: async (data: any, { tripId }, epoch) => {
-      if (epoch !== getSessionEpoch()) return;
-      await applyCommittedSettlement(queryClient, tripId, data, epoch);
+      // A same-key replay may return a previous committed claim receipt.
+      // Refresh the authoritative current settlement rather than overwriting it.
       if (epoch !== getSessionEpoch()) return;
       invalidateSettlementRelatedQueries(queryClient, tripId);
       showToast.success(
         'Payment Marked as Sent 💸',
-        'Recipient notified to confirm receipt.',
+        'Review the current transfer status; the recipient must confirm receipt.',
       );
       if (data?.notificationStatus === 'FAILED') {
         showToast.info(
@@ -524,7 +536,21 @@ export function useSettleSingle() {
         );
       }
     },
-    onError: (err: any) => {
+    onError: (err: any, _variables, epoch) => {
+      if (epoch !== getSessionEpoch()) return;
+      const status = err?.statusCode ?? err?.response?.status;
+      if (
+        err?.code === 'SETTLEMENT_ACK_UNVERIFIED' ||
+        status === undefined ||
+        status === 408 ||
+        status >= 500
+      ) {
+        showToast.info(
+          'Payment report not confirmed',
+          'Retry the exact saved claim or refresh before reporting another payment.',
+        );
+        return;
+      }
       const message =
         err?.response?.data?.message ||
         err?.message ||
@@ -777,17 +803,29 @@ export function useRetryPayment() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    onMutate: () => getSessionEpoch(),
     mutationFn: async ({
       tripId,
       transactionId,
+      review,
     }: {
       tripId: string;
       transactionId: string;
+      review: SettlementPayerReview;
     }) => {
-      const response = await settlementsApi.retryPayment(tripId, transactionId);
+      const epoch = getSessionEpoch();
+      const response = await settlementsApi.retryPayment(
+        tripId,
+        transactionId,
+        review,
+      );
+      assertSessionEpoch(epoch);
+      if (!response.success)
+        throw new Error(response.message || 'Payment action unavailable');
       return response.data;
     },
-    onSuccess: (_, { tripId }) => {
+    onSuccess: (_, { tripId }, epoch) => {
+      if (epoch !== getSessionEpoch()) return;
       invalidateSettlementRelatedQueries(queryClient, tripId);
     },
   });

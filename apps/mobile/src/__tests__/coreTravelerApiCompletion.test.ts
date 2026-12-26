@@ -450,6 +450,7 @@ describe('Core Traveler Remaining API Contracts & Hooks', () => {
         const res = await retryHook.current.mutateAsync({
           tripId: 'trip-1',
           transactionId: 'txn-1',
+          review: { version: 1, claimId: null, currency: 'INR', balance: 100 },
         });
         expect(res.upiDeepLink).toBe('upi://pay?pa=test@upi');
       });

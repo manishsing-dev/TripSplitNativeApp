@@ -1,3 +1,5 @@
+import { serverCurrencyExponent } from './bookingSnapshotMoney';
+import { exactMinorV1 } from './money/exactExpenseV1';
 /** Confirmed rows retain their historical amount. Initiated is still unpaid
  * until receipt is confirmed; partial confirmations return a pending residual. */
 export function isOutstandingSettlement(transaction: {
@@ -115,4 +117,105 @@ export function reviewedRevertTransaction(
   return typeof status === 'string' && canRevertSettlement(status)
     ? settlementRevertReview(value)
     : null;
+}
+
+export interface SettlementPayerReview extends SettlementRevertReview {
+  currency: string;
+  balance: number;
+}
+
+export function settlementPayerReview(
+  value: unknown,
+): SettlementPayerReview | null {
+  const identity = settlementRevertReview(value);
+  if (!identity || !value || typeof value !== 'object') return null;
+  const row = value as Record<string, unknown>;
+  const exponent = serverCurrencyExponent(row.currency);
+  if (
+    exponent === null ||
+    typeof row.balance !== 'number' ||
+    !exactMinorV1(row.balance, exponent)
+  )
+    return null;
+  return {
+    ...identity,
+    currency: row.currency as string,
+    balance: row.balance,
+  };
+}
+
+/** The payer screen reviews an exact outstanding transaction, never a name
+ * match or a legacy response without explicit claim/version/currency. */
+export function reviewedPayerTransaction(value: unknown) {
+  const review = settlementRevertReview(value);
+  if (!review || !value || typeof value !== 'object') return null;
+  const row = value as Record<string, unknown>;
+  const id = row._id || row.id;
+  const from = settlementIdentity(row.from);
+  const to = settlementIdentity(row.to);
+  const exponent = serverCurrencyExponent(row.baseCurrency);
+  if (
+    typeof id !== 'string' ||
+    !id ||
+    !from ||
+    !to ||
+    !['pending', 'rejected'].includes(String(row.status)) ||
+    (row.status === 'pending' && review.claimId !== null) ||
+    exponent === null ||
+    typeof row.amountBase !== 'number'
+  )
+    return null;
+  const balanceMinor = exactMinorV1(row.amountBase, exponent);
+  if (!balanceMinor) return null;
+  return {
+    id,
+    from,
+    to,
+    review: {
+      ...review,
+      currency: row.baseCurrency as string,
+      balance: row.amountBase,
+    },
+    balance: row.amountBase,
+    currency: row.baseCurrency as string,
+    exponent,
+  };
+}
+
+export function verifiedPayerAcknowledgement(
+  transaction: unknown,
+  transactionId: string,
+  reviewed: SettlementPayerReview,
+  partialAmount?: number,
+): boolean {
+  const actual = settlementRevertReview(transaction);
+  if (!actual || !transaction || typeof transaction !== 'object') return false;
+  const row = transaction as Record<string, unknown>;
+  if (
+    (row._id || row.id) !== transactionId ||
+    row.status !== 'initiated' ||
+    !actual.claimId ||
+    !actual.claimId.startsWith('claim_') ||
+    actual.claimId === reviewed.claimId ||
+    actual.version !== reviewed.version + 1 ||
+    row.baseCurrency !== reviewed.currency ||
+    row.amountBase !== reviewed.balance
+  )
+    return false;
+  {
+    const claimed = row.claimedAmountBase;
+    if (
+      typeof claimed !== 'number' ||
+      !Number.isFinite(claimed) ||
+      claimed <= 0
+    )
+      return false;
+    if (
+      partialAmount !== undefined
+        ? claimed !== partialAmount
+        : claimed !== reviewed.balance
+    )
+      return false;
+  }
+  return true;
 }
