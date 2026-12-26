@@ -12,6 +12,8 @@ import { expenseRepository } from '../repositories/expense.repository';
 import { tripRepository } from '../repositories/trip.repository';
 import { syncEngine } from '../sync/syncEngine';
 import { isTransientOfflineError } from '../utils/networkErrors';
+import { verifiedTripSpendReport } from '../utils/tripSpendReport';
+import { getTripRevocationRevision } from '../db/tripRevocation';
 
 // ============================================================
 // Stop Expenses (Paginated)
@@ -464,6 +466,7 @@ export function useCreateExpense() {
       queryClient.invalidateQueries({ queryKey: ['trips'] });
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      queryClient.invalidateQueries({ queryKey: ['analytics'] });
       showToast.success(
         'Expense Added',
         expense?.title
@@ -565,6 +568,7 @@ export function useUpdateExpense() {
       queryClient.invalidateQueries({ queryKey: ['trips'] });
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      queryClient.invalidateQueries({ queryKey: ['analytics'] });
       showToast.success(
         'Expense Updated',
         expense?.title
@@ -645,6 +649,7 @@ export function useArchiveExpense() {
       queryClient.invalidateQueries({ queryKey: ['trips'] });
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      queryClient.invalidateQueries({ queryKey: ['analytics'] });
       showToast.success(
         'Expense Archived',
         'The expense was moved to archive.',
@@ -704,6 +709,7 @@ export function useUnarchiveExpense() {
       queryClient.invalidateQueries({ queryKey: ['trips'] });
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      queryClient.invalidateQueries({ queryKey: ['analytics'] });
       showToast.success('Expense Restored', 'The expense is active again.');
     },
     onError: (error: any) => {
@@ -782,6 +788,7 @@ export function useDeleteExpensePermanent() {
       queryClient.invalidateQueries({ queryKey: ['trips'] });
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      queryClient.invalidateQueries({ queryKey: ['analytics'] });
       showToast.success(
         'Expense Deleted',
         'The expense has been permanently deleted.',
@@ -847,6 +854,7 @@ export function useMarkSplitPaid() {
 
       // Also invalidate the dashboard and notifications if cached
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      queryClient.invalidateQueries({ queryKey: ['analytics'] });
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
     },
   });
@@ -860,10 +868,26 @@ export function useTripAnalytics(tripId: string) {
   return useQuery({
     queryKey: [...queryKeys.expenses.byTrip(tripId), 'analytics'],
     queryFn: async () => {
-      const response = await expensesApi.getTripAnalytics(tripId);
-      return response.data;
+      const epoch = getSessionEpoch();
+      const revision = getTripRevocationRevision();
+      const target =
+        (await tripRepository.getCanonicalTripId(tripId)) || tripId;
+      assertSessionEpoch(epoch);
+      if (revision !== getTripRevocationRevision())
+        throw new Error('Trip membership changed; refresh analytics');
+      const response = await expensesApi.getTripAnalytics(target);
+      assertSessionEpoch(epoch);
+      if (revision !== getTripRevocationRevision())
+        throw new Error('Trip membership changed; refresh analytics');
+      const report =
+        response.success === true
+          ? verifiedTripSpendReport(response.data)
+          : null;
+      if (!report) throw new Error('Trip spend analytics unavailable');
+      return report;
     },
     enabled: !!tripId,
+    retry: false,
   });
 }
 

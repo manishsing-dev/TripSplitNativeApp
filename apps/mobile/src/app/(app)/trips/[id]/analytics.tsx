@@ -17,17 +17,23 @@ import { GlassCard } from '../../../../components/ui/GlassCard';
 import { GlobalBackground } from '../../../../components/ui/GlobalBackground';
 import { useAds } from '../../../../hooks/useAds';
 import { AdMobBanner } from '../../../../components/ads/AdMobBanner';
+import { tripSpendAmount } from '../../../../utils/tripSpendReport';
 
 export default function TripAnalyticsScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const { isAdFree } = useAds();
-  const { data: analytics, isLoading, error } = useTripAnalytics(id);
+  const {
+    data: analytics,
+    isLoading,
+    isFetching,
+    isPlaceholderData,
+    error,
+    refetch,
+  } = useTripAnalytics(id);
 
-  const cs = '₹'; // You could get this from trip settings if available
-
-  if (isLoading) {
+  if (isLoading || isFetching) {
     return (
       <GlobalBackground>
         <View style={styles.center}>
@@ -37,13 +43,20 @@ export default function TripAnalyticsScreen() {
     );
   }
 
-  if (error || !analytics) {
+  if (error || isPlaceholderData || !analytics) {
     return (
       <GlobalBackground>
         <View style={styles.center}>
           <Text style={{ color: theme.colors.danger }}>
             Failed to load analytics.
           </Text>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => refetch()}
+            style={{ marginTop: 16 }}
+          >
+            <Text style={{ color: theme.colors.primary }}>Retry analytics</Text>
+          </Pressable>
           <Pressable onPress={() => router.back()} style={{ marginTop: 16 }}>
             <Text style={{ color: theme.colors.primary }}>Go Back</Text>
           </Pressable>
@@ -80,8 +93,7 @@ export default function TripAnalyticsScreen() {
               Total Expenses
             </Text>
             <Text style={[styles.statValue, { color: theme.colors.primary }]}>
-              {cs}
-              {(analytics.overall?.totalSpent || 0).toLocaleString()}
+              {tripSpendAmount(analytics, analytics.overall.totalSpent)}
             </Text>
           </GlassCard>
 
@@ -111,8 +123,7 @@ export default function TripAnalyticsScreen() {
                       fontWeight: 'bold',
                     }}
                   >
-                    {cs}
-                    {(item.totalBase || 0).toLocaleString()}
+                    {tripSpendAmount(analytics, item.totalBase)}
                   </Text>
                 </View>
               ))
@@ -141,8 +152,7 @@ export default function TripAnalyticsScreen() {
                       fontWeight: 'bold',
                     }}
                   >
-                    {cs}
-                    {(item.totalBase || 0).toLocaleString()}
+                    {tripSpendAmount(analytics, item.totalBase)}
                   </Text>
                 </View>
               ))

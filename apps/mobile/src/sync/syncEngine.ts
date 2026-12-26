@@ -1249,17 +1249,12 @@ export class SyncEngine {
           .catch(() => {});
         assertSession(epoch);
 
-        // Invalidate relevant React Query caches
+        // A global pull (and the global push before a scoped pull) can
+        // affect multiple trips; invalidate all expense and report observers.
         queryClient.invalidateQueries({ queryKey: queryKeys.trips.all });
         queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-        if (tripId) {
-          queryClient.invalidateQueries({
-            queryKey: queryKeys.trips.detail(tripId),
-          });
-          queryClient.invalidateQueries({
-            queryKey: queryKeys.expenses.byTrip(tripId),
-          });
-        }
+        queryClient.invalidateQueries({ queryKey: queryKeys.expenses.all });
+        queryClient.invalidateQueries({ queryKey: ['analytics'] });
 
         this.notify(result.errors.length > 0 ? 'ERROR' : 'SYNCED');
       } catch (err: any) {

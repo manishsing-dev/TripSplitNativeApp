@@ -5,20 +5,26 @@ import { View, Text, Platform, Pressable } from 'react-native';
 import { useTripAnalytics } from '../../../hooks';
 import { type WebPressableState } from './TripControls';
 import { type TripDetails } from './useTripDetails';
+import { tripSpendAmount } from '../../../utils/tripSpendReport';
 
 export const AnalyticsSubView = ({
   theme,
-  cs,
   tripId,
   onBack,
-}: Pick<TripDetails, 'theme' | 'cs'> & {
+}: Pick<TripDetails, 'theme'> & {
   tripId: string;
   onBack: () => void;
 }) => {
-  const { data: analyticsRes, isLoading, error } = useTripAnalytics(tripId);
-  const analytics = (analyticsRes as any)?.data || analyticsRes;
+  const {
+    data: analytics,
+    isLoading,
+    isFetching,
+    isPlaceholderData,
+    error,
+    refetch,
+  } = useTripAnalytics(tripId);
 
-  if (isLoading) {
+  if (isLoading || isFetching) {
     return (
       <View style={{ paddingVertical: 40, alignItems: 'center' }}>
         <GlobalLoader
@@ -39,7 +45,7 @@ export const AnalyticsSubView = ({
     );
   }
 
-  if (error || !analytics) {
+  if (error || isPlaceholderData || !analytics) {
     return (
       <View style={{ paddingVertical: 30, alignItems: 'center' }}>
         <AppIcon name="alert-triangle" size={32} color={theme.colors.danger} />
@@ -53,6 +59,15 @@ export const AnalyticsSubView = ({
         >
           Could not load analytics
         </Text>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => refetch()}
+          style={{ marginTop: 12 }}
+        >
+          <Text style={{ color: theme.colors.primary, fontWeight: '700' }}>
+            Retry analytics
+          </Text>
+        </Pressable>
         <Pressable onPress={onBack} style={{ marginTop: 12 }}>
           <Text style={{ color: theme.colors.primary, fontWeight: '700' }}>
             Return to Overview
@@ -62,8 +77,8 @@ export const AnalyticsSubView = ({
     );
   }
 
-  const categories = analytics.byCategory || [];
-  const totalSpent = analytics.overall?.totalSpent || 0;
+  const categories = analytics.byCategory;
+  const totalSpent = analytics.overall.totalSpent;
 
   return (
     <View style={{ gap: 16 }}>
@@ -175,8 +190,7 @@ export const AnalyticsSubView = ({
             letterSpacing: -0.8,
           }}
         >
-          {cs}
-          {totalSpent.toLocaleString('en-IN')}
+          {tripSpendAmount(analytics, totalSpent)}
         </Text>
         <Text
           style={{
@@ -185,7 +199,7 @@ export const AnalyticsSubView = ({
             marginTop: 4,
           }}
         >
-          {analytics.overall?.expenseCount || 0} transactions tracked
+          {analytics.overall.totalExpenses} transactions tracked
         </Text>
       </View>
 
@@ -234,7 +248,7 @@ export const AnalyticsSubView = ({
         {categories.length > 0 ? (
           <View style={{ gap: 12 }}>
             {categories.map((item: any, idx: number) => {
-              const amount = item.totalBase || 0;
+              const amount = item.totalBase;
               const percent =
                 totalSpent > 0 ? Math.round((amount / totalSpent) * 100) : 0;
               return (
@@ -271,8 +285,7 @@ export const AnalyticsSubView = ({
                           fontSize: 14,
                         }}
                       >
-                        {cs}
-                        {amount.toLocaleString('en-IN')}
+                        {tripSpendAmount(analytics, amount)}
                       </Text>
                       <Text
                         style={{
@@ -297,7 +310,7 @@ export const AnalyticsSubView = ({
                   >
                     <View
                       style={{
-                        width: `${Math.max(percent, 4)}%`,
+                        width: `${percent}%`,
                         height: '100%',
                         backgroundColor: '#06B6D4',
                         borderRadius: 3,

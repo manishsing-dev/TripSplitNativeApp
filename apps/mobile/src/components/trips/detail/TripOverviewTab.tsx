@@ -277,7 +277,6 @@ export const TripOverviewTab = ({
     {activeSubView === 'analytics' && (
       <AnalyticsSubView
         theme={theme}
-        cs={cs}
         tripId={id as string}
         onBack={() => setActiveSubView('overview')}
       />
@@ -476,6 +475,11 @@ export const TripOverviewTab = ({
           </Pressable>
         </View>
 
+        {recentExpensesState === 'refreshing' && (
+          <Text style={{ color: theme.colors.textSecondary }}>
+            Refreshing · last loaded expenses
+          </Text>
+        )}
         {recentExpensesState === 'offline' && (
           <Text style={{ color: theme.colors.textSecondary }}>
             Cached expenses · offline

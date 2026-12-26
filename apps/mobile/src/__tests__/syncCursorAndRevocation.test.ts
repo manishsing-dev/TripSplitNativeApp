@@ -738,6 +738,17 @@ describe('BE-QA-008: same-account sync request scheduling', () => {
     await expect(b).resolves.toMatchObject({ pulledCount: 3 });
     expect(pull.mock.calls).toEqual([['A'], [undefined], ['B']]);
     expect(push.mock.calls).toEqual([[false], [true], [false]]);
+    const { queryClient } = require('../providers/QueryProvider');
+    expect(
+      queryClient.invalidateQueries.mock.calls.filter(
+        (args: any[]) => args[0]?.queryKey?.[0] === 'expenses',
+      ),
+    ).toEqual(Array(3).fill([{ queryKey: ['expenses'] }]));
+    expect(
+      queryClient.invalidateQueries.mock.calls.filter(
+        (args: any[]) => args[0]?.queryKey?.[0] === 'analytics',
+      ),
+    ).toEqual(Array(3).fill([{ queryKey: ['analytics'] }]));
   });
 
   it('does not swallow a stronger forced retry or a newly authorized same-trip request', async () => {

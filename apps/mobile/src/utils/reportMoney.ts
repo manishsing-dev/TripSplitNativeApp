@@ -52,6 +52,7 @@ export function recentExpensePanelState(query: {
   if (!page || (query.isFetching && page.expenses?.length === 0))
     return query.isLoading || query.isFetching ? 'loading' : 'unavailable';
   if (!Array.isArray(page.expenses)) return 'unavailable';
+  if (query.isFetching) return 'refreshing';
   if (page.offlineSnapshot) return 'offline';
   return page.expenses.length ? 'ready' : 'empty';
 }
