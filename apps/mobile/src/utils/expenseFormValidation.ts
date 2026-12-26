@@ -74,6 +74,17 @@ export function validateExpenseAmount(
   return { valid: true, value };
 }
 
+/** Backend stores share weights as decimal(10,3). Keep all valid existing fractional weights. */
+export function parseShareWeight(raw: string): number | null {
+  if (!/^\d{1,7}(?:\.\d{1,3})?$/.test(raw)) return null;
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
+export function isValidShareWeight(value: unknown): value is number {
+  return typeof value === 'number' && parseShareWeight(String(value)) !== null;
+}
+
 export function validateAndBuildSplitPayload(params: {
   currency?: string;
   splitMethod: SplitMethod;
@@ -202,15 +213,12 @@ export function validateAndBuildSplitPayload(params: {
   if (splitMethod === 'shares') {
     for (const m of members) {
       const shares = m.shares ?? 0;
-      if (
-        typeof shares !== 'number' ||
-        !Number.isFinite(shares) ||
-        shares <= 0
-      ) {
+      if (!isValidShareWeight(shares)) {
         return {
           valid: false,
           title: 'Invalid Shares',
-          message: 'Every participant must have at least 1 share.',
+          message:
+            'Enter a positive share weight for each participant, with up to 3 decimal places.',
         };
       }
     }

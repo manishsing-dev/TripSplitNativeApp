@@ -129,34 +129,34 @@ export function MemberRow({
   member,
   currencySymbol,
   settlementTransactions,
+  settlementBalancesAvailable = false,
 }: {
   member: any;
   currencySymbol: string;
   settlementTransactions?: any[];
+  settlementBalancesAvailable?: boolean;
 }) {
   const styles = useStyles();
   const theme = useTheme();
 
   const hasSettlement =
-    Array.isArray(settlementTransactions) && settlementTransactions.length > 0;
+    settlementBalancesAvailable && Array.isArray(settlementTransactions);
 
   let netBalance = (member.totalPaidBase || 0) - (member.totalOwesBase || 0);
   let isSettled = false;
 
   if (hasSettlement) {
-    const pendingToPay = settlementTransactions
+    const pendingToPay = (settlementTransactions ?? [])
       .filter((t: any) => t.from === member.userId && t.status !== 'confirmed')
       .reduce((sum: number, t: any) => sum + (t.amountBase || 0), 0);
 
-    const pendingToReceive = settlementTransactions
+    const pendingToReceive = (settlementTransactions ?? [])
       .filter((t: any) => t.to === member.userId && t.status !== 'confirmed')
       .reduce((sum: number, t: any) => sum + (t.amountBase || 0), 0);
 
     const netPending = pendingToReceive - pendingToPay;
     netBalance = netPending;
     isSettled = pendingToPay === 0 && pendingToReceive === 0;
-  } else {
-    isSettled = Math.abs(netBalance) < 0.01;
   }
 
   const isPositive = netBalance > 0.01;
@@ -216,9 +216,11 @@ export function MemberRow({
               },
             ]}
           >
-            {isSettled
-              ? `${currencySymbol}0`
-              : `${isPositive ? '+' : '-'}${currencySymbol}${Math.abs(netBalance).toLocaleString()}`}
+            {!settlementBalancesAvailable
+              ? '—'
+              : isSettled
+                ? `${currencySymbol}0`
+                : `${isPositive ? '+' : '-'}${currencySymbol}${Math.abs(netBalance).toLocaleString()}`}
           </Text>
           <Text
             style={[
@@ -230,7 +232,13 @@ export function MemberRow({
               },
             ]}
           >
-            {isSettled ? 'settled' : isPositive ? 'gets back' : 'owes'}
+            {!settlementBalancesAvailable
+              ? 'balance unavailable'
+              : isSettled
+                ? 'settled'
+                : isPositive
+                  ? 'gets back'
+                  : 'owes'}
           </Text>
         </View>
       </View>
@@ -262,7 +270,13 @@ export function MemberRow({
               { color: theme.colors.textTertiary },
             ]}
           >
-            {isSettled ? 'Status' : isNegative ? 'To Pay' : 'Gets Back'}
+            {!settlementBalancesAvailable
+              ? 'Balance'
+              : isSettled
+                ? 'Status'
+                : isNegative
+                  ? 'To Pay'
+                  : 'Gets Back'}
           </Text>
           <Text
             style={[
@@ -274,9 +288,11 @@ export function MemberRow({
               },
             ]}
           >
-            {isSettled
-              ? 'Settled'
-              : `${currencySymbol}${Math.abs(netBalance).toLocaleString()}`}
+            {!settlementBalancesAvailable
+              ? 'Unavailable'
+              : isSettled
+                ? 'Settled'
+                : `${currencySymbol}${Math.abs(netBalance).toLocaleString()}`}
           </Text>
         </View>
       </View>
