@@ -60,7 +60,12 @@ import {
   matchesSettlementParticipant,
   settlementIdentity,
 } from '../../../utils/settlementState';
-import { getSessionEpoch } from '../../../db/sessionEpoch';
+import { getSessionEpoch, onSyncAccountChange } from '../../../db/sessionEpoch';
+import {
+  isCurrentPaymentHandoff,
+  readLiveSettlementPaymentLink,
+  reviewPaymentLinkTransaction,
+} from '../../../services/liveSettlementPaymentLink';
 import { exactMinorV1 } from '../../../utils/money/exactExpenseV1';
 import type { Theme } from '../../../theme';
 
@@ -195,6 +200,22 @@ export default function SettlementScreen() {
     onPrimary: () => void;
     onSecondary?: () => void;
   } | null>(null);
+
+  const paymentLinkRequest = React.useRef(0);
+  const currentPaymentTrip = React.useRef(actionTripId);
+  currentPaymentTrip.current = actionTripId;
+  React.useEffect(() => {
+    const unsubscribe = onSyncAccountChange(() => {
+      paymentLinkRequest.current++;
+      setActiveTxnId(null);
+      setNoticeModal(previous => (previous?.type === 'upi' ? null : previous));
+      setActiveAction(previous => (previous === 'pay' ? null : previous));
+    });
+    return () => {
+      paymentLinkRequest.current++;
+      unsubscribe();
+    };
+  }, []);
 
   const {
     data: historyData,
@@ -384,41 +405,93 @@ export default function SettlementScreen() {
   };
 
   const handlePay = (txnId: string) => {
+    const txn = transactions.find((t: any) => t._id === txnId);
+    const epoch = getSessionEpoch();
+    const review = reviewPaymentLinkTransaction(txn);
+    if (isCurrentPaymentHandoff(epoch) && txn && isFromMe(txn) && !review) {
+      showToast.info(
+        'UPI unavailable',
+        'Only reviewed pending or rejected INR payments have a UPI link.',
+      );
+      return;
+    }
+    if (
+      !isCurrentPaymentHandoff(epoch) ||
+      !txn ||
+      !isFromMe(txn) ||
+      !review ||
+      settlementError ||
+      settlementFetching ||
+      settlementPlaceholder ||
+      settlementData?.canonicalTripId !== actionTripId ||
+      !isVerifiedSettlementSnapshot(settlement, actionTripId)
+    )
+      return;
+    const request = ++paymentLinkRequest.current;
+    const current = () =>
+      isCurrentPaymentHandoff(epoch) &&
+      request === paymentLinkRequest.current &&
+      currentPaymentTrip.current === actionTripId;
     setActiveTxnId(txnId);
     setActiveAction('pay');
     haptics.selection();
     getPaymentLink(
-      { tripId: actionTripId, transactionId: txnId },
+      { tripId: actionTripId, transactionId: txnId, review },
       {
         onSettled: () => {
+          if (!current()) return;
           setActiveTxnId(null);
           setActiveAction(null);
         },
         onSuccess: (data: any) => {
-          if (data?.upiDeepLink) {
-            setNoticeModal({
-              visible: true,
-              type: 'upi',
-              title: 'Open UPI App',
-              message:
-                'Open your UPI app. This does not record or confirm a payment. Return here to report it only after paying.',
-              primaryActionText: 'Pay via UPI',
-              secondaryActionText: 'Cancel',
-              onPrimary: () => {
-                setNoticeModal(null);
-                void openUPIApp(data.upiDeepLink).then(opened => {
-                  if (!opened)
+          if (!current() || !data?.upiDeepLink) return;
+          let consumed = false;
+          setNoticeModal({
+            visible: true,
+            type: 'upi',
+            title: 'Open UPI App',
+            message:
+              'Open your UPI app. This does not record or confirm a payment. Return here to report it only after paying.',
+            primaryActionText: 'Pay via UPI',
+            secondaryActionText: 'Cancel',
+            onPrimary: () => {
+              if (!current() || consumed) return;
+              consumed = true;
+              setNoticeModal(null);
+              // Re-authorize the same link immediately before handoff. If the
+              // account, membership or reviewed payment changed, never open it.
+              void readLiveSettlementPaymentLink(
+                actionTripId,
+                txnId,
+                review,
+                epoch,
+                data.upiDeepLink,
+              )
+                .then(async fresh => {
+                  if (!current()) return;
+                  const opened = await openUPIApp(fresh.upiDeepLink);
+                  if (current() && !opened)
                     showToast.info(
                       'UPI unavailable',
                       'Pay outside Wakeru, then return to report it.',
                     );
+                })
+                .catch(() => {
+                  if (current())
+                    showToast.info(
+                      'Review payment again',
+                      'The payment link could not be reverified.',
+                    );
                 });
-              },
-              onSecondary: () => setNoticeModal(null),
-            });
-          }
+            },
+            onSecondary: () => {
+              consumed = true;
+              if (current()) setNoticeModal(null);
+            },
+          });
         },
         onError: () => {
+          if (!current()) return;
           setNoticeModal({
             visible: true,
             type: 'warning',
@@ -426,7 +499,9 @@ export default function SettlementScreen() {
             message:
               'The payment link could not be opened. Pay outside Wakeru, then return and report the payment only after you have paid.',
             primaryActionText: 'Understood',
-            onPrimary: () => setNoticeModal(null),
+            onPrimary: () => {
+              if (current()) setNoticeModal(null);
+            },
           });
         },
       },

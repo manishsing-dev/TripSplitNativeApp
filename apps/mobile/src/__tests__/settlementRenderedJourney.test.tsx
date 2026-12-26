@@ -10,7 +10,9 @@ import {
   fireEvent,
 } from '@testing-library/react-native';
 import { createTestQueryClient } from '../../test-utils/queryClient';
-import { bindSyncAccount } from '../db/sessionEpoch';
+import { bindSyncAccount, getSessionEpoch } from '../db/sessionEpoch';
+import { openUPIApp } from '../utils/upi';
+import { showConfirmDialog } from '../utils/dialog';
 import { queryKeys } from '../hooks/queryKeys';
 import SettlementTab from '../components/trips/SettlementTab';
 import SettlementScreen from '../app/(app)/settlements/[tripId]';
@@ -23,6 +25,8 @@ let mockExpense: any;
 let mockCalculating = false;
 const mockAction = jest.fn();
 const mockReadPayerReceipt = jest.fn(async () => null as any);
+const mockReadLiveLink = jest.fn();
+let mockUpiPrimary: (() => void) | undefined;
 const mockRefetch = jest.fn(async () => ({}));
 const mockNoop = jest.fn();
 const mockTrip = {
@@ -122,6 +126,16 @@ jest.mock('../utils/haptics', () => ({
   haptics: { selection: jest.fn(), warning: jest.fn(), success: jest.fn() },
 }));
 jest.mock('../utils/upi', () => ({ openUPIApp: jest.fn() }));
+jest.mock('../services/liveSettlementPaymentLink', () => ({
+  isCurrentPaymentHandoff: (epoch: number) => {
+    const session = require('../db/sessionEpoch');
+    return session.hasSyncAccount() && session.getSessionEpoch() === epoch;
+  },
+  reviewPaymentLinkTransaction: jest.requireActual(
+    '../services/liveSettlementPaymentLink',
+  ).reviewPaymentLinkTransaction,
+  readLiveSettlementPaymentLink: (...args: any[]) => mockReadLiveLink(...args),
+}));
 jest.mock('../utils/toast', () => ({
   showToast: { info: jest.fn(), success: jest.fn(), fromError: jest.fn() },
 }));
@@ -169,6 +183,8 @@ jest.mock('../components/ui/CenterDialog', () => ({
     testID,
   }: any) => {
     const { View: V, Text, Pressable } = require('react-native');
+    if (visible && title === 'Open UPI App')
+      mockUpiPrimary = primaryAction?.onPress;
     return visible ? (
       <V testID={testID}>
         <Text>{title}</Text>
@@ -256,6 +272,10 @@ beforeEach(() => {
   mockAction.mockClear();
   mockReadPayerReceipt.mockReset();
   mockReadPayerReceipt.mockResolvedValue(null);
+  mockReadLiveLink.mockReset();
+  mockUpiPrimary = undefined;
+  jest.mocked(openUPIApp).mockReset().mockResolvedValue(true);
+  jest.mocked(showConfirmDialog).mockClear();
 });
 afterEach(() => bindSyncAccount(null, true));
 
@@ -594,5 +614,69 @@ it('payer modal restores exact saved reviewed amount from durable receipt after 
     expect.any(Object),
   );
   expect(mockGetSettlement).toHaveBeenCalledTimes(1);
+  qc.clear();
+});
+
+it('standalone and embedded UPI modal callbacks cannot reauthorize or open a prior account link', async () => {
+  mockUser = { _id: 'member', firebaseUid: 'member-fb', displayName: 'Member' };
+  bindSyncAccount('member', true);
+  const qc = client();
+  mockGetSettlement.mockResolvedValueOnce(response([txn(100)]));
+  render(pair(qc));
+  await waitFor(() =>
+    expect(pane('standalone').getByText('Pay via UPI')).toBeTruthy(),
+  );
+  const data = { upiDeepLink: 'upi://pay?pa=fixture%40upi&am=100.00&cu=INR' };
+  fireEvent.press(pane('standalone').getByText('Pay via UPI'));
+  const stand = mockAction.mock.calls[0];
+  act(() => stand[1].onSuccess(data));
+  expect(screen.getByText('Open UPI App')).toBeTruthy();
+  const primary = mockUpiPrimary!;
+  expect(typeof primary).toBe('function');
+  fireEvent.press(pane('embedded').getByText('Pay via UPI'));
+  const embedded = mockAction.mock.calls[1];
+  act(() => embedded[1].onSuccess(data));
+  const confirm = jest.mocked(showConfirmDialog).mock.calls.at(-1)![0]
+    .onConfirm!;
+  act(() => bindSyncAccount('different-account', true));
+  act(() => {
+    primary();
+    confirm();
+  });
+  expect(screen.queryByText('Open UPI App')).toBeNull();
+  expect(mockReadLiveLink).not.toHaveBeenCalled();
+  expect(openUPIApp).not.toHaveBeenCalled();
+  qc.clear();
+});
+
+it('current payer confirms one freshly reverified matching link only, then cannot duplicate handoff', async () => {
+  mockUser = { _id: 'member', firebaseUid: 'member-fb', displayName: 'Member' };
+  bindSyncAccount('member', true);
+  const epoch = getSessionEpoch();
+  const qc = client();
+  mockGetSettlement.mockResolvedValueOnce(response([txn(100)]));
+  render(pair(qc));
+  await waitFor(() =>
+    expect(pane('standalone').getByText('Pay via UPI')).toBeTruthy(),
+  );
+  const data = { upiDeepLink: 'upi://pay?pa=fixture%40upi&am=100.00&cu=INR' };
+  mockReadLiveLink.mockResolvedValue(data);
+  fireEvent.press(pane('standalone').getByText('Pay via UPI'));
+  act(() => mockAction.mock.calls[0][1].onSuccess(data));
+  const primary = mockUpiPrimary!;
+  expect(typeof primary).toBe('function');
+  act(() => {
+    primary();
+    primary();
+  });
+  await waitFor(() => expect(openUPIApp).toHaveBeenCalledTimes(1));
+  expect(mockReadLiveLink).toHaveBeenCalledWith(
+    tripId,
+    'txn',
+    { currency: 'INR', amountMinor: 10000 },
+    epoch,
+    data.upiDeepLink,
+  );
+  expect(openUPIApp).toHaveBeenCalledWith(data.upiDeepLink);
   qc.clear();
 });

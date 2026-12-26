@@ -72,6 +72,51 @@ describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Paginatio
     mockEpoch = 1;
   });
 
+  it('offline sync settlement snapshots never persist any participant UPI link, preserving ledger review identity', async () => {
+    const engine = new SyncEngine();
+    const transaction = {
+      _id: 'txn-fixture',
+      from: 'alice',
+      to: 'bob',
+      amountBase: 10,
+      claimId: 'claim_fixture',
+      upiDeepLink: 'upi://pay?pa=fixture%40upi',
+    };
+    mockPost.mockResolvedValueOnce({
+      success: true,
+      data: {
+        serverTimestamp: '2026-12-17T02:00:00.000Z',
+        trips: [],
+        expenses: [],
+        settlements: [
+          {
+            _id: 'settlement-fixture',
+            tripId: 'trip_A',
+            transactions: [transaction],
+            netBalances: {},
+            isFullySettled: false,
+          },
+        ],
+        revokedTripIds: [],
+        hasMore: false,
+        nextCursor: null,
+      },
+    });
+    await engine.pullRemoteChanges();
+    const saved = mockDb.saveSettlement.mock.calls.at(-1) as any;
+    expect(saved).toBeTruthy();
+    expect(JSON.parse(saved[0].transactionsJson)).toEqual([
+      {
+        _id: 'txn-fixture',
+        from: 'alice',
+        to: 'bob',
+        amountBase: 10,
+        claimId: 'claim_fixture',
+      },
+    ]);
+    expect(transaction.upiDeepLink).toBeTruthy();
+  });
+
   it('BE-QA-008: trip-scoped pull updates only per-trip cursor without advancing global last_sync_timestamp', async () => {
     mockMetadata.set('last_sync_timestamp', '2026-12-17T01:00:00.000Z');
     const engine = new SyncEngine();

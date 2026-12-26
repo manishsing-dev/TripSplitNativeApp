@@ -1,3 +1,4 @@
+import { stripOfflineSettlementLinks } from '../utils/offlineSettlementPrivacy';
 // src/repositories/settlement.repository.ts
 import { getLocalDatabase, LocalSettlement } from '../db';
 import { formatMoney, toMajorUnits } from '../utils/money/money';
@@ -52,7 +53,9 @@ export class SettlementRepository {
     if (cached) {
       try {
         const netBalances = JSON.parse(cached.netBalancesJson);
-        const transactions = JSON.parse(cached.transactionsJson);
+        const transactions = stripOfflineSettlementLinks(
+          JSON.parse(cached.transactionsJson),
+        ) as SimplifiedTransaction[];
         return {
           tripId: cached.tripId,
           baseCurrency: currency,
@@ -217,7 +220,9 @@ export class SettlementRepository {
     const localRecord: LocalSettlement = {
       tripId,
       netBalancesJson: JSON.stringify(serverData.netBalances || {}),
-      transactionsJson: JSON.stringify(serverData.transactions || []),
+      transactionsJson: JSON.stringify(
+        stripOfflineSettlementLinks(serverData.transactions),
+      ),
       isFullySettled: Boolean(serverData.isFullySettled),
       updatedAt: serverData.updatedAt || new Date().toISOString(),
     };

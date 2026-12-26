@@ -44,6 +44,7 @@ import { uploadApi as coreUploadApi } from '../core/api/services/upload.api';
 import { tripsApi } from '../services/api/trips.api';
 import { tripsApi as coreTripsApi } from '../core/api/services/trips.api';
 import { settlementsApi } from '../services/api/settlements.api';
+import { bindSyncAccount } from '../db/sessionEpoch';
 import {
   useReceipts,
   useUpdateReceipt,
@@ -385,9 +386,12 @@ describe('Core Traveler Remaining API Contracts & Hooks', () => {
     });
 
     it('WAK-UPI-01 fetches a handoff link without posting a payment claim', async () => {
+      bindSyncAccount('synthetic-payer', true);
+      const tripId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+      const review = { currency: 'INR' as const, amountMinor: 1000 };
       const getSpy = jest.spyOn(apiClient, 'get').mockResolvedValue({
         success: true,
-        data: { upiDeepLink: 'upi://pay?pa=test%40upi' },
+        data: { upiDeepLink: 'upi://pay?pa=test%40upi&am=10.00&cu=INR' },
       } as any);
       const postSpy = jest.spyOn(apiClient, 'post');
       const { result } = renderHook(() => usePaymentLink(), {
@@ -396,25 +400,28 @@ describe('Core Traveler Remaining API Contracts & Hooks', () => {
       await act(async () => {
         expect(
           await result.current.mutateAsync({
-            tripId: 'trip-1',
+            tripId,
+            review,
             transactionId: 'txn-1',
           }),
-        ).toEqual({ upiDeepLink: 'upi://pay?pa=test%40upi' });
+        ).toEqual({ upiDeepLink: 'upi://pay?pa=test%40upi&am=10.00&cu=INR' });
       });
       expect(getSpy).toHaveBeenCalledWith(
-        '/settlements/trip/trip-1/transactions/txn-1/payment-link',
+        `/settlements/trip/${tripId}/transactions/txn-1/payment-link`,
       );
       expect(postSpy).not.toHaveBeenCalled();
       getSpy.mockRejectedValueOnce(new Error('Unavailable'));
       await act(async () => {
         await expect(
           result.current.mutateAsync({
-            tripId: 'trip-1',
+            tripId,
+            review,
             transactionId: 'txn-1',
           }),
         ).rejects.toThrow('Unavailable');
       });
       expect(postSpy).not.toHaveBeenCalled();
+      bindSyncAccount(null);
     });
 
     it('wires useSettlementHistory, settlementsApi.exportSettlement, and useRetryPayment', async () => {

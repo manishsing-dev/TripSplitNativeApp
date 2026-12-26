@@ -1,4 +1,8 @@
 import {
+  readLiveSettlementPaymentLink,
+  type PaymentLinkReview,
+} from '../services/liveSettlementPaymentLink';
+import {
   isVerifiedSettlementSnapshot,
   settlementIdentity,
   type SettlementRevertReview,
@@ -221,21 +225,23 @@ export function usePaymentLink() {
     mutationFn: async ({
       tripId,
       transactionId,
+      review,
     }: {
       tripId: string;
       transactionId: string;
+      review: PaymentLinkReview;
     }) => {
-      const response = await settlementsApi.getPaymentLink(
-        tripId,
+      const epoch = getSessionEpoch();
+      const route = await resolveSettlementTrip(tripId, epoch);
+      assertSessionEpoch(epoch);
+      if (route.kind !== 'remote')
+        throw new Error('Payment unavailable for an unsynced trip');
+      return readLiveSettlementPaymentLink(
+        route.tripId,
         transactionId,
+        review,
+        epoch,
       );
-      if (!response.success || !response.data?.upiDeepLink) {
-        throw new Error(
-          response.message ||
-            'UPI link unavailable. Pay outside Wakeru and report it only after payment.',
-        );
-      }
-      return response.data;
     },
   });
 }

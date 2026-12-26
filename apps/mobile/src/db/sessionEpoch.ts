@@ -1,4 +1,9 @@
-import type { ILocalDatabase, LocalExpense } from './database.interface';
+import type {
+  ILocalDatabase,
+  LocalExpense,
+  LocalSettlement,
+} from './database.interface';
+import { sanitizeOfflineSettlementRecord } from '../utils/offlineSettlementPrivacy';
 import { revokedTripError, tripRevocationKey } from './tripRevocation';
 
 let account: string | null = null;
@@ -90,6 +95,8 @@ async function guardedOperation(
   if (key === 'saveTrip') await assertTripAuthorized(db, first?.id);
   if (key === 'saveExpense' || key === 'saveSettlement')
     await assertTripAuthorized(db, first?.tripId);
+  if (key === 'saveSettlement')
+    args = [sanitizeOfflineSettlementRecord(first), ...args.slice(1)];
   if (key === 'saveTrips') {
     for (const trip of first || []) await assertTripAuthorized(db, trip.id);
   }
@@ -131,6 +138,8 @@ async function guardedOperation(
     const expense = await db.getExpenseById(first);
     await assertTripAuthorized(db, expense?.tripId);
   }
+  if (key === 'getSettlement' && result)
+    return sanitizeOfflineSettlementRecord(result as LocalSettlement);
   return result;
 }
 

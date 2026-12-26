@@ -1,6 +1,7 @@
 import {
   isOutstandingSettlement,
   matchesSettlementParticipant,
+  isVerifiedSettlementSnapshot,
 } from '../../utils/settlementState';
 import GlobalLoader from '../common/GlobalLoader';
 import AppIcon from '../common/AppIcon';
@@ -43,6 +44,12 @@ import { format } from 'date-fns';
 import { formatCurrency } from '../../utils/formatters';
 import { haptics } from '../../utils/haptics';
 import { openUPIApp } from '../../utils/upi';
+import { getSessionEpoch, onSyncAccountChange } from '../../db/sessionEpoch';
+import {
+  isCurrentPaymentHandoff,
+  readLiveSettlementPaymentLink,
+  reviewPaymentLinkTransaction,
+} from '../../services/liveSettlementPaymentLink';
 import { useTheme } from '../../providers/ThemeProvider';
 import { useGlobalStyles } from '../../hooks/useGlobalStyles';
 import { useCreateSettlementReminder } from '../../hooks/useReminders';
@@ -288,35 +295,98 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
     return breakdownsByTxnKey.get(`${txn.from}:${txn.to}`) || [];
   };
 
+  const paymentLinkRequest = React.useRef(0);
+  const currentPaymentTrip = React.useRef(actionTripId);
+  currentPaymentTrip.current = actionTripId;
+  React.useEffect(() => {
+    const unsubscribe = onSyncAccountChange(() => {
+      paymentLinkRequest.current++;
+    });
+    return () => {
+      paymentLinkRequest.current++;
+      unsubscribe();
+    };
+  }, []);
+
   const handlePay = (txnId: string) => {
+    const txn = transactions.find((t: any) => t._id === txnId);
+    const epoch = getSessionEpoch();
+    const review = reviewPaymentLinkTransaction(txn);
+    if (isCurrentPaymentHandoff(epoch) && txn && isMe(txn.from) && !review) {
+      appAlert(
+        'UPI unavailable',
+        'Only reviewed pending or rejected INR payments have a UPI link.',
+      );
+      return;
+    }
+    if (
+      !isCurrentPaymentHandoff(epoch) ||
+      !txn ||
+      !isMe(txn.from) ||
+      !review ||
+      settlementError ||
+      settlementFetching ||
+      settlementPlaceholder ||
+      settlementData?.canonicalTripId !== actionTripId ||
+      !isVerifiedSettlementSnapshot(settlement, actionTripId)
+    )
+      return;
+    const request = ++paymentLinkRequest.current;
+    const current = () =>
+      isCurrentPaymentHandoff(epoch) &&
+      request === paymentLinkRequest.current &&
+      currentPaymentTrip.current === actionTripId;
     haptics.success();
     getPaymentLink(
-      { tripId: actionTripId, transactionId: txnId },
+      { tripId: actionTripId, transactionId: txnId, review },
       {
         onSuccess: (data: any) => {
-          if (data?.upiDeepLink) {
-            showConfirmDialog({
-              title: 'Open UPI',
-              message:
-                'Open UPI outside Wakeru. No payment will be recorded. Report payment only after it is made.',
-              confirmLabel: 'Pay Now',
-              onConfirm: () => {
-                void openUPIApp(data.upiDeepLink).then(opened => {
-                  if (!opened)
+          if (!current() || !data?.upiDeepLink) return;
+          let consumed = false;
+          showConfirmDialog({
+            title: 'Open UPI',
+            message:
+              'Open UPI outside Wakeru. No payment will be recorded. Report payment only after it is made.',
+            confirmLabel: 'Pay Now',
+            onCancel: () => {
+              consumed = true;
+            },
+            onConfirm: () => {
+              if (!current() || consumed) return;
+              consumed = true;
+              void readLiveSettlementPaymentLink(
+                actionTripId,
+                txnId,
+                review,
+                epoch,
+                data.upiDeepLink,
+              )
+                .then(async fresh => {
+                  if (!current()) return;
+                  const opened = await openUPIApp(fresh.upiDeepLink);
+                  if (current() && !opened)
                     appAlert(
                       'UPI unavailable',
                       'Pay outside Wakeru and report it after payment.',
                     );
+                })
+                .catch(() => {
+                  if (current())
+                    appAlert(
+                      'Review payment again',
+                      'The payment link could not be reverified.',
+                    );
                 });
-              },
-            });
-          }
+            },
+          });
         },
-        onError: () =>
-          appAlert(
-            'UPI unavailable',
-            'Pay outside Wakeru, then report it using Trip Settlements only after payment.',
-          ),
+        onError: () => {
+          if (current())
+            appAlert(
+              'UPI unavailable',
+              'Pay outside Wakeru, then report it using Trip Settlements only after payment.',
+            );
+        },
       },
     );
   };

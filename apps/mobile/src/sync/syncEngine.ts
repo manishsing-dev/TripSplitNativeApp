@@ -1,3 +1,4 @@
+import { stripOfflineSettlementLinks } from '../utils/offlineSettlementPrivacy';
 import { toMajorUnits, toMinorUnits } from '../utils/money/money';
 import { getSessionEpoch, hasSyncAccount } from '../db/sessionEpoch';
 // src/sync/syncEngine.ts
@@ -1148,7 +1149,9 @@ export class SyncEngine {
             await this.db.saveSettlement({
               tripId: s.tripId,
               netBalancesJson: JSON.stringify(s.netBalances || {}),
-              transactionsJson: JSON.stringify(s.transactions || []),
+              transactionsJson: JSON.stringify(
+                stripOfflineSettlementLinks(s.transactions),
+              ),
               isFullySettled: Boolean(s.isFullySettled),
               updatedAt: s.updatedAt || new Date().toISOString(),
             });
