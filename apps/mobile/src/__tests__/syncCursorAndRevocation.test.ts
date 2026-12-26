@@ -47,6 +47,10 @@ jest.mock('../providers/QueryProvider', () => ({
 
 jest.mock('./syncQueue', () => ({ syncQueue: {} }), { virtual: true });
 jest.mock('../sync/syncQueue', () => ({ syncQueue: {} }));
+jest.mock('../services/widget/widgetService', () => ({
+  widgetService: { updateAllWidgets: jest.fn(async () => {}) },
+}));
+
 jest.mock('../sync/conflictResolver', () => ({
   ConflictResolver: {
     evaluateExpenseConflict: () => ({ resolution: 'USE_SERVER' }),
@@ -683,5 +687,119 @@ describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Paginatio
     expect((await pending2).errors[0]).toContain('membership changed');
     expect(mockDb.saveTrip).not.toHaveBeenCalled();
     expect(mockDb.setSyncMetadata).not.toHaveBeenCalled();
+  });
+});
+
+describe('BE-QA-008: same-account sync request scheduling', () => {
+  const pushResult = { pushedCount: 0, conflicts: 0, errors: [] };
+  const pullResult = (pulledCount: number) => ({ pulledCount, errors: [] });
+  const deferred = <T>() => {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>(done => {
+      resolve = done;
+    });
+    return { promise, resolve };
+  };
+  beforeEach(() => {
+    mockEpoch++;
+    jest.clearAllMocks();
+    jest.useFakeTimers();
+  });
+  afterEach(() => {
+    jest.clearAllTimers();
+    jest.useRealTimers();
+  });
+
+  it('does not swallow global and different-trip requests behind a scoped pull; coalesces duplicates', async () => {
+    const engine = new SyncEngine();
+    const push = jest
+      .spyOn(engine, 'pushPendingChanges')
+      .mockResolvedValue(pushResult);
+    const a = deferred<ReturnType<typeof pullResult>>();
+    const started = deferred<void>();
+    const pull = jest
+      .spyOn(engine, 'pullRemoteChanges')
+      .mockImplementationOnce(() => {
+        started.resolve();
+        return a.promise;
+      })
+      .mockResolvedValueOnce(pullResult(2))
+      .mockResolvedValueOnce(pullResult(3));
+    const scoped = engine.sync('A');
+    await started.promise;
+    const duplicate = engine.sync('A');
+    const global = engine.sync(undefined, true);
+    const b = engine.sync('B');
+    expect(pull.mock.calls).toEqual([['A']]);
+    a.resolve(pullResult(1));
+    await expect(scoped).resolves.toMatchObject({ pulledCount: 1 });
+    await expect(duplicate).resolves.toMatchObject({ pulledCount: 1 });
+    await expect(global).resolves.toMatchObject({ pulledCount: 2 });
+    await expect(b).resolves.toMatchObject({ pulledCount: 3 });
+    expect(pull.mock.calls).toEqual([['A'], [undefined], ['B']]);
+    expect(push.mock.calls).toEqual([[false], [true], [false]]);
+  });
+
+  it('does not swallow a stronger forced retry or a newly authorized same-trip request', async () => {
+    const engine = new SyncEngine();
+    const push = jest
+      .spyOn(engine, 'pushPendingChanges')
+      .mockResolvedValue(pushResult);
+    const a = deferred<ReturnType<typeof pullResult>>();
+    const started = deferred<void>();
+    const pull = jest
+      .spyOn(engine, 'pullRemoteChanges')
+      .mockImplementationOnce(() => {
+        started.resolve();
+        return a.promise;
+      })
+      .mockResolvedValueOnce(pullResult(2))
+      .mockResolvedValueOnce(pullResult(3));
+    const ordinary = engine.sync('A');
+    await started.promise;
+    const forced = engine.sync('A', true);
+    const duplicateForce = engine.sync('A', true);
+    notifyTripRevocation();
+    const fresh = engine.sync('A');
+    a.resolve(pullResult(1));
+    await expect(ordinary).resolves.toMatchObject({ pulledCount: 1 });
+    await expect(forced).resolves.toMatchObject({ pulledCount: 2 });
+    await expect(duplicateForce).resolves.toMatchObject({ pulledCount: 2 });
+    await expect(fresh).resolves.toMatchObject({ pulledCount: 3 });
+    expect(pull.mock.calls).toEqual([['A'], ['A'], ['A']]);
+    expect(push.mock.calls).toEqual([[false], [true], [false]]);
+  });
+
+  it('does not dispatch queued work from the old account or attach new account to its promise', async () => {
+    const engine = new SyncEngine();
+    const push = jest
+      .spyOn(engine, 'pushPendingChanges')
+      .mockResolvedValue(pushResult);
+    const a = deferred<ReturnType<typeof pullResult>>();
+    const started = deferred<void>();
+    const pull = jest
+      .spyOn(engine, 'pullRemoteChanges')
+      .mockImplementationOnce(() => {
+        started.resolve();
+        return a.promise;
+      })
+      .mockResolvedValueOnce(pullResult(2))
+      .mockResolvedValueOnce(pullResult(3));
+    const old = engine.sync('A');
+    await started.promise;
+    const oldQueued = engine.sync('B');
+    mockEpoch++;
+    const fresh = engine.sync('A');
+    await expect(fresh).resolves.toMatchObject({ pulledCount: 2 });
+    a.resolve(pullResult(1));
+    await expect(old).resolves.toMatchObject({
+      errors: ['Sync stopped because the account changed'],
+    });
+    await expect(oldQueued).resolves.toMatchObject({
+      errors: ['Sync stopped because the account changed'],
+    });
+    await expect(engine.sync('B')).resolves.toMatchObject({ pulledCount: 3 });
+    expect(pull.mock.calls).toEqual([['A'], ['A'], ['B']]);
+    expect(push.mock.calls).toEqual([[false], [false], [false]]);
   });
 });

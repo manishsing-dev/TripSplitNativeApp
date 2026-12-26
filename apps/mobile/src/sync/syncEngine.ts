@@ -56,7 +56,8 @@ export class SyncEngine {
   private syncEpoch = -1;
   private db = getLocalDatabase();
   private isSyncing = false;
-  private activeSyncPromise: Promise<SyncResult> | null = null;
+  private syncTail: Promise<SyncResult> | null = null;
+  private pendingSyncs = new Map<string, Promise<SyncResult>>();
   private idleNotifyTimer: ReturnType<typeof setTimeout> | null = null;
   private listeners: Set<SyncListener> = new Set();
 
@@ -1170,14 +1171,54 @@ export class SyncEngine {
       errors: [],
     };
     if (!hasSyncAccount()) return idle;
-    if (this.isSyncing && this.syncEpoch === epoch) {
-      return this.activeSyncPromise ?? idle;
+    // A scoped pull cannot satisfy a global/different-trip request. Queue
+    // distinct scopes, but coalesce equivalent requests in this account.
+    // A forced retry may follow a non-forced request, never the reverse.
+    if (this.syncEpoch !== epoch) {
+      this.syncEpoch = epoch;
+      this.syncTail = null;
+      this.pendingSyncs.clear();
     }
+    // A request after membership changes must not inherit an old pull promise.
+    const revision = getTripRevocationRevision();
+    const key = JSON.stringify([tripId ?? null, forceRetry, revision]);
+    const stronger = JSON.stringify([tripId ?? null, true, revision]);
+    const pending =
+      this.pendingSyncs.get(key) ||
+      (!forceRetry ? this.pendingSyncs.get(stronger) : undefined);
+    if (pending) return pending;
+
+    const run = async () => {
+      if (epoch !== getSessionEpoch() || !hasSyncAccount()) {
+        return {
+          ...idle,
+          errors: ['Sync stopped because the account changed'],
+        };
+      }
+      return this.runSync(tripId, forceRetry, epoch);
+    };
+    const previous = this.syncTail;
+    const task = (
+      previous ? previous.then(run, run) : Promise.resolve().then(run)
+    ).finally(() => {
+      if (this.syncEpoch !== epoch) return;
+      if (this.pendingSyncs.get(key) === task) this.pendingSyncs.delete(key);
+      if (this.syncTail === task) this.syncTail = null;
+    });
+    this.pendingSyncs.set(key, task);
+    this.syncTail = task;
+    return task;
+  }
+
+  private async runSync(
+    tripId: string | undefined,
+    forceRetry: boolean,
+    epoch: number,
+  ): Promise<SyncResult> {
     if (this.idleNotifyTimer) {
       clearTimeout(this.idleNotifyTimer);
       this.idleNotifyTimer = null;
     }
-    this.syncEpoch = epoch;
     this.isSyncing = true;
     this.notify('SYNCING');
 
@@ -1190,6 +1231,7 @@ export class SyncEngine {
       };
 
       try {
+        assertSession(epoch);
         const pushRes = await this.pushPendingChanges(forceRetry);
         assertSession(epoch);
         result.pushedCount = pushRes.pushedCount;
@@ -1226,7 +1268,6 @@ export class SyncEngine {
       } finally {
         if (this.syncEpoch === epoch) {
           this.isSyncing = false;
-          this.activeSyncPromise = null;
           this.idleNotifyTimer = setTimeout(() => {
             this.idleNotifyTimer = null;
             if (!this.isSyncing && epoch === getSessionEpoch()) {
@@ -1239,8 +1280,7 @@ export class SyncEngine {
       return result;
     };
 
-    this.activeSyncPromise = run();
-    return this.activeSyncPromise;
+    return run();
   }
 }
 
