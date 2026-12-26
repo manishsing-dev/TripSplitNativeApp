@@ -6,6 +6,7 @@ import {
 } from '../../../../utils/expenseDraft';
 import {
   ExactAmountInput,
+  ShareWeightInput,
   StepIndicator,
   SplitPreview,
 } from '../../../../components/expenses/ExpenseDraftControls';
@@ -300,10 +301,6 @@ export default function AddExpenseScreen() {
 
   const handleSharesChange = (userId: string, shares: number) => {
     hasUserEditedRef.current = true;
-    const safeShares = Math.max(
-      1,
-      Number.isFinite(shares) ? Math.floor(shares) : 1,
-    );
     const members =
       formData.splitData.members ||
       activeMembers.map((m: any) => ({
@@ -312,7 +309,7 @@ export default function AddExpenseScreen() {
         shares: 1,
       }));
     const updated = members.map((m: any) =>
-      m.userId === userId ? { ...m, shares: safeShares } : m,
+      m.userId === userId ? { ...m, shares } : m,
     );
     setFormData(prev => ({
       ...prev,
@@ -1475,23 +1472,19 @@ export default function AddExpenseScreen() {
                                 },
                               ]}
                             >
-                              <TextInput
+                              <ShareWeightInput
+                                accessibilityLabel={`Share weight for ${m.displayName || 'member'}`}
                                 style={[
                                   styles.numericInput,
                                   {
                                     color: theme.colors.textPrimary,
-                                    width: 50,
+                                    width: 84,
                                   },
                                 ]}
-                                value={m.shares?.toString() || '1'}
-                                onChangeText={text =>
-                                  handleSharesChange(
-                                    m.userId,
-                                    parseInt(text) || 1,
-                                  )
+                                weight={m.shares}
+                                onWeight={value =>
+                                  handleSharesChange(m.userId, value)
                                 }
-                                keyboardType="numeric"
-                                maxLength={2}
                               />
                               <Text
                                 style={[

@@ -59,6 +59,8 @@ import {
 } from '../hooks/useTravelPlan';
 import {
   useSettlementHistory,
+  useSettlement,
+  useCalculateSettlement,
   useRetryPayment,
   usePaymentLink,
 } from '../hooks/useSettlements';
@@ -300,6 +302,46 @@ describe('Core Traveler Remaining API Contracts & Hooks', () => {
       });
       await waitFor(() => expect(result.current.data).toEqual([entry]));
       expect(result.current.isError).toBe(false);
+    });
+
+    it('WAK-SET-LOADING-001 rejects remote failure and malformed settlement payload before showing true zero', async () => {
+      const tripId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+      const get = jest
+        .spyOn(settlementsApi, 'getSettlement')
+        .mockRejectedValueOnce(new Error('Unavailable'))
+        .mockResolvedValueOnce({ success: true, data: {} } as any)
+        .mockResolvedValueOnce({
+          success: true,
+          data: { settlement: { transactions: [] }, summary: {} },
+        } as any);
+      const { result } = renderHook(() => useSettlement(tripId), {
+        wrapper: createWrapper(),
+      });
+      await waitFor(() => expect(result.current.isError).toBe(true));
+      expect(result.current.data).toBeUndefined();
+      await act(async () => {
+        await result.current.refetch();
+      });
+      await waitFor(() => expect(result.current.isError).toBe(true));
+      expect(result.current.data).toBeUndefined();
+      await act(async () => {
+        await result.current.refetch();
+      });
+      await waitFor(() =>
+        expect(result.current.data?.settlement.transactions).toEqual([]),
+      );
+      expect(get).toHaveBeenCalledTimes(3);
+      jest
+        .spyOn(settlementsApi, 'calculateSettlement')
+        .mockRejectedValueOnce(new Error('Unavailable'));
+      const calc = renderHook(() => useCalculateSettlement(), {
+        wrapper: createWrapper(),
+      });
+      await act(async () => {
+        await expect(calc.result.current.mutateAsync(tripId)).rejects.toThrow(
+          'Unavailable',
+        );
+      });
     });
 
     it('does not interpret a failed or malformed history read as empty', async () => {

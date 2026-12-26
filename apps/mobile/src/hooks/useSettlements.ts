@@ -69,35 +69,28 @@ export function useSettlement(tripId: string) {
           summary: localSummary,
         } as any;
       }
-      try {
-        const response = await settlementsApi.getSettlement(tripId);
-        if (response.data) {
-          await settlementRepository
-            .reconcileServerSettlement(tripId, response.data)
-            .catch(() => {});
-        }
-        return response.data;
-      } catch {
-        const localSummary =
-          await settlementRepository.getTripSettlement(tripId);
-        return {
-          settlement: {
-            ...localSummary,
-            baseCurrency: 'INR',
-            totalTransactions: localSummary.transactions?.length || 0,
-            pendingCount: localSummary.transactions?.length || 0,
-            initiatedCount: 0,
-            confirmedCount: 0,
-            disputedCount: 0,
-            totalAmount:
-              localSummary.transactions?.reduce(
-                (sum, t) => sum + (t.amount || 0),
-                0,
-              ) || 0,
-          },
-          summary: localSummary,
-        } as any;
+      // A remote failure is not evidence of zero debt. Preserve the query's
+      // prior snapshot, but surface the error instead of fabricating a local empty result.
+      const response = await settlementsApi.getSettlement(tripId);
+      if (
+        !response.success ||
+        !response.data ||
+        !Object.prototype.hasOwnProperty.call(response.data, 'settlement')
+      ) {
+        throw new Error(
+          response.message || 'Settlement balances are unavailable.',
+        );
       }
+      const settlement = response.data.settlement;
+      if (settlement !== null && !Array.isArray(settlement?.transactions)) {
+        throw new Error('Settlement balances are unavailable.');
+      }
+      if (settlement) {
+        await settlementRepository
+          .reconcileServerSettlement(tripId, settlement)
+          .catch(() => {});
+      }
+      return response.data;
     },
     enabled: !!tripId,
     staleTime: 15 * 1000, // Cache for 15s to avoid duplicate recalculations
@@ -140,37 +133,14 @@ export function useCalculateSettlement() {
         return normalizedSettlement;
       }
 
-      try {
-        const response = await settlementsApi.calculateSettlement(tripId);
-        return response.data?.settlement;
-      } catch (err: any) {
-        // If offline or validation/network error, fallback to offline local computation
-        try {
-          const localSummary =
-            await settlementRepository.computeLocalSettlement(tripId);
-          const normalizedSettlement = {
-            ...localSummary,
-            baseCurrency: 'INR',
-            totalTransactions: localSummary.transactions?.length || 0,
-            pendingCount: localSummary.transactions?.length || 0,
-            initiatedCount: 0,
-            confirmedCount: 0,
-            disputedCount: 0,
-            totalAmount:
-              localSummary.transactions?.reduce(
-                (sum, t) => sum + (t.amount || 0),
-                0,
-              ) || 0,
-          };
-          queryClient.setQueryData(queryKeys.settlements.detail(tripId), {
-            settlement: normalizedSettlement,
-            summary: localSummary,
-          });
-          return normalizedSettlement;
-        } catch {
-          throw err;
-        }
+      const response = await settlementsApi.calculateSettlement(tripId);
+      if (
+        !response.success ||
+        !Array.isArray(response.data?.settlement?.transactions)
+      ) {
+        throw new Error(response.message || 'Could not calculate settlements.');
       }
+      return response.data.settlement;
     },
     onSuccess: (_, tripId) => {
       invalidateSettlementRelatedQueries(queryClient, tripId);

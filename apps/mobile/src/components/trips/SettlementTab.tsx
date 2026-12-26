@@ -98,7 +98,13 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
 
   const { data: trip } = useTrip(tripId);
   const { data: summaryData } = useTripSummary(tripId);
-  const { data: settlementData, isLoading } = useSettlement(tripId);
+  const {
+    data: settlementData,
+    isLoading,
+    isError: settlementError,
+    isFetching: settlementFetching,
+    refetch: retrySettlement,
+  } = useSettlement(tripId);
   const {
     data: expensesData,
     fetchNextPage,
@@ -420,6 +426,47 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
         >
           Calculating optimal settlements...
         </Text>
+      </View>
+    );
+  }
+
+  if (settlementError || !settlementData || !settlementData.settlement) {
+    const notCalculated =
+      !settlementError && settlementData?.settlement === null;
+    return (
+      <View style={{ padding: 24, alignItems: 'center', gap: 12 }}>
+        <Text
+          accessibilityRole="alert"
+          style={{ color: theme.colors.textPrimary }}
+        >
+          {notCalculated
+            ? 'Settlement balances have not been calculated.'
+            : 'Settlement balances are unavailable. They are not confirmed as zero.'}
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          disabled={settlementFetching || isCalculating}
+          hitSlop={12}
+          onPress={() => {
+            if (notCalculated)
+              calculateSettlement(tripId, {
+                onError: () =>
+                  showToast.error(
+                    'Settlement unavailable',
+                    'Please try again.',
+                  ),
+              });
+            else void retrySettlement();
+          }}
+        >
+          <Text style={{ color: theme.colors.accent }}>
+            {settlementFetching || isCalculating
+              ? 'Loading…'
+              : notCalculated
+                ? 'Calculate settlements'
+                : 'Retry'}
+          </Text>
+        </Pressable>
       </View>
     );
   }

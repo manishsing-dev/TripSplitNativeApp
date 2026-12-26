@@ -88,6 +88,8 @@ export default function SettlementScreen() {
   const {
     data: settlementData,
     isLoading,
+    isError: settlementError,
+    isFetching: settlementFetching,
     refetch: refetchSettlement,
   } = useSettlement(tripId);
   const {
@@ -656,6 +658,47 @@ export default function SettlementScreen() {
           </Text>
         </View>
       </GlobalBackground>
+    );
+  }
+
+  if (settlementError || !settlementData || !settlementData.settlement) {
+    const notCalculated =
+      !settlementError && settlementData?.settlement === null;
+    return (
+      <View style={{ padding: 24, alignItems: 'center', gap: 12 }}>
+        <Text
+          accessibilityRole="alert"
+          style={{ color: theme.colors.textPrimary }}
+        >
+          {notCalculated
+            ? 'Settlement balances have not been calculated.'
+            : 'Settlement balances are unavailable. They are not confirmed as zero.'}
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          disabled={settlementFetching || isCalculating}
+          hitSlop={12}
+          onPress={() => {
+            if (notCalculated)
+              calculateSettlement(tripId, {
+                onError: () =>
+                  showToast.error(
+                    'Settlement unavailable',
+                    'Please try again.',
+                  ),
+              });
+            else void refetchSettlement();
+          }}
+        >
+          <Text style={{ color: theme.colors.accent }}>
+            {settlementFetching || isCalculating
+              ? 'Loading…'
+              : notCalculated
+                ? 'Calculate settlements'
+                : 'Retry'}
+          </Text>
+        </Pressable>
+      </View>
     );
   }
 
