@@ -24,6 +24,7 @@ import {
   splitByShares,
 } from '../utils/money/money';
 import { IExpense, ISplit } from '../types/expense.types';
+import { verifiedSnapshotMinor } from '../utils/money/verifiedSnapshotMoney';
 
 export interface ReceiptMetadataPayload {
   receiptHash?: string;
@@ -264,6 +265,26 @@ export class ExpenseRepository {
   private mapToIExpense(local: LocalExpense, splits: LocalSplit[]): IExpense {
     const currency = local.currency || 'INR';
     const baseCurrency = local.baseCurrency || 'INR';
+    const raw =
+      local.syncStatus === 'SYNCED'
+        ? parseJsonSafe<Partial<IExpense>>(local.rawJson)
+        : undefined;
+    // Only use an attached authoritative server snapshot for the matching
+    // record and explicit currency. Never rewrite storage or pending edits.
+    const snapshot =
+      raw &&
+      (!raw._id || raw._id === local.id) &&
+      (!raw.tripId || raw.tripId === local.tripId)
+        ? raw
+        : undefined;
+    const syncedAmount = verifiedSnapshotMinor(
+      snapshot?.amountLocal,
+      snapshot?.localCurrency,
+    );
+    const syncedBase = verifiedSnapshotMinor(
+      snapshot?.amountBase,
+      snapshot?.baseCurrency,
+    );
 
     const mappedSplits: ISplit[] = splits.map(s => ({
       userId: s.userId,
@@ -298,8 +319,14 @@ export class ExpenseRepository {
         ? parseJsonSafe<string[]>(local.receiptImagesJson) || []
         : [],
       date: local.date,
-      amountLocal: toMajorUnits(local.amountMinor, currency),
-      amountBase: toMajorUnits(local.amountBaseMinor, baseCurrency),
+      amountLocal:
+        syncedAmount?.currency === currency.toUpperCase()
+          ? syncedAmount.amount
+          : toMajorUnits(local.amountMinor, currency),
+      amountBase:
+        syncedBase?.currency === baseCurrency.toUpperCase()
+          ? syncedBase.amount
+          : toMajorUnits(local.amountBaseMinor, baseCurrency),
       localCurrency: currency,
       baseCurrency: baseCurrency,
       exchangeRateUsed: local.exchangeRateUsed || 1,
@@ -334,9 +361,15 @@ export class ExpenseRepository {
       if (epoch !== getSessionEpoch())
         throw new Error('Dashboard account changed');
       // Pull stores embedded splits in rawJson. Pending edits use local split rows.
-      const snapshot =
+      const raw =
         row.syncStatus === 'SYNCED'
           ? parseJsonSafe<Partial<IExpense>>(row.rawJson)
+          : undefined;
+      const snapshot =
+        raw &&
+        (!raw._id || raw._id === row.id) &&
+        (!raw.tripId || raw.tripId === row.tripId)
+          ? raw
           : undefined;
       const embedded = snapshot?.splits;
       const payer = owners.has(row.paidBy);
@@ -353,26 +386,30 @@ export class ExpenseRepository {
       expense.splits = share ? [share] : [];
       // Synced server amounts are major units. Older caches may have scaled
       // minor columns incorrectly or written zero for a missing conversion.
+      const source = verifiedSnapshotMinor(
+        snapshot?.amountLocal,
+        snapshot?.localCurrency,
+      );
+      const base = verifiedSnapshotMinor(
+        snapshot?.amountBase,
+        snapshot?.baseCurrency,
+      );
       const hasSource =
-        snapshot &&
-        Number.isFinite(snapshot.amountLocal) &&
-        snapshot.localCurrency;
+        source !== null && source.currency === row.currency?.toUpperCase();
       const hasBase =
-        snapshot &&
-        Number.isFinite(snapshot.amountBase) &&
-        snapshot.baseCurrency;
+        base !== null && base.currency === row.baseCurrency?.toUpperCase();
       const localOnly = hasSource && !hasBase;
       results.push({
         ...expense,
         reportAmount: localOnly
-          ? snapshot!.amountLocal!
+          ? source!.amount
           : hasBase
-            ? snapshot!.amountBase!
+            ? base!.amount
             : expense.amountBase,
         reportCurrency: localOnly
-          ? snapshot!.localCurrency!
+          ? source!.currency
           : hasBase
-            ? snapshot!.baseCurrency!
+            ? base!.currency
             : expense.baseCurrency,
       });
     }

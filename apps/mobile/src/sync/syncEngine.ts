@@ -548,7 +548,11 @@ export class SyncEngine {
           }
         } else if (op.entityType === 'settlement') {
           const parent = op.parentId || payload.tripId;
-          if (!parent) throw new Error('Queued settlement requires a trip');
+          if (!parent)
+            throw Object.assign(
+              new Error('Queued settlement requires a trip'),
+              { statusCode: 422 },
+            );
           const tripId =
             (await this.db.getCanonicalTripId(parent)) ||
             idMap.get(parent) ||
@@ -557,7 +561,7 @@ export class SyncEngine {
           const {
             replaySettlement,
           } = require('../services/api/settlements.api');
-          await replaySettlement(
+          const settlementResponse = await replaySettlement(
             tripId,
             payload.transactionId || op.entityId,
             op.clientOperationId,
@@ -565,6 +569,13 @@ export class SyncEngine {
             op.operationType,
           );
           assertSession(epoch);
+          if (settlementResponse?.success !== true)
+            throw Object.assign(
+              new Error(
+                'Settlement acknowledgement unavailable; retry the same operation',
+              ),
+              { statusCode: 502 },
+            );
           await syncQueue.markSuccess(op.id);
           assertSession(epoch);
           pushedCount++;
@@ -900,7 +911,24 @@ export class SyncEngine {
               e,
             );
 
+            if (evalResult.resolution === 'USE_LOCAL') continue;
             if (evalResult.resolution === 'FLAG_CONFLICT') {
+              // Preserve the local draft and make its matching queued write
+              // manual-review only, rather than silently retrying over the
+              // newer server money values after the next sync.
+              const pending = await this.db.getPendingSyncQueue(true);
+              assertPullSession();
+              for (const op of pending.filter(
+                item =>
+                  item.entityType === 'expense' && item.entityId === local!.id,
+              )) {
+                await this.db.updateSyncQueueItem(op.id, {
+                  status: 'CONFLICT',
+                  lastError:
+                    evalResult.reason || 'Expense amount or currency conflict',
+                });
+                assertPullSession();
+              }
               await this.db.updateExpense(local!.id, {
                 syncStatus: 'CONFLICT',
               });

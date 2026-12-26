@@ -8,8 +8,9 @@ function claimKey(
   key?: string,
 ) {
   if (typeof claimId !== 'string' || !/^[a-zA-Z0-9_-]{1,110}$/.test(claimId)) {
-    throw new Error(
-      'Refresh the settlement to review the current payment claim.',
+    throw Object.assign(
+      new Error('Refresh the settlement to review the current payment claim.'),
+      { statusCode: 422, code: 'INVALID_SETTLEMENT_CLAIM' },
     );
   }
   return operationKey(key || 'settlement-' + action + '-' + claimId);
@@ -231,7 +232,9 @@ export async function replaySettlement(
     !key ||
     (!transactionId && !['settle_all', 'calculate'].includes(action))
   ) {
-    throw new Error('Missing settlement operation identity');
+    throw Object.assign(new Error('Missing settlement operation identity'), {
+      statusCode: 422,
+    });
   }
   const root = '/settlements/trip/' + encodeURIComponent(tripId);
   const tx = root + '/transactions/' + encodeURIComponent(transactionId);
@@ -278,15 +281,21 @@ export async function replaySettlement(
         );
       }
       if (partialAmount != null)
-        throw new Error('Manual settlement requires the full amount');
+        throw Object.assign(
+          new Error('Manual settlement requires the full amount'),
+          { statusCode: 422 },
+        );
       return apiClient.post(
         tx + '/settle',
         paymentMethod || notes ? { paymentMethod, notes } : undefined,
         config,
       );
     default:
-      throw new Error(
-        'Unrecognized settlement operation. Review the pending payment.',
+      throw Object.assign(
+        new Error(
+          'Unrecognized settlement operation. Review the pending payment.',
+        ),
+        { statusCode: 422 },
       );
   }
 }
