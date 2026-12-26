@@ -1,0 +1,288 @@
+import React from 'react';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { act, renderHook, waitFor } from '@testing-library/react-native';
+import { createTestQueryClient } from '../../test-utils/queryClient';
+import { bindSyncAccount, getSessionEpoch } from '../db/sessionEpoch';
+import { queryKeys } from '../hooks/queryKeys';
+import { useNotifications, useUnreadCount } from '../hooks/useNotifications';
+import {
+  useRejectPayment,
+  applyCommittedSettlement,
+} from '../hooks/useSettlements';
+import { notificationsApi, settlementsApi } from '../services/api';
+import {
+  closeKnownNotificationClaim,
+  isCurrentPaymentClaim,
+  hasCurrentNotificationClaim,
+  reconcileClaimNotifications,
+} from '../utils/notificationClaims';
+import {
+  canRevertSettlement,
+  isOutstandingSettlement,
+} from '../utils/settlementState';
+
+jest.mock('../services/api', () => ({
+  notificationsApi: { getNotifications: jest.fn(), getUnreadCount: jest.fn() },
+  settlementsApi: { rejectPayment: jest.fn() },
+}));
+jest.mock('../utils/toast', () => ({
+  showToast: { info: jest.fn(), success: jest.fn(), fromError: jest.fn() },
+}));
+jest.mock('../repositories/settlement.repository', () => ({}));
+
+const tripId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+const claim = { tripId, transactionId: 'txn-1', claimId: 'claim-first' };
+const active = (claimId: string, id: string) => ({
+  _id: id,
+  type: 'SETTLEMENT_REQUEST',
+  title: 'Payment claim',
+  message: 'Check receipt',
+  data: { ...claim, claimId },
+  isRead: false,
+  isActionable: true,
+  actionButtons: [
+    { action: 'confirm_payment', label: 'Confirm' },
+    { action: 'reject_payment', label: 'Reject' },
+  ],
+});
+const old = active('claim-first', 'old-notification');
+const newer = active('claim-second', 'new-notification');
+const other = {
+  ...active('claim-other', 'unrelated'),
+  data: { tripId, transactionId: 'txn-2', claimId: 'claim-other' },
+};
+const list = (...notifications: any[]) => ({
+  notifications,
+  unreadCount: notifications.filter(n => !n.isRead).length,
+});
+const client = createTestQueryClient({
+  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+});
+const wrapper = ({ children }: React.PropsWithChildren) => (
+  <QueryClientProvider client={client}>{children}</QueryClientProvider>
+);
+beforeEach(() => {
+  bindSyncAccount('alice', true);
+  jest.resetAllMocks();
+});
+afterEach(() => {
+  client.clear();
+  bindSyncAccount(null);
+});
+
+it('WAK-13 withdrawal closes only the exact original claim, masks later stale fetches, and preserves new claim and unread count', async () => {
+  const withdrawn = {
+    ...old,
+    title: 'Withdrawn · Payment Claim Reversed ↺',
+    data: {
+      ...old.data,
+      claimStatus: 'withdrawn',
+      resolvedAt: '2026-12-26T00:00:00Z',
+    },
+    isRead: true,
+    isActionable: false,
+    actionButtons: [],
+  };
+  jest
+    .mocked(notificationsApi.getNotifications)
+    .mockResolvedValueOnce({
+      success: true,
+      data: list(withdrawn, newer, other),
+    } as any)
+    .mockResolvedValueOnce({
+      success: true,
+      data: list(old, newer, other),
+    } as any);
+  const { result } = renderHook(() => useNotifications(), { wrapper });
+  await waitFor(() =>
+    expect(result.current.data?.notifications[0]?.title).toBe(withdrawn.title),
+  );
+  expect(result.current.data?.unreadCount).toBe(2);
+  await act(async () => {
+    const fresh = await result.current.refetch();
+    expect(fresh.data.unreadCount).toBe(2);
+  });
+  const resolved = reconcileClaimNotifications(client, list(old, newer, other));
+  expect(resolved.notifications[0]).toMatchObject({
+    isRead: true,
+    isActionable: false,
+    actionButtons: [],
+    data: { claimStatus: 'withdrawn' },
+  });
+  expect(isCurrentPaymentClaim(resolved.notifications[0], client)).toBe(false);
+  expect(isCurrentPaymentClaim(resolved.notifications[1], client)).toBe(true);
+  expect(isCurrentPaymentClaim(resolved.notifications[2], client)).toBe(true);
+});
+
+it('WAK-13 a successful rejection prevents a pre-action in-flight list read from restoring buttons and decrements unread once across variants', async () => {
+  const keys = [
+    queryKeys.notifications.all(),
+    queryKeys.notifications.all({ type: 'SETTLEMENT_REQUEST' }),
+  ];
+  for (const key of keys) client.setQueryData(key, list(old, newer, other));
+  client.setQueryData(queryKeys.notifications.unreadCount, 3);
+  let complete!: (value: any) => void;
+  let started!: () => void;
+  const began = new Promise<void>(resolve => {
+    started = resolve;
+  });
+  const delayed = client
+    .fetchQuery({
+      queryKey: keys[0],
+      staleTime: 0,
+      queryFn: () =>
+        new Promise(resolve => {
+          complete = resolve;
+          started();
+        }),
+    })
+    .catch(() => undefined);
+  await began;
+  jest.mocked(settlementsApi.rejectPayment).mockResolvedValueOnce({
+    success: true,
+    data: {
+      settlement: {
+        tripId,
+        transactions: [{ _id: 'txn-1', status: 'pending', amountBase: 270 }],
+      },
+    },
+  } as any);
+  const { result } = renderHook(() => useRejectPayment(), { wrapper });
+  await act(async () => {
+    await result.current.mutateAsync({
+      ...claim,
+      reason: 'Synthetic receipt absent',
+    });
+  });
+  complete(list(old, newer, other));
+  await delayed;
+  for (const key of keys) {
+    const data = client.getQueryData<any>(key);
+    expect(data.unreadCount).toBe(2);
+    expect(isCurrentPaymentClaim(data.notifications[0], client)).toBe(false);
+    expect(data.notifications[0].data.claimStatus).toBe('rejected');
+    expect(isCurrentPaymentClaim(data.notifications[1], client)).toBe(true);
+    expect(isCurrentPaymentClaim(data.notifications[2], client)).toBe(true);
+  }
+  expect(client.getQueryData(queryKeys.notifications.unreadCount)).toBe(2);
+  await closeKnownNotificationClaim(
+    client,
+    claim,
+    'rejected',
+    getSessionEpoch(),
+  );
+  expect(client.getQueryData(queryKeys.notifications.unreadCount)).toBe(2);
+  expect(settlementsApi.rejectPayment).toHaveBeenCalledWith(
+    tripId,
+    'txn-1',
+    'Synthetic receipt absent',
+    'claim-first',
+  );
+});
+
+it('does not treat a failed claim action as confirmed resolution', async () => {
+  client.setQueryData(queryKeys.notifications.all(), list(old, newer));
+  jest
+    .mocked(settlementsApi.rejectPayment)
+    .mockResolvedValueOnce({ success: false, message: 'Unavailable' } as any);
+  const { result } = renderHook(() => useRejectPayment(), { wrapper });
+  await act(async () => {
+    await expect(
+      result.current.mutateAsync({ ...claim, reason: 'Synthetic' }),
+    ).rejects.toThrow('Unavailable');
+  });
+  expect(isCurrentPaymentClaim(old, client)).toBe(true);
+  expect(
+    client.getQueryData<any>(queryKeys.notifications.all()).unreadCount,
+  ).toBe(2);
+});
+
+it('does not carry exact claim closures or delayed unread count into another account', async () => {
+  await closeKnownNotificationClaim(
+    client,
+    claim,
+    'confirmed',
+    getSessionEpoch(),
+  );
+  expect(isCurrentPaymentClaim(old, client)).toBe(false);
+  jest
+    .mocked(notificationsApi.getUnreadCount)
+    .mockImplementationOnce(async () => {
+      bindSyncAccount('bob');
+      return { success: true, data: { unreadCount: 73 } } as any;
+    });
+  const { result } = renderHook(() => useUnreadCount(), { wrapper });
+  await waitFor(() => expect(result.current.isError).toBe(true));
+  expect(result.current.data).toBeUndefined();
+  expect(isCurrentPaymentClaim(old, client)).toBe(true);
+});
+
+it('blocks a stale press after authoritative feed now contains only the replacement claim', () => {
+  expect(hasCurrentNotificationClaim(list(newer, other), claim, client)).toBe(
+    false,
+  );
+  expect(
+    hasCurrentNotificationClaim(list(newer, other), newer.data, client),
+  ).toBe(true);
+  expect(
+    hasCurrentNotificationClaim(
+      list({
+        ...old,
+        data: { ...old.data, transactionId: 'different-transaction' },
+      }),
+      claim,
+      client,
+    ),
+  ).toBe(false);
+});
+it('rejects absent claim IDs and unverified terminal payment notifications', () => {
+  expect(
+    isCurrentPaymentClaim(
+      { ...old, data: { tripId, transactionId: 'txn-1' } },
+      client,
+    ),
+  ).toBe(false);
+  expect(isCurrentPaymentClaim({ ...old, isActionable: false }, client)).toBe(
+    false,
+  );
+  expect(
+    isCurrentPaymentClaim(
+      { ...old, data: { ...old.data, claimStatus: 'withdrawn' } },
+      client,
+    ),
+  ).toBe(false);
+});
+
+it('WAK-02 / WAK-10 keeps confirmed historical amounts out of outstanding, keeps pending residual/rejected, and disallows confirmed reverts', async () => {
+  const transactions = [
+    { _id: 'settled', status: 'confirmed', amountBase: 900 },
+    { _id: 'residual', status: 'pending', amountBase: 270 },
+    { _id: 'sent', status: 'initiated', amountBase: 125 },
+    { _id: 'rejected', status: 'rejected', amountBase: 5 },
+    { _id: 'disputed', status: 'disputed', amountBase: 10 },
+  ];
+  expect(transactions.filter(isOutstandingSettlement).map(t => t._id)).toEqual([
+    'residual',
+    'sent',
+    'rejected',
+    'disputed',
+  ]);
+  expect(
+    transactions
+      .filter(isOutstandingSettlement)
+      .reduce((sum, t) => sum + t.amountBase, 0),
+  ).toBe(410);
+  expect(
+    transactions.filter(t => canRevertSettlement(t.status)).map(t => t._id),
+  ).toEqual(['sent', 'disputed']);
+  await applyCommittedSettlement(
+    client,
+    tripId,
+    { settlement: { tripId, transactions } },
+    getSessionEpoch(),
+  );
+  expect(
+    client.getQueryData<any>(queryKeys.settlements.detail(tripId)).settlement
+      .transactions,
+  ).toEqual(transactions);
+});

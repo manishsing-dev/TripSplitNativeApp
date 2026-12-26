@@ -10,7 +10,7 @@ import {
   Linking,
   useWindowDimensions,
 } from 'react-native';
-import { router, Stack } from 'expo-router';
+import { router, Stack, useFocusEffect } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { format, isToday, isYesterday } from 'date-fns';
 
@@ -34,7 +34,16 @@ import { joinRequestsApi } from '../../../services/api/joinRequests.api';
 import { settlementsApi } from '../../../services/api/settlements.api';
 import { friendsApi } from '../../../services/api/friends.api';
 import { queryKeys } from '../../../hooks/queryKeys';
+import { applyCommittedSettlement } from '../../../hooks/useSettlements';
 import { useResponsive } from '../../../hooks/useResponsive';
+import { assertSessionEpoch, getSessionEpoch } from '../../../db/sessionEpoch';
+import {
+  closeKnownNotificationClaim,
+  isClaimNotification,
+  isCurrentPaymentClaim,
+  hasCurrentNotificationClaim,
+  notificationClaim,
+} from '../../../utils/notificationClaims';
 
 const ACTIONABLE_NOTIFICATION_TYPES = [
   'TRIP_INVITATION',
@@ -246,7 +255,21 @@ export default function NotificationsScreen() {
 
   const styles = useStyles(theme, isDesktop, columns, isGrid);
 
-  const { data, isLoading, isRefetching, refetch } = useNotifications();
+  const { data, isLoading, isRefetching, isFetching, isError, refetch } =
+    useNotifications();
+  useFocusEffect(
+    useCallback(() => {
+      void refetch();
+    }, [refetch]),
+  );
+  const paymentActionsAvailable = !isFetching && !isError;
+  const canActOnNotification = useCallback(
+    (item: any) =>
+      isClaimNotification(item)
+        ? paymentActionsAvailable && isCurrentPaymentClaim(item, queryClient)
+        : isNotificationActionable(item),
+    [paymentActionsAvailable, queryClient],
+  );
   const { mutate: markAsRead } = useMarkAsRead();
   const { mutate: markAllAsRead, isPending: isMarkingAllRead } =
     useMarkAllAsRead();
@@ -283,7 +306,7 @@ export default function NotificationsScreen() {
   // Filter Logic
   const filteredNotifications = useMemo(() => {
     return notifications.filter((item: any) => {
-      const isActionable = isNotificationActionable(item);
+      const isActionable = canActOnNotification(item);
 
       if (activeFilter === 'UNREAD') return !item.isRead;
       if (activeFilter === 'ACTIONABLE') return isActionable;
@@ -293,15 +316,15 @@ export default function NotificationsScreen() {
         return getCategoryName(item.type) === 'Trip';
       return true;
     });
-  }, [notifications, activeFilter]);
+  }, [notifications, activeFilter, canActOnNotification]);
 
   const notificationsWithAds = useMemo(() => {
     return insertAdsIntoList(filteredNotifications, 4, isAdFree);
   }, [filteredNotifications, isAdFree]);
 
   const actionableCount = useMemo(() => {
-    return notifications.filter(isNotificationActionable).length;
-  }, [notifications]);
+    return notifications.filter(canActOnNotification).length;
+  }, [notifications, canActOnNotification]);
 
   const resolveNotificationLocally = useCallback(
     (notificationId: string, shouldMarkRead: boolean) => {
@@ -394,7 +417,6 @@ export default function NotificationsScreen() {
       const invitationId = notificationData.invitationId;
       const requestId = notificationData.requestId;
       const tripId = notificationData.tripId;
-      const transactionId = notificationData.transactionId || buttonValue;
       const inviterUid = notificationData.inviterUid;
 
       const isAcceptAction =
@@ -418,54 +440,101 @@ export default function NotificationsScreen() {
       };
 
       if (action === 'confirm_payment' || action === 'reject_payment') {
-        const claimId = notificationData.claimId;
+        const epoch = getSessionEpoch();
+        const claim = notificationClaim(item);
+        // A stale closure cannot execute if it is no longer the current active claim.
+        const state = queryClient.getQueryState(queryKeys.notifications.all());
+        const current = queryClient.getQueryData(queryKeys.notifications.all());
         if (
-          !tripId ||
-          !transactionId ||
-          typeof claimId !== 'string' ||
-          !claimId
+          !claim ||
+          state?.fetchStatus !== 'idle' ||
+          state.status !== 'success' ||
+          !hasCurrentNotificationClaim(current, claim, queryClient, epoch)
         ) {
           finishAction();
-          if (tripId) router.push(`/(app)/settlements/${tripId}` as any);
+          void refetch();
           return;
         }
         try {
-          if (action === 'confirm_payment') {
-            await settlementsApi.confirmTransaction(
-              tripId,
-              transactionId,
-              undefined,
-              claimId,
-            );
-            showToast.success(
-              'Payment Confirmed',
-              'Transfer confirmed and balance settled.',
-            );
-          } else {
-            await settlementsApi.rejectPayment(
-              tripId,
-              transactionId,
-              'Payment not received',
-              claimId,
-            );
+          // A socket can be missed while the app is offline. Revalidate the
+          // exact claim using a fresh feed before attempting either write.
+          const latest = await refetch();
+          assertSessionEpoch(epoch);
+          if (
+            latest.isError ||
+            !hasCurrentNotificationClaim(latest.data, claim, queryClient, epoch)
+          ) {
             showToast.info(
-              'Payment Rejected',
-              'Payer notified to retry transfer.',
+              'Refresh required',
+              'This claim is no longer available or could not be verified.',
             );
+            return;
           }
-          resolveNotificationLocally(item._id, !item.isRead);
+          const response =
+            action === 'confirm_payment'
+              ? await settlementsApi.confirmTransaction(
+                  claim.tripId,
+                  claim.transactionId,
+                  undefined,
+                  claim.claimId,
+                )
+              : await settlementsApi.rejectPayment(
+                  claim.tripId,
+                  claim.transactionId,
+                  'Payment not received',
+                  claim.claimId,
+                );
+          assertSessionEpoch(epoch);
+          if (!response.success)
+            throw new Error(response.message || 'Payment action unavailable');
+          await closeKnownNotificationClaim(
+            queryClient,
+            claim,
+            action === 'confirm_payment' ? 'confirmed' : 'rejected',
+            epoch,
+          );
+          assertSessionEpoch(epoch);
+          await applyCommittedSettlement(
+            queryClient,
+            claim.tripId,
+            response.data,
+            epoch,
+          );
+          assertSessionEpoch(epoch);
+          showToast.info(
+            action === 'confirm_payment'
+              ? 'Payment Confirmed'
+              : 'Payment Rejected',
+            action === 'confirm_payment'
+              ? 'Payment receipt recorded.'
+              : 'Payer notified to retry transfer.',
+          );
+          await Promise.all([
+            queryClient.invalidateQueries({ queryKey: ['notifications'] }),
+            queryClient.invalidateQueries({ queryKey: ['settlements'] }),
+            queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
+            queryClient.invalidateQueries({ queryKey: ['balances'] }),
+            queryClient.invalidateQueries({ queryKey: ['trips'] }),
+            queryClient.invalidateQueries({ queryKey: ['expenses'] }),
+          ]);
         } catch (error: any) {
-          if (isAlreadyHandledError(error)) {
-            resolveNotificationLocally(item._id, !item.isRead);
-            showToast.info(
-              'Already Updated',
-              'This payment has already been processed.',
-            );
+          if (epoch !== getSessionEpoch()) return;
+          // An error is not proof of a terminal state. Refresh the exact server row.
+          const status = error?.statusCode ?? error?.response?.status;
+          if ([400, 404, 409].includes(status)) {
+            await queryClient.invalidateQueries({
+              queryKey: ['notifications'],
+            });
+            if (epoch === getSessionEpoch())
+              showToast.info(
+                'Refresh required',
+                'Review the current payment claim.',
+              );
           } else {
             showToast.fromError(error, 'Failed to process payment action');
           }
         } finally {
-          finishAction();
+          if (epoch === getSessionEpoch()) finishAction();
         }
         return;
       }
@@ -748,6 +817,7 @@ export default function NotificationsScreen() {
       resolveNotificationLocally,
       queryClient,
       findInvitationByTripId,
+      refetch,
     ],
   );
 
@@ -771,7 +841,7 @@ export default function NotificationsScreen() {
 
       const hasActionButtons =
         Array.isArray(item.actionButtons) && item.actionButtons.length > 0;
-      const showActions = isNotificationActionable(item);
+      const showActions = canActOnNotification(item);
       const isItemProcessing = actionInProgressId === item._id;
 
       return (
@@ -1110,6 +1180,7 @@ export default function NotificationsScreen() {
       deleteNotification,
       handleAction,
       actionInProgressId,
+      canActOnNotification,
     ],
   );
 
@@ -1164,9 +1235,13 @@ export default function NotificationsScreen() {
               <Text
                 style={[styles.headerSub, { color: theme.colors.textTertiary }]}
               >
-                {unreadCount > 0
-                  ? `You have ${unreadCount} unread alerts`
-                  : 'All caught up'}
+                {isError
+                  ? 'Notifications unavailable. Pull to retry.'
+                  : isFetching
+                    ? 'Checking notifications…'
+                    : unreadCount > 0
+                      ? `You have ${unreadCount} unread alerts`
+                      : 'All caught up'}
               </Text>
             </View>
           </View>

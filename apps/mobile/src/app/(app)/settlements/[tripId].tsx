@@ -49,6 +49,11 @@ import { haptics } from '../../../utils/haptics';
 import { openUPIApp } from '../../../utils/upi';
 import { settlementsApi } from '../../../services/api/settlements.api';
 import { showToast } from '../../../utils/toast';
+import {
+  isOutstandingSettlement,
+  canRevertSettlement,
+} from '../../../utils/settlementState';
+import { getSessionEpoch } from '../../../db/sessionEpoch';
 import type { Theme } from '../../../theme';
 
 const CATEGORY_ICONS: Record<string, string> = {
@@ -249,15 +254,22 @@ export default function SettlementScreen() {
   );
 
   const youPay = useMemo(
-    () => transactions.filter((t: any) => isFromMe(t)),
+    () =>
+      transactions.filter(
+        (t: any) => isOutstandingSettlement(t) && isFromMe(t),
+      ),
     [transactions, isFromMe],
   );
   const youReceive = useMemo(
-    () => transactions.filter((t: any) => isToMe(t)),
+    () =>
+      transactions.filter((t: any) => isOutstandingSettlement(t) && isToMe(t)),
     [transactions, isToMe],
   );
   const others = useMemo(
-    () => transactions.filter((t: any) => !isFromMe(t) && !isToMe(t)),
+    () =>
+      transactions.filter(
+        (t: any) => isOutstandingSettlement(t) && !isFromMe(t) && !isToMe(t),
+      ),
     [transactions, isFromMe, isToMe],
   );
 
@@ -270,6 +282,10 @@ export default function SettlementScreen() {
     [youReceive],
   );
   const netBalance = totalYouReceive - totalYouPay;
+  const hasPersonalOutstanding = youPay.length > 0 || youReceive.length > 0;
+  const completedTransfers = transactions.filter(
+    (t: any) => t.status === 'confirmed',
+  );
 
   const isTripAdmin = useMemo(() => {
     if (!trip || !currentUids.size) return false;
@@ -504,7 +520,7 @@ export default function SettlementScreen() {
   };
 
   const handleRevertPayment = (txnId: string, currentStatus?: string) => {
-    if (currentStatus === 'confirmed') {
+    if (!canRevertSettlement(currentStatus)) {
       return;
     }
     haptics.warning();
@@ -514,7 +530,29 @@ export default function SettlementScreen() {
       ? 'This will reset this disputed transfer back to pending status for a fresh payment or calculation.'
       : 'This withdraws your unconfirmed payment claim and resets the transfer back to pending.';
 
-    const execute = () => {
+    const expectedClaimId = transactions.find(
+      (t: any) => t._id === txnId,
+    )?.claimId;
+    const epoch = getSessionEpoch();
+    const execute = async () => {
+      const result = await refetchSettlement();
+      if (epoch !== getSessionEpoch()) return;
+      const latest = result.data?.settlement?.transactions?.find(
+        (t: any) => t._id === txnId,
+      );
+      if (
+        result.isError ||
+        !latest ||
+        !canRevertSettlement(latest.status) ||
+        latest.status !== currentStatus ||
+        latest.claimId !== expectedClaimId
+      ) {
+        showToast.info(
+          'Refresh required',
+          'This payment has changed. Review the current transfer.',
+        );
+        return;
+      }
       revertPayment(
         { tripId, transactionId: txnId },
         {
@@ -844,7 +882,9 @@ export default function SettlementScreen() {
                     </Text>
                     <Text style={styles.balanceHeroSub}>
                       {netBalance === 0
-                        ? 'All personal balances are cleared'
+                        ? hasPersonalOutstanding
+                          ? 'Net zero; transfers still outstanding'
+                          : 'All personal balances are cleared'
                         : netBalance > 0
                           ? 'Total amount to be received'
                           : 'Total amount you owe to the crew'}
@@ -892,7 +932,9 @@ export default function SettlementScreen() {
                       ]}
                     >
                       {netBalance === 0
-                        ? 'Settled'
+                        ? hasPersonalOutstanding
+                          ? 'Transfers open'
+                          : 'Settled'
                         : netBalance > 0
                           ? 'To Receive'
                           : 'To Pay'}
@@ -1275,31 +1317,97 @@ export default function SettlementScreen() {
                               {txn.status === 'initiated' ? 'Sent' : txn.status}
                             </Text>
                           </View>
-                          {isTripAdmin &&
-                            (txn.status === 'initiated' ||
-                              txn.status === 'disputed') && (
-                              <Pressable
-                                onPress={() =>
-                                  handleRevertPayment(txn._id, txn.status)
-                                }
-                                hitSlop={8}
-                                style={({ pressed }) => [
-                                  {
-                                    padding: 4,
-                                    borderRadius: 6,
-                                    backgroundColor: theme.colors.background,
-                                    marginLeft: 6,
-                                  },
-                                  pressed && { opacity: 0.6 },
-                                ]}
-                              >
-                                <AppIcon
-                                  name="rotate-ccw"
-                                  size={12}
-                                  color={theme.colors.textSecondary}
-                                />
-                              </Pressable>
+                          {isTripAdmin && canRevertSettlement(txn.status) && (
+                            <Pressable
+                              onPress={() =>
+                                handleRevertPayment(txn._id, txn.status)
+                              }
+                              hitSlop={8}
+                              style={({ pressed }) => [
+                                {
+                                  padding: 4,
+                                  borderRadius: 6,
+                                  backgroundColor: theme.colors.background,
+                                  marginLeft: 6,
+                                },
+                                pressed && { opacity: 0.6 },
+                              ]}
+                            >
+                              <AppIcon
+                                name="rotate-ccw"
+                                size={12}
+                                color={theme.colors.textSecondary}
+                              />
+                            </Pressable>
+                          )}
+                        </View>
+                      </View>
+                    ))}
+                  </View>
+                </View>
+              )}
+
+              {completedTransfers.length > 0 && (
+                <View style={styles.sectionBlock}>
+                  <Text
+                    style={[
+                      styles.sectionHeading,
+                      { color: theme.colors.positive },
+                    ]}
+                  >
+                    COMPLETED TRANSFERS ({completedTransfers.length})
+                  </Text>
+                  <View
+                    style={[
+                      styles.othersPanel,
+                      { backgroundColor: theme.colors.surface },
+                    ]}
+                  >
+                    {completedTransfers.map((txn: any) => (
+                      <View key={txn._id} style={styles.otherRow}>
+                        <View style={styles.otherFlowGroup}>
+                          <Text
+                            style={[
+                              styles.otherParticipant,
+                              { color: theme.colors.textPrimary },
+                            ]}
+                          >
+                            {txn.fromName || 'Member'}
+                          </Text>
+                          <AppIcon
+                            name="arrow-right"
+                            size={13}
+                            color={theme.colors.textTertiary}
+                          />
+                          <Text
+                            style={[
+                              styles.otherParticipant,
+                              { color: theme.colors.textPrimary },
+                            ]}
+                          >
+                            {txn.toName || 'Member'}
+                          </Text>
+                        </View>
+                        <View style={styles.otherRightGroup}>
+                          <Text
+                            style={[
+                              styles.otherAmountText,
+                              { color: theme.colors.textPrimary },
+                            ]}
+                          >
+                            {formatCurrency(
+                              txn.amountBase,
+                              txn.baseCurrency || baseCurrency,
                             )}
+                          </Text>
+                          <Text
+                            style={[
+                              styles.statusPillText,
+                              { color: theme.colors.positive },
+                            ]}
+                          >
+                            Confirmed
+                          </Text>
                         </View>
                       </View>
                     ))}
@@ -1796,7 +1904,9 @@ function BentoPaymentCard({
                       ? 'Confirmed'
                       : isDisputed
                         ? 'Disputed'
-                        : 'Unsettled'}
+                        : isRejected
+                          ? 'Rejected'
+                          : 'Unsettled'}
                 </Text>
               </View>
             </View>

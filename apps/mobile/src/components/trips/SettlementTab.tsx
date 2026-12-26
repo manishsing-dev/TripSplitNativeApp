@@ -1,3 +1,4 @@
+import { isOutstandingSettlement } from '../../utils/settlementState';
 import GlobalLoader from '../common/GlobalLoader';
 import AppIcon from '../common/AppIcon';
 // components/trips/SettlementTab.tsx
@@ -74,7 +75,7 @@ function StatusPill({
     variant = 'success';
   }
   if (status === 'initiated') {
-    label = 'Processing';
+    label = 'Sent';
     variant = 'info';
   }
   if (status === 'disputed' || status === 'rejected') {
@@ -180,9 +181,7 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
         (t: any) =>
           t.from !== t.to &&
           (!isMe(t.from) || !isMe(t.to)) &&
-          (t.status === 'pending' ||
-            t.status === 'initiated' ||
-            t.status === 'disputed'),
+          isOutstandingSettlement(t),
       ),
     [transactions, isMe],
   );
@@ -198,11 +197,17 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
   );
 
   const youPay = useMemo(
-    () => transactions.filter((t: any) => isMe(t.from) && !isMe(t.to)),
+    () =>
+      transactions.filter(
+        (t: any) => isOutstandingSettlement(t) && isMe(t.from) && !isMe(t.to),
+      ),
     [transactions, isMe],
   );
   const youReceive = useMemo(
-    () => transactions.filter((t: any) => isMe(t.to) && !isMe(t.from)),
+    () =>
+      transactions.filter(
+        (t: any) => isOutstandingSettlement(t) && isMe(t.to) && !isMe(t.from),
+      ),
     [transactions, isMe],
   );
 
@@ -225,9 +230,8 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
     [youReceive],
   );
   const netBalance = totalYouReceive - totalYouPay;
-  const isAllSettled =
-    transactions.length === 0 ||
-    (youPay.length === 0 && youReceive.length === 0);
+  const isAllSettled = pendingTxns.length === 0;
+  const hasPersonalOutstanding = youPay.length > 0 || youReceive.length > 0;
 
   const breakdownsByTxnKey = useMemo(() => {
     const map = new Map<
@@ -477,7 +481,10 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
             >
               Overall Settlement
             </Text>
-            <StatusPill status={isAllSettled ? 'confirmed' : 'pending'} />
+            <Badge
+              label={isAllSettled ? 'Completed' : 'Outstanding'}
+              variant={isAllSettled ? 'success' : 'warning'}
+            />
           </View>
           <View style={styles.summaryBalanceRow}>
             <Text
@@ -491,7 +498,7 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
                 },
               ]}
             >
-              ₹{Math.abs(netBalance).toLocaleString()}
+              {formatCurrency(Math.abs(netBalance), baseCurrency)}
             </Text>
           </View>
           <View
@@ -508,7 +515,7 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
                   { color: theme.colors.textSecondary },
                 ]}
               >
-                Pending
+                Outstanding
               </Text>
               <Text
                 style={[styles.statValue, { color: theme.colors.textPrimary }]}
@@ -555,13 +562,21 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
       >
         <Card variant="outlined" padding={14} style={styles.insightCard}>
           <Text style={styles.insightEmoji}>
-            {netBalance === 0 ? '🎉' : netBalance > 0 ? '💰' : '💸'}
+            {netBalance === 0
+              ? hasPersonalOutstanding
+                ? '⏱️'
+                : '🎉'
+              : netBalance > 0
+                ? '💰'
+                : '💸'}
           </Text>
           <Text
             style={[styles.insightText, { color: theme.colors.textPrimary }]}
           >
             {netBalance === 0
-              ? 'You have nothing to pay!'
+              ? hasPersonalOutstanding
+                ? 'Net balance is zero; transfers remain.'
+                : 'You have nothing to pay!'
               : netBalance > 0
                 ? `You are owed ${formatCurrency(Math.abs(netBalance), baseCurrency)}`
                 : `You owe ${formatCurrency(Math.abs(netBalance), baseCurrency)}`}
@@ -580,7 +595,7 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
       </Animated.View>
 
       {/* TRANSACTIONS */}
-      {isAllSettled ? (
+      {transactions.length === 0 ? (
         <Animated.View
           entering={FadeIn.delay(300).duration(800)}
           style={styles.emptyStateContainer}
@@ -625,7 +640,7 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
                     { color: theme.colors.textPrimary },
                   ]}
                 >
-                  Pending
+                  Outstanding
                 </Text>
                 <Badge
                   label={pendingTxns.length.toString()}

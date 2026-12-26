@@ -9,6 +9,7 @@ import { useThemeStore } from '../stores/theme.store';
 import { queryKeys } from './queryKeys';
 import { storage } from '../utils/storage';
 import { appLogger } from '../services/logger/appLogger';
+import { getSessionEpoch } from '../db/sessionEpoch';
 
 // ============================================================
 // Dev-only safe logger
@@ -290,6 +291,33 @@ export function useSocket() {
       }
     });
 
+    // Revert/reject update events identify the transaction, not the claim version.
+    // Cancel pre-event reads and fetch authoritative notification and settlement state.
+    const listenerEpoch = getSessionEpoch();
+    socket.on(
+      'settlement:updated',
+      async (data: { tripId?: string; action?: string }) => {
+        if (listenerEpoch !== getSessionEpoch()) return;
+        await Promise.all([
+          queryClient.cancelQueries({ queryKey: ['notifications'] }),
+          queryClient.cancelQueries({ queryKey: ['settlements'] }),
+        ]);
+        if (listenerEpoch !== getSessionEpoch()) return;
+        void queryClient.invalidateQueries({ queryKey: ['notifications'] });
+        void queryClient.invalidateQueries({ queryKey: ['settlements'] });
+        void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+        void queryClient.invalidateQueries({ queryKey: ['balances'] });
+        if (data?.tripId) {
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.trips.summary(data.tripId),
+          });
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.trips.detail(data.tripId),
+          });
+        }
+      },
+    );
+
     // ── Invitation Events ───────────────────────────────────
     socket.on('invitation:received', (data: InvitationEvent) => {
       logSocket('📩 invitation:received', data.tripTitle);
@@ -531,6 +559,7 @@ export function useSocket() {
       socket.off('expense:comment_deleted');
       socket.off('settlement:request');
       socket.off('settlement:completed');
+      socket.off('settlement:updated');
       socket.off('invitation:received');
       socket.off('invitation:accepted');
       socket.off('invitation:declined');

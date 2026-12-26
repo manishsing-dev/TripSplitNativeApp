@@ -8,6 +8,31 @@ import { assertSessionEpoch, getSessionEpoch } from '../db/sessionEpoch';
 import { settlementsApi } from '../services/api';
 import { queryKeys } from './queryKeys';
 import { showToast } from '../utils/toast';
+import { closeKnownNotificationClaim } from '../utils/notificationClaims';
+
+// The mutation response has the committed transaction snapshot. Prevent an
+// earlier GET from replacing it before the invalidated authoritative read.
+export async function applyCommittedSettlement(
+  queryClient: QueryClient,
+  tripId: string,
+  data: any,
+  epoch: number,
+) {
+  assertSessionEpoch(epoch);
+  await queryClient.cancelQueries({
+    queryKey: queryKeys.settlements.detail(tripId),
+  });
+  assertSessionEpoch(epoch);
+  if (
+    data?.settlement?.tripId === tripId &&
+    Array.isArray(data.settlement.transactions)
+  ) {
+    queryClient.setQueryData(queryKeys.settlements.detail(tripId), {
+      settlement: data.settlement,
+      summary: data.summary,
+    });
+  }
+}
 
 function invalidateSettlementRelatedQueries(
   queryClient: QueryClient,
@@ -212,6 +237,7 @@ export function useConfirmPayment() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    onMutate: () => getSessionEpoch(),
     mutationFn: async ({
       tripId,
       claimId,
@@ -221,14 +247,28 @@ export function useConfirmPayment() {
       transactionId: string;
       claimId: string;
     }) => {
+      const epoch = getSessionEpoch();
       const response = await settlementsApi.confirmPayment(
         tripId,
         transactionId,
         claimId,
       );
+      assertSessionEpoch(epoch);
+      if (!response.success)
+        throw new Error(response.message || 'Payment action unavailable');
       return response.data;
     },
-    onSuccess: (data: any, { tripId }) => {
+    onSuccess: async (data: any, { tripId, transactionId, claimId }, epoch) => {
+      if (epoch !== getSessionEpoch()) return;
+      await closeKnownNotificationClaim(
+        queryClient,
+        { tripId, transactionId, claimId },
+        'confirmed',
+        epoch,
+      );
+      if (epoch !== getSessionEpoch()) return;
+      await applyCommittedSettlement(queryClient, tripId, data, epoch);
+      if (epoch !== getSessionEpoch()) return;
       invalidateSettlementRelatedQueries(queryClient, tripId);
       showToast.success('Payment Confirmed! 🎉', 'Payment receipt recorded.');
       if (data?.notificationStatus === 'FAILED') {
@@ -256,6 +296,7 @@ export function useConfirmTransaction() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    onMutate: () => getSessionEpoch(),
     mutationFn: async ({
       tripId,
       claimId,
@@ -267,15 +308,29 @@ export function useConfirmTransaction() {
       claimId: string;
       notes?: string;
     }) => {
+      const epoch = getSessionEpoch();
       const response = await settlementsApi.confirmTransaction(
         tripId,
         transactionId,
         notes,
         claimId,
       );
+      assertSessionEpoch(epoch);
+      if (!response.success)
+        throw new Error(response.message || 'Payment action unavailable');
       return response.data;
     },
-    onSuccess: (data: any, { tripId }) => {
+    onSuccess: async (data: any, { tripId, transactionId, claimId }, epoch) => {
+      if (epoch !== getSessionEpoch()) return;
+      await closeKnownNotificationClaim(
+        queryClient,
+        { tripId, transactionId, claimId },
+        'confirmed',
+        epoch,
+      );
+      if (epoch !== getSessionEpoch()) return;
+      await applyCommittedSettlement(queryClient, tripId, data, epoch);
+      if (epoch !== getSessionEpoch()) return;
       invalidateSettlementRelatedQueries(queryClient, tripId);
       showToast.success('Payment Confirmed! 🎉', 'Payment receipt recorded.');
       if (data?.notificationStatus === 'FAILED') {
@@ -382,6 +437,7 @@ export function useSettleSingle() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    onMutate: () => getSessionEpoch(),
     mutationFn: async ({
       tripId,
       transactionId,
@@ -391,15 +447,22 @@ export function useSettleSingle() {
       transactionId: string;
       partialAmount?: number;
     }) => {
+      const epoch = getSessionEpoch();
       const response = await settlementsApi.settleSingle(
         tripId,
         transactionId,
         undefined,
         partialAmount,
       );
+      assertSessionEpoch(epoch);
+      if (!response.success)
+        throw new Error(response.message || 'Payment action unavailable');
       return response.data;
     },
-    onSuccess: (data: any, { tripId }) => {
+    onSuccess: async (data: any, { tripId }, epoch) => {
+      if (epoch !== getSessionEpoch()) return;
+      await applyCommittedSettlement(queryClient, tripId, data, epoch);
+      if (epoch !== getSessionEpoch()) return;
       invalidateSettlementRelatedQueries(queryClient, tripId);
       showToast.success(
         'Payment Marked as Sent 💸',
@@ -430,6 +493,7 @@ export function useRejectPayment() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    onMutate: () => getSessionEpoch(),
     mutationFn: async ({
       tripId,
       claimId,
@@ -441,15 +505,29 @@ export function useRejectPayment() {
       claimId: string;
       reason: string;
     }) => {
+      const epoch = getSessionEpoch();
       const response = await settlementsApi.rejectPayment(
         tripId,
         transactionId,
         reason,
         claimId,
       );
+      assertSessionEpoch(epoch);
+      if (!response.success)
+        throw new Error(response.message || 'Payment action unavailable');
       return response.data;
     },
-    onSuccess: (_, { tripId }) => {
+    onSuccess: async (data, { tripId, transactionId, claimId }, epoch) => {
+      if (epoch !== getSessionEpoch()) return;
+      await closeKnownNotificationClaim(
+        queryClient,
+        { tripId, transactionId, claimId },
+        'rejected',
+        epoch,
+      );
+      if (epoch !== getSessionEpoch()) return;
+      await applyCommittedSettlement(queryClient, tripId, data, epoch);
+      if (epoch !== getSessionEpoch()) return;
       invalidateSettlementRelatedQueries(queryClient, tripId);
       showToast.info('Payment Rejected', 'Payer notified to retry transfer.');
     },
@@ -464,6 +542,7 @@ export function useRevertPayment() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    onMutate: () => getSessionEpoch(),
     mutationFn: async ({
       tripId,
       transactionId,
@@ -473,14 +552,21 @@ export function useRevertPayment() {
       transactionId: string;
       reason?: string;
     }) => {
+      const epoch = getSessionEpoch();
       const response = await settlementsApi.revertPayment(
         tripId,
         transactionId,
         reason,
       );
+      assertSessionEpoch(epoch);
+      if (!response.success)
+        throw new Error(response.message || 'Payment action unavailable');
       return response.data;
     },
-    onSuccess: (_, { tripId }) => {
+    onSuccess: async (data, { tripId }, epoch) => {
+      if (epoch !== getSessionEpoch()) return;
+      await applyCommittedSettlement(queryClient, tripId, data, epoch);
+      if (epoch !== getSessionEpoch()) return;
       invalidateSettlementRelatedQueries(queryClient, tripId);
       showToast.info('Payment Reverted', 'Transaction reset back to pending.');
     },
