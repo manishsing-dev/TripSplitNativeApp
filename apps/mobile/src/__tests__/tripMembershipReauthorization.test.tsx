@@ -75,6 +75,11 @@ beforeEach(() => {
   mockGetRaw.mockReset();
   mockMetadata.clear();
   mockMetadata.set(key, marker);
+  mockMetadata.set(
+    `last_sync_timestamp_trip_${target}`,
+    '2026-12-26T12:00:00.000Z',
+  );
+  mockMetadata.set('last_sync_timestamp', '2026-12-26T13:00:00.000Z');
   mockAuth.isAuthenticated = true;
   mockAuth.user = { _id: 'alice', firebaseUid: 'alice-fb' };
   bindSyncAccount('alice', true);
@@ -85,6 +90,13 @@ it('clears only the matching durable marker after a new uncached member-guarded 
   mockGetRaw.mockResolvedValueOnce(response());
   await expect(reauthorizeRevokedTrip(target)).resolves.toEqual(fresh);
   expect(mockMetadata.get(key)).toBe('');
+  expect(mockMetadata.get(`last_sync_timestamp_trip_${target}`)).toBe('');
+  expect(mockMetadata.get('last_sync_timestamp')).toBe(
+    '2026-12-26T13:00:00.000Z',
+  );
+  expect(mockDb.setSyncMetadata.mock.calls[0][0]).toBe(
+    `last_sync_timestamp_trip_${target}`,
+  );
   expect(mockGetRaw).toHaveBeenCalledWith(
     '/trips/trip-a',
     expect.objectContaining({

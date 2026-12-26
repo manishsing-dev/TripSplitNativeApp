@@ -1,7 +1,8 @@
 const mockPost = jest.fn();
+let mockEpoch = 1;
 
 jest.mock('../db/sessionEpoch', () => ({
-  getSessionEpoch: () => 1,
+  getSessionEpoch: () => mockEpoch,
   hasSyncAccount: () => true,
 }));
 jest.mock('../services/api/client', () => ({
@@ -53,12 +54,14 @@ jest.mock('../sync/conflictResolver', () => ({
 }));
 
 import { SyncEngine } from '../sync/syncEngine';
-import { tripRevocationKey } from '../db/tripRevocation';
+import { notifyTripRevocation, tripRevocationKey } from '../db/tripRevocation';
 
 describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Pagination & Revocation', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockMetadata.clear();
+    mockPost.mockReset();
+    mockEpoch = 1;
   });
 
   it('BE-QA-008: trip-scoped pull updates only per-trip cursor without advancing global last_sync_timestamp', async () => {
@@ -66,6 +69,7 @@ describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Paginatio
     const engine = new SyncEngine();
 
     mockPost.mockResolvedValueOnce({
+      success: true,
       data: {
         serverTimestamp: '2026-12-17T02:00:00.000Z',
         trips: [
@@ -78,12 +82,18 @@ describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Paginatio
         ],
         expenses: [],
         settlements: [],
+        revokedTripIds: [],
         hasMore: false,
         nextCursor: null,
       },
     });
 
     await engine.pullRemoteChanges('trip_A');
+    expect(mockPost).toHaveBeenCalledWith('/sync/pull', {
+      sinceTimestamp: '1970-01-01T00:00:00.000Z',
+      tripId: 'trip_A',
+      limit: 100,
+    });
 
     expect(mockMetadata.get('last_sync_timestamp_trip_trip_A')).toBe(
       '2026-12-17T02:00:00.000Z',
@@ -93,6 +103,7 @@ describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Paginatio
     );
 
     mockPost.mockResolvedValueOnce({
+      success: true,
       data: {
         serverTimestamp: '2026-12-17T02:05:00.000Z',
         trips: [
@@ -105,6 +116,7 @@ describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Paginatio
         ],
         expenses: [],
         settlements: [],
+        revokedTripIds: [],
         hasMore: false,
         nextCursor: null,
       },
@@ -131,6 +143,7 @@ describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Paginatio
 
     mockPost
       .mockResolvedValueOnce({
+        success: true,
         data: {
           serverTimestamp: '2026-12-17T03:00:00.000Z',
           trips: [],
@@ -147,6 +160,7 @@ describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Paginatio
             },
           ],
           settlements: [],
+          revokedTripIds: [],
           hasMore: true,
           nextCursor: '100',
         },
@@ -169,6 +183,7 @@ describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Paginatio
     ]);
     mockDb.getPendingSyncQueue.mockResolvedValueOnce([]);
     mockPost.mockResolvedValueOnce({
+      success: true,
       data: {
         serverTimestamp: '2026-12-17T04:00:00.000Z',
         trips: [],
@@ -176,6 +191,7 @@ describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Paginatio
         settlements: [],
         revokedTripIds: ['trip_revoked_clean'],
         hasMore: false,
+        nextCursor: null,
       },
     });
 
@@ -205,6 +221,7 @@ describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Paginatio
       },
     ]);
     mockPost.mockResolvedValueOnce({
+      success: true,
       data: {
         serverTimestamp: '2026-12-17T04:05:00.000Z',
         trips: [],
@@ -212,6 +229,7 @@ describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Paginatio
         settlements: [],
         revokedTripIds: ['trip_revoked_dirty'],
         hasMore: false,
+        nextCursor: null,
       },
     });
 
@@ -229,6 +247,7 @@ describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Paginatio
   it('revocation wins over same and later page rows; a failed durable write never advances cursor', async () => {
     const engine = new SyncEngine();
     const row = {
+      success: true,
       data: {
         serverTimestamp: '2026-12-18T00:00:00.000Z',
         trips: [{ _id: 'revoked', title: 'Stale' }],
@@ -236,6 +255,7 @@ describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Paginatio
         settlements: [{ tripId: 'revoked' }],
         revokedTripIds: ['revoked'],
         hasMore: false,
+        nextCursor: null,
       },
     };
     mockMetadata.set('last_sync_timestamp', '2026-12-17T00:00:00.000Z');
@@ -257,11 +277,184 @@ describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Paginatio
     expect(mockDb.saveSettlement).not.toHaveBeenCalled();
 
     mockPost.mockResolvedValueOnce({
+      success: true,
       data: { ...row.data, revokedTripIds: [] },
     });
     await engine.pullRemoteChanges();
     expect(mockDb.saveTrip).not.toHaveBeenCalled();
     expect(mockDb.saveExpense).not.toHaveBeenCalled();
     expect(mockDb.saveSettlement).not.toHaveBeenCalled();
+  });
+
+  const watermark = '2026-12-17T01:00:00.000Z';
+  const snapshot = '2026-12-17T03:00:00.000Z';
+  const page = (data: Record<string, any> = {}) => ({
+    success: true,
+    data: {
+      serverTimestamp: snapshot,
+      trips: [],
+      expenses: [],
+      settlements: [],
+      revokedTripIds: [],
+      hasMore: false,
+      nextCursor: null,
+      ...data,
+    },
+  });
+  it('consumes 205 expense rows across fixed snapshot pages, retaining original scoped watermark', async () => {
+    mockMetadata.set('last_sync_timestamp', '2026-12-17T02:00:00.000Z');
+    mockMetadata.set('last_sync_timestamp_trip_t1', watermark);
+    const rows = (start: number, count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        _id: `expense-${start + i}`,
+        tripId: 't1',
+        title: 'Fixture',
+        amountLocal: 1,
+        amountBase: 1,
+        baseCurrency: 'INR',
+        date: '2026-12-17',
+        createdAt: watermark,
+      }));
+    mockPost
+      .mockResolvedValueOnce(
+        page({ expenses: rows(0, 100), hasMore: true, nextCursor: 'opaque-a' }),
+      )
+      .mockResolvedValueOnce(
+        page({
+          expenses: rows(100, 100),
+          hasMore: true,
+          nextCursor: 'opaque-b',
+        }),
+      )
+      .mockResolvedValueOnce(page({ expenses: rows(200, 5) }));
+    const r = await new SyncEngine().pullRemoteChanges('t1');
+    expect(r).toEqual({ pulledCount: 205, errors: [] });
+    expect(mockDb.saveExpense).toHaveBeenCalledTimes(205);
+    expect(mockPost.mock.calls.map(([, p]) => p.sinceTimestamp)).toEqual([
+      watermark,
+      watermark,
+      watermark,
+    ]);
+    expect(mockPost.mock.calls.map(([, p]) => p.cursor)).toEqual([
+      undefined,
+      'opaque-a',
+      'opaque-b',
+    ]);
+    expect(mockMetadata.get('last_sync_timestamp_trip_t1')).toBe(snapshot);
+    expect(mockMetadata.get('last_sync_timestamp')).toBe(
+      '2026-12-17T02:00:00.000Z',
+    );
+  });
+  it.each([
+    { hasMore: true, nextCursor: null },
+    { hasMore: true, nextCursor: '' },
+    { hasMore: true, nextCursor: 123 },
+    { hasMore: undefined },
+    { nextCursor: 'unexpected' },
+    { serverTimestamp: 'invalid' },
+    { serverTimestamp: '2026-12-16T00:00:00.000Z' },
+    { expenses: undefined },
+    { revokedTripIds: [null] },
+    { trips: [{}] },
+    { expenses: [{ _id: 'missing-trip' }] },
+    { settlements: [{}] },
+  ])(
+    'rejects malformed page %j without applying or checkpointing',
+    async data => {
+      mockMetadata.set('last_sync_timestamp', watermark);
+      mockPost.mockResolvedValueOnce(page(data));
+      expect(
+        (await new SyncEngine().pullRemoteChanges()).errors,
+      ).not.toHaveLength(0);
+      expect(mockDb.setSyncMetadata).not.toHaveBeenCalled();
+      expect(mockDb.saveTrip).not.toHaveBeenCalled();
+      expect(mockDb.saveExpense).not.toHaveBeenCalled();
+      expect(mockDb.saveSettlement).not.toHaveBeenCalled();
+    },
+  );
+  it.each([
+    { hasMore: true, nextCursor: 'again' },
+    { serverTimestamp: '2026-12-17T03:01:00.000Z' },
+  ])(
+    'rejects duplicate cursor or a moving snapshot on a later page: %j',
+    async data => {
+      mockMetadata.set('last_sync_timestamp', watermark);
+      mockPost
+        .mockResolvedValueOnce(page({ hasMore: true, nextCursor: 'again' }))
+        .mockResolvedValueOnce(page(data));
+      expect(
+        (await new SyncEngine().pullRemoteChanges()).errors,
+      ).not.toHaveLength(0);
+      expect(mockMetadata.get('last_sync_timestamp')).toBe(watermark);
+      expect(mockPost).toHaveBeenCalledTimes(2);
+    },
+  );
+  it('stops at 200 incomplete pages without advancing, but allows an explicit terminal page 200', async () => {
+    mockMetadata.set('last_sync_timestamp', watermark);
+    let n = 0;
+    mockPost.mockImplementation(async () =>
+      page({ hasMore: true, nextCursor: `opaque-${++n}` }),
+    );
+    expect((await new SyncEngine().pullRemoteChanges()).errors[0]).toContain(
+      'page limit',
+    );
+    expect(mockPost).toHaveBeenCalledTimes(200);
+    expect(mockMetadata.get('last_sync_timestamp')).toBe(watermark);
+    n = 0;
+    mockPost.mockClear();
+    mockPost.mockImplementation(async () => {
+      n++;
+      return n === 200
+        ? page()
+        : page({ hasMore: true, nextCursor: `opaque-${n}` });
+    });
+    expect((await new SyncEngine().pullRemoteChanges()).errors).toEqual([]);
+    expect(mockMetadata.get('last_sync_timestamp')).toBe(snapshot);
+  });
+  it('refuses unrelated scoped rows and a missing sync endpoint without global fallback', async () => {
+    mockMetadata.set('last_sync_timestamp_trip_t1', watermark);
+    mockPost.mockResolvedValueOnce(page({ trips: [{ _id: 'other' }] }));
+    expect(
+      (await new SyncEngine().pullRemoteChanges('t1')).errors,
+    ).not.toHaveLength(0);
+    mockPost.mockRejectedValueOnce(
+      Object.assign(new Error('not found'), { statusCode: 404 }),
+    );
+    expect((await new SyncEngine().pullRemoteChanges('t1')).errors).toEqual([
+      'not found',
+    ]);
+    expect(mockMetadata.get('last_sync_timestamp_trip_t1')).toBe(watermark);
+    expect(mockDb.saveTrip).not.toHaveBeenCalled();
+  });
+  it('old account or membership response cannot apply rows or checkpoint after switch', async () => {
+    let finish!: (value: any) => void;
+    mockPost.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          finish = resolve;
+        }),
+    );
+    const pending = new SyncEngine().pullRemoteChanges();
+    await Promise.resolve();
+    await Promise.resolve();
+    mockEpoch++;
+    finish(page({ trips: [{ _id: 'old-account' }] }));
+    await expect(pending).rejects.toThrow('account changed');
+    expect(mockDb.saveTrip).not.toHaveBeenCalled();
+    expect(mockDb.setSyncMetadata).not.toHaveBeenCalled();
+    mockPost.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          finish = resolve;
+        }),
+    );
+    const pending2 = new SyncEngine().pullRemoteChanges();
+    await Promise.resolve();
+    await Promise.resolve();
+    notifyTripRevocation();
+    finish(page({ trips: [{ _id: 'old-membership' }] }));
+    expect((await pending2).errors[0]).toContain('membership changed');
+    expect(mockDb.saveTrip).not.toHaveBeenCalled();
+    expect(mockDb.setSyncMetadata).not.toHaveBeenCalled();
   });
 });

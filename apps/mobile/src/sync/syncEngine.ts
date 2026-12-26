@@ -3,6 +3,7 @@ import { getSessionEpoch, hasSyncAccount } from '../db/sessionEpoch';
 // src/sync/syncEngine.ts
 import apiClient, { clearApiResponseCache } from '../services/api/client';
 import {
+  getTripRevocationRevision,
   notifyTripRevocation,
   tripRevocationKey,
   withTripAccessLock,
@@ -644,60 +645,52 @@ export class SyncEngine {
   ): Promise<{ pulledCount: number; errors: string[] }> {
     if (!hasSyncAccount()) return { pulledCount: 0, errors: [] };
     const epoch = getSessionEpoch();
+    let membershipRevision = getTripRevocationRevision();
+    const assertPullSession = () => {
+      assertSession(epoch);
+      if (membershipRevision !== getTripRevocationRevision())
+        throw new Error('Trip membership changed during pull; retry sync');
+    };
+    const validId = (id: unknown): id is string =>
+      typeof id === 'string' && id.length > 0 && id.trim() === id;
+    const validTimestamp = (value: unknown): value is string =>
+      typeof value === 'string' &&
+      Number.isFinite(Date.parse(value)) &&
+      new Date(Date.parse(value)).toISOString() === value;
     let pulledCount = 0;
     const errors: string[] = [];
 
     try {
-      const globalLastSync =
-        (await this.db.getSyncMetadata('last_sync_timestamp')) ||
-        '1970-01-01T00:00:00.000Z';
-      assertSession(epoch);
       const cursorKey = tripId
         ? `last_sync_timestamp_trip_${tripId}`
         : 'last_sync_timestamp';
-      const tripLastSync = tripId
-        ? await this.db.getSyncMetadata(cursorKey)
-        : null;
-      assertSession(epoch);
-      const sinceTimestamp =
-        tripLastSync && tripLastSync > globalLastSync
-          ? tripLastSync
-          : globalLastSync;
+      const storedWatermark = await this.db.getSyncMetadata(cursorKey);
+      assertPullSession();
+      // A scoped pull must not borrow the global watermark: a newly joined or
+      // reauthorized trip may have historical children before the global sync.
+      const sinceTimestamp = validTimestamp(storedWatermark)
+        ? storedWatermark
+        : '1970-01-01T00:00:00.000Z';
 
       let nextCursor: string | undefined;
       let pageCount = 0;
-      let latestServerTimestamp: string | undefined;
+      let snapshotTimestamp: string | undefined;
+      const seenCursors = new Set<string>();
       const revokedThisPull = new Set<string>();
 
       do {
         pageCount++;
-        let response: any;
-        try {
-          response = await apiClient.post('/sync/pull', {
-            sinceTimestamp,
-            tripId,
-            limit: 100,
-            ...(nextCursor ? { cursor: nextCursor } : {}),
-          });
-          assertSession(epoch);
-        } catch (pullErr: any) {
-          assertSession(epoch);
-          const status = pullErr?.statusCode || pullErr?.response?.status;
-          if ((status === 404 || status === 501) && pageCount === 1) {
-            // Fallback to REST endpoint
-            const { tripsApi } = require('../services/api/trips.api');
-            const res = await tripsApi.getMyTrips({ limit: 50 });
-            assertSession(epoch);
-            if (res.data?.trips) {
-              await getTripRepository().reconcileServerTrips(res.data.trips);
-              assertSession(epoch);
-              pulledCount += res.data.trips.length;
-            }
-            return { pulledCount, errors };
-          }
-          throw pullErr;
-        }
+        const response: any = await apiClient.post('/sync/pull', {
+          sinceTimestamp,
+          tripId,
+          limit: 100,
+          ...(nextCursor ? { cursor: nextCursor } : {}),
+        });
+        assertPullSession();
 
+        const data = response?.data;
+        if (response?.success !== true || !data || typeof data !== 'object')
+          throw new Error('Invalid sync pull response');
         const {
           serverTimestamp,
           trips,
@@ -706,10 +699,43 @@ export class SyncEngine {
           revokedTripIds,
           nextCursor: responseNextCursor,
           hasMore,
-        } = response.data || {};
-        if (serverTimestamp) {
-          latestServerTimestamp = serverTimestamp;
-        }
+        } = data;
+
+        // Reject the entire malformed page before applying rows. The original
+        // watermark remains resumable even if earlier valid pages were applied.
+        if (
+          !validTimestamp(serverTimestamp) ||
+          serverTimestamp < sinceTimestamp ||
+          (snapshotTimestamp && serverTimestamp !== snapshotTimestamp) ||
+          typeof hasMore !== 'boolean' ||
+          (hasMore
+            ? !validId(responseNextCursor) ||
+              seenCursors.has(responseNextCursor)
+            : responseNextCursor !== null) ||
+          !Array.isArray(trips) ||
+          !Array.isArray(expenses) ||
+          !Array.isArray(settlements) ||
+          !Array.isArray(revokedTripIds) ||
+          trips.some(t => {
+            const id = t?._id || t?.id;
+            return !validId(id) || (!!tripId && id !== tripId);
+          }) ||
+          expenses.some(e => {
+            return (
+              !validId(e?._id || e?.id) ||
+              !validId(e?.tripId) ||
+              (!!tripId && e.tripId !== tripId)
+            );
+          }) ||
+          settlements.some(
+            row => !validId(row?.tripId) || (!!tripId && row.tripId !== tripId),
+          ) ||
+          revokedTripIds.some(id => !validId(id) || (!!tripId && id !== tripId))
+        )
+          throw new Error('Invalid or inconsistent sync pull page');
+
+        snapshotTimestamp = serverTimestamp;
+        if (hasMore) seenCursors.add(responseNextCursor);
 
         // Persist an account-local denial before any stale page rows are applied.
         // A later pull cannot clear this marker; reauthorization is a separate flow.
@@ -718,10 +744,10 @@ export class SyncEngine {
             if (typeof revokedId !== 'string' || !revokedId) continue;
             revokedThisPull.add(revokedId);
             await withTripAccessLock(epoch, revokedId, async () => {
-              assertSession(epoch);
+              assertPullSession();
               const key = tripRevocationKey(revokedId);
               const existing = await this.db.getSyncMetadata(key);
-              assertSession(epoch);
+              assertPullSession();
               let captureError: unknown;
               const localExpenses = existing
                 ? []
@@ -729,7 +755,7 @@ export class SyncEngine {
                     captureError = error;
                     return [];
                   });
-              assertSession(epoch);
+              assertPullSession();
               const expenseIds = existing
                 ? (JSON.parse(existing).expenseIds as string[])
                 : localExpenses.map(exp => exp.id);
@@ -738,12 +764,17 @@ export class SyncEngine {
                   key,
                   JSON.stringify({ expenseIds }),
                 );
+                // A persisted access denial must invalidate even if another
+                // membership transition interrupted the pull while writing.
                 assertSession(epoch);
               }
+              const membershipChanged =
+                membershipRevision !== getTripRevocationRevision();
 
               // Cancel stale app reads and remove their currently rendered data.
               // Reset only trip-related query families; do not clear mutation state.
               notifyTripRevocation();
+              membershipRevision = getTripRevocationRevision();
               clearApiResponseCache?.();
               const filter = {
                 predicate: (q: any) =>
@@ -764,13 +795,17 @@ export class SyncEngine {
                   ].includes(String(q.queryKey[0])),
               };
               await queryClient.cancelQueries(filter);
-              assertSession(epoch);
+              assertPullSession();
               void queryClient.resetQueries(filter).catch(() => {});
+              if (membershipChanged)
+                throw new Error(
+                  'Trip membership changed during pull; retry sync',
+                );
 
               const pendingQueue = await this.db.getPendingSyncQueue(true);
-              assertSession(epoch);
+              assertPullSession();
               const conflictQueue = await this.db.getConflictSyncQueue();
-              assertSession(epoch);
+              assertPullSession();
               const matchingPending = [
                 ...pendingQueue,
                 ...conflictQueue,
@@ -785,7 +820,7 @@ export class SyncEngine {
                   status: 'CONFLICT',
                   lastError: 'Trip membership was revoked on the server',
                 });
-                assertSession(epoch);
+                assertPullSession();
               }
               // Preserve dirty expense/draft data and existing conflict handling.
               // Only perform the former clean-cache cleanup on the first denial;
@@ -798,7 +833,7 @@ export class SyncEngine {
                     !matchingPending.some(item => item.entityId === exp.id)
                   ) {
                     await this.db.deleteExpense(exp.id, false);
-                    assertSession(epoch);
+                    assertPullSession();
                   }
                 }
                 if (
@@ -806,7 +841,7 @@ export class SyncEngine {
                   localExpenses.every(exp => exp.syncStatus === 'SYNCED')
                 ) {
                   await this.db.deleteTrip(revokedId);
-                  assertSession(epoch);
+                  assertPullSession();
                 }
               }
             });
@@ -818,7 +853,7 @@ export class SyncEngine {
             id &&
             (revokedThisPull.has(id) ||
               (await this.db.getSyncMetadata(tripRevocationKey(id))));
-          assertSession(epoch);
+          assertPullSession();
           return !!result;
         };
 
@@ -848,7 +883,7 @@ export class SyncEngine {
               updatedAt: t.updatedAt || new Date().toISOString(),
               rawJson: JSON.stringify(t),
             });
-            assertSession(epoch);
+            assertPullSession();
             pulledCount++;
           }
         }
@@ -859,7 +894,7 @@ export class SyncEngine {
             const expId = e._id || e.id;
             if (!expId || (await shouldSkipRevoked(e.tripId))) continue;
             const local = await this.db.getExpenseById(expId);
-            assertSession(epoch);
+            assertPullSession();
             const evalResult = ConflictResolver.evaluateExpenseConflict(
               local,
               e,
@@ -869,7 +904,7 @@ export class SyncEngine {
               await this.db.updateExpense(local!.id, {
                 syncStatus: 'CONFLICT',
               });
-              assertSession(epoch);
+              assertPullSession();
             } else {
               await this.db.saveExpense({
                 id: expId,
@@ -908,7 +943,7 @@ export class SyncEngine {
                 updatedAt: e.updatedAt || new Date().toISOString(),
                 rawJson: JSON.stringify(e),
               });
-              assertSession(epoch);
+              assertPullSession();
               pulledCount++;
             }
           }
@@ -925,23 +960,26 @@ export class SyncEngine {
               isFullySettled: Boolean(s.isFullySettled),
               updatedAt: s.updatedAt || new Date().toISOString(),
             });
-            assertSession(epoch);
+            assertPullSession();
           }
         }
 
-        nextCursor =
-          hasMore &&
-          typeof responseNextCursor === 'string' &&
-          responseNextCursor
-            ? responseNextCursor
-            : undefined;
-      } while (nextCursor && pageCount < 200);
+        nextCursor = hasMore ? responseNextCursor : undefined;
+        if (nextCursor && pageCount >= 200)
+          throw new Error('Sync pull page limit reached before completion');
+      } while (nextCursor);
 
-      // Advance ONLY the matching cursor scope after every page applies cleanly
-      if (latestServerTimestamp) {
-        await this.db.setSyncMetadata(cursorKey, latestServerTimestamp);
-        assertSession(epoch);
-      }
+      // Only an explicitly terminal, fully applied fixed-snapshot pull may
+      // advance the matching checkpoint. Never commit after a partial page.
+      if (!snapshotTimestamp) throw new Error('Missing sync pull snapshot');
+      const checkpoint = snapshotTimestamp;
+      const saveCheckpoint = async () => {
+        assertPullSession();
+        await this.db.setSyncMetadata(cursorKey, checkpoint);
+        assertPullSession();
+      };
+      if (tripId) await withTripAccessLock(epoch, tripId, saveCheckpoint);
+      else await saveCheckpoint();
     } catch (err: any) {
       assertSession(epoch);
       errors.push(err?.message || 'Pull sync failure');

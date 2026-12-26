@@ -110,6 +110,10 @@ export async function reauthorizeRevokedTrip(
       throw revokedTripError();
     // No local draft, conflict record, or queue entry is deleted or retried.
     // Only the account's access marker transitions, after fresh membership.
+    // A newly authorized member may need historical children that predate
+    // the previous scoped cursor. Reset it before lifting the durable barrier.
+    await db.setSyncMetadata(`last_sync_timestamp_trip_${target.id}`, '');
+    assertSessionEpoch(epoch);
     await db.setSyncMetadata(tripRevocationKey(target.id), '');
     assertSessionEpoch(epoch);
     notifyTripRevocation();
