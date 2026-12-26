@@ -49,6 +49,8 @@ import { Badge } from '../../../../components/ui/Badge';
 import { showToast } from '../../../../utils/toast';
 import {
   validateExpenseAmount,
+  parsePercentageInput,
+  percentageTotal,
   validateAndBuildSplitPayload,
   captureCurrentExpenseLocation,
   formatExpenseLocationLabel,
@@ -258,12 +260,8 @@ export default function AddExpenseScreen() {
     handleUpdate('splitData', { ...formData.splitData, memberIds: newIds });
   };
 
-  const handlePercentageChange = (userId: string, percentage: number) => {
+  const handlePercentageChange = (userId: string, percentageInput: string) => {
     hasUserEditedRef.current = true;
-    const clamped = Math.max(
-      0,
-      Math.min(100, Number.isFinite(percentage) ? percentage : 0),
-    );
     const members =
       formData.splitData.members ||
       activeMembers.map((m: any) => ({
@@ -272,7 +270,13 @@ export default function AddExpenseScreen() {
         percentage: 0,
       }));
     const updated = members.map((m: any) =>
-      m.userId === userId ? { ...m, percentage: clamped } : m,
+      m.userId === userId
+        ? {
+            ...m,
+            percentageInput,
+            percentage: parsePercentageInput(percentageInput),
+          }
+        : m,
     );
     setFormData(prev => ({
       ...prev,
@@ -1313,15 +1317,15 @@ export default function AddExpenseScreen() {
                                   styles.numericInput,
                                   { color: theme.colors.textPrimary },
                                 ]}
-                                value={m.percentage?.toString() || '0'}
-                                onChangeText={text =>
-                                  handlePercentageChange(
-                                    m.userId,
-                                    parseInt(text) || 0,
-                                  )
+                                value={
+                                  m.percentageInput ??
+                                  m.percentage?.toString() ??
+                                  '0'
                                 }
-                                keyboardType="numeric"
-                                maxLength={3}
+                                onChangeText={text =>
+                                  handlePercentageChange(m.userId, text)
+                                }
+                                keyboardType="decimal-pad"
                               />
                               <Text
                                 style={[
@@ -1341,11 +1345,10 @@ export default function AddExpenseScreen() {
                           ]}
                         >
                           Total:{' '}
-                          {(formData.splitData.members || []).reduce(
-                            (s: number, m: any) => s + (m.percentage || 0),
-                            0,
-                          )}
-                          %
+                          {percentageTotal(formData.splitData.members || []) ===
+                          null
+                            ? 'Invalid percentage'
+                            : `${percentageTotal(formData.splitData.members || [])}%`}
                         </Text>
                       </View>
                     </GlassCard>

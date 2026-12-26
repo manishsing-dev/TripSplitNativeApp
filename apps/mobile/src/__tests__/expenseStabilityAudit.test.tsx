@@ -104,6 +104,7 @@ import apiClient, { clearApiResponseCache } from '../services/api/client';
 import { locationApi } from '../services/api/location.api';
 import {
   sanitizeMoneyInput,
+  parsePercentageInput,
   validateExpenseAmount,
   validateAndBuildSplitPayload,
   captureCurrentExpenseLocation,
@@ -298,6 +299,81 @@ describe('TripSplit Stability, Validation & Sync Regression Suite', () => {
       if (good.valid) {
         expect(good.split.members).toHaveLength(2);
       }
+    });
+
+    it.each([
+      [-10, 110],
+      [70, 20],
+      [90, 90],
+      [99.99, 0],
+      [100.01, 0],
+      [Number.NaN, 100],
+      [Infinity, 0],
+      [33.333, 66.667],
+    ])('blocks invalid percentage pair %s / %s', (left, right) => {
+      expect(
+        validateAndBuildSplitPayload({
+          splitMethod: 'percentage',
+          amountLocal: 100,
+          members: [
+            { userId: 'a', percentage: left },
+            { userId: 'b', percentage: right },
+          ],
+        }).valid,
+      ).toBe(false);
+    });
+
+    it.each([
+      [70, 30],
+      [33.33, 66.67],
+    ])(
+      'accepts exact percentage pair %s / %s and strips draft text',
+      (left, right) => {
+        const result = validateAndBuildSplitPayload({
+          splitMethod: 'percentage',
+          amountLocal: 100,
+          members: [
+            { userId: 'a', percentageInput: String(left) },
+            { userId: 'b', percentageInput: String(right) },
+          ],
+        });
+        expect(result).toEqual({
+          valid: true,
+          split: {
+            method: 'percentage',
+            members: [
+              { userId: 'a', percentage: left },
+              { userId: 'b', percentage: right },
+            ],
+          },
+        });
+      },
+    );
+
+    it('preserves decimal text and rejects invalid pasted input rather than clamping or truncating it', () => {
+      for (const raw of [
+        '-10',
+        '110',
+        '100.01',
+        '33.333',
+        '40abc',
+        '',
+        '33.',
+      ]) {
+        expect(parsePercentageInput(raw)).toBeUndefined();
+        expect(
+          validateAndBuildSplitPayload({
+            splitMethod: 'percentage',
+            amountLocal: 100,
+            members: [
+              { userId: 'a', percentageInput: raw, percentage: 0 },
+              { userId: 'b', percentage: 100 },
+            ],
+          }).valid,
+        ).toBe(false);
+      }
+      expect(parsePercentageInput('33.33')).toBe(33.33);
+      expect(parsePercentageInput('66.67')).toBe(66.67);
     });
 
     it('validates exact split amounts against total minor units', () => {

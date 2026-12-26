@@ -3,6 +3,7 @@ import { getCurrencyConfig as getMoneyCurrencyConfig } from './money/money';
 import type { IExpenseLocation } from '../types/expense.types';
 import {
   isValidShareWeight,
+  validateAndBuildSplitPayload,
   type SplitMemberDraft,
   type SplitMethod,
 } from './expenseFormValidation';
@@ -69,6 +70,16 @@ export function previewExpense(
       formData.splitData.members.some(
         member => !isValidShareWeight(member.shares),
       ))
+  )
+    return [];
+  if (
+    formData.splitMethod === 'percentage' &&
+    !validateAndBuildSplitPayload({
+      currency,
+      splitMethod: 'percentage',
+      amountLocal: amount,
+      members: formData.splitData.members,
+    }).valid
   )
     return [];
   return calculateSplits({

@@ -10,6 +10,7 @@ export interface SplitMemberDraft {
   userId: string;
   displayName?: string;
   percentage?: number;
+  percentageInput?: string; // Raw form text only; never sent to the API.
   amountLocal?: number;
   shares?: number;
 }
@@ -85,6 +86,28 @@ export function isValidShareWeight(value: unknown): value is number {
   return typeof value === 'number' && parseShareWeight(String(value)) !== null;
 }
 
+/** Percentage splits use two decimal places (one basis point). */
+export function parsePercentageInput(raw: string): number | undefined {
+  if (!/^\d{1,3}(?:\.\d{1,2})?$/.test(raw)) return undefined;
+  const value = Number(raw);
+  return value <= 100 ? value : undefined;
+}
+
+export function percentageTotal(members: SplitMemberDraft[]): number | null {
+  let points = 0;
+  for (const member of members) {
+    const value =
+      member.percentageInput !== undefined
+        ? parsePercentageInput(member.percentageInput)
+        : member.percentage;
+    if (typeof value !== 'number' || value > 100) return null;
+    const inputPoints = exactMinorV1(value, 2);
+    if (inputPoints === null) return null;
+    points += inputPoints;
+  }
+  return points / 100;
+}
+
 export function validateAndBuildSplitPayload(params: {
   currency?: string;
   splitMethod: SplitMethod;
@@ -129,39 +152,31 @@ export function validateAndBuildSplitPayload(params: {
   }
 
   if (splitMethod === 'percentage') {
-    for (const m of members) {
-      if (
-        typeof m.percentage !== 'number' ||
-        !Number.isFinite(m.percentage) ||
-        m.percentage < 0 ||
-        m.percentage > 100
-      ) {
-        return {
-          valid: false,
-          title: 'Invalid Percentage',
-          message: 'Each percentage must be between 0% and 100%.',
-        };
-      }
-    }
-    const activePctMembers = members.filter(m => (m.percentage || 0) > 0);
-    if (activePctMembers.length === 0) {
+    const totalPct = percentageTotal(members);
+    if (totalPct === null) {
       return {
         valid: false,
         title: 'Invalid Percentage',
-        message: 'At least one member must have a percentage greater than 0%.',
+        message:
+          'Each percentage must be between 0% and 100% with up to 2 decimal places.',
       };
     }
-    const totalPct = activePctMembers.reduce(
-      (sum, m) => sum + (m.percentage || 0),
-      0,
-    );
-    if (Math.abs(totalPct - 100) > 0.01) {
+    if (totalPct !== 100) {
       return {
         valid: false,
         title: 'Invalid Percentage',
         message: `Percentages must add up to 100%. (Current total: ${totalPct.toFixed(2).replace(/\.00$/, '')}%)`,
       };
     }
+    const activePctMembers = members
+      .map(({ percentageInput, ...m }) => ({
+        ...m,
+        percentage:
+          percentageInput !== undefined
+            ? parsePercentageInput(percentageInput)
+            : m.percentage,
+      }))
+      .filter(m => (m.percentage ?? 0) > 0);
     return {
       valid: true,
       split: { method: 'percentage', members: activePctMembers },
