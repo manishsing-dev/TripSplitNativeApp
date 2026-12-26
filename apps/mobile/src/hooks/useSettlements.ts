@@ -82,7 +82,7 @@ export function useSettlement(tripId: string) {
         );
       }
       const settlement = response.data.settlement;
-      if (settlement !== null && !Array.isArray(settlement?.transactions)) {
+      if (!Array.isArray(settlement?.transactions)) {
         throw new Error('Settlement balances are unavailable.');
       }
       if (settlement) {

@@ -312,6 +312,10 @@ describe('Core Traveler Remaining API Contracts & Hooks', () => {
         .mockResolvedValueOnce({ success: true, data: {} } as any)
         .mockResolvedValueOnce({
           success: true,
+          data: { settlement: null },
+        } as any)
+        .mockResolvedValueOnce({
+          success: true,
           data: { settlement: { transactions: [] }, summary: {} },
         } as any);
       const { result } = renderHook(() => useSettlement(tripId), {
@@ -327,10 +331,15 @@ describe('Core Traveler Remaining API Contracts & Hooks', () => {
       await act(async () => {
         await result.current.refetch();
       });
+      await waitFor(() => expect(result.current.isError).toBe(true));
+      expect(result.current.data).toBeUndefined();
+      await act(async () => {
+        await result.current.refetch();
+      });
       await waitFor(() =>
         expect(result.current.data?.settlement.transactions).toEqual([]),
       );
-      expect(get).toHaveBeenCalledTimes(3);
+      expect(get).toHaveBeenCalledTimes(4);
       jest
         .spyOn(settlementsApi, 'calculateSettlement')
         .mockRejectedValueOnce(new Error('Unavailable'));

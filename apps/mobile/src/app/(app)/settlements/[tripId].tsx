@@ -662,40 +662,22 @@ export default function SettlementScreen() {
   }
 
   if (settlementError || !settlementData || !settlementData.settlement) {
-    const notCalculated =
-      !settlementError && settlementData?.settlement === null;
     return (
       <View style={{ padding: 24, alignItems: 'center', gap: 12 }}>
         <Text
           accessibilityRole="alert"
           style={{ color: theme.colors.textPrimary }}
         >
-          {notCalculated
-            ? 'Settlement balances have not been calculated.'
-            : 'Settlement balances are unavailable. They are not confirmed as zero.'}
+          Settlement balances are unavailable. They are not confirmed as zero.
         </Text>
         <Pressable
           accessibilityRole="button"
-          disabled={settlementFetching || isCalculating}
+          disabled={settlementFetching}
           hitSlop={12}
-          onPress={() => {
-            if (notCalculated)
-              calculateSettlement(tripId, {
-                onError: () =>
-                  showToast.error(
-                    'Settlement unavailable',
-                    'Please try again.',
-                  ),
-              });
-            else void refetchSettlement();
-          }}
+          onPress={() => refetchSettlement()}
         >
           <Text style={{ color: theme.colors.accent }}>
-            {settlementFetching || isCalculating
-              ? 'Loading…'
-              : notCalculated
-                ? 'Calculate settlements'
-                : 'Retry'}
+            {settlementFetching ? 'Loading…' : 'Retry'}
           </Text>
         </Pressable>
       </View>
