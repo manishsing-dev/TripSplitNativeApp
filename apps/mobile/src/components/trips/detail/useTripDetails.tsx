@@ -141,7 +141,9 @@ export function useTripDetails() {
     id as string,
   );
   const settlementBalancesAvailable =
-    !settlementError && Array.isArray(settlementData?.settlement?.transactions);
+    !settlementError &&
+    settlementData?.settlement?.localPreview !== true &&
+    Array.isArray(settlementData?.settlement?.transactions);
 
   const { user } = useAuthStore();
 
@@ -722,7 +724,10 @@ export function useTripDetails() {
     recentExpensesState,
     retryRecentExpenses,
     members,
-    settlementData,
+    settlementData:
+      settlementData?.settlement?.localPreview === true
+        ? undefined
+        : settlementData,
     settlementBalancesAvailable,
     isTripAdmin,
     pendingRequests,

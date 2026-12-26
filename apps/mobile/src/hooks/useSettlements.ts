@@ -63,7 +63,30 @@ function invalidateSettlementRelatedQueries(
     queryKey: queryKeys.trips.detail(tripId),
   });
 }
-import { settlementRepository } from '../repositories/settlement.repository';
+import {
+  settlementRepository,
+  type SettlementSummary,
+} from '../repositories/settlement.repository';
+import { resolveSettlementTrip } from '../services/settlementTripIdentity';
+import { toMajorUnits } from '../utils/money/money';
+
+function localSettlementPreview(summary: SettlementSummary, currency: string) {
+  if (summary.baseCurrency !== currency)
+    throw new Error('Local settlement currency changed');
+  return {
+    ...summary,
+    localPreview: true,
+    totalTransactions: summary.transactions.length,
+    pendingCount: summary.transactions.length,
+    initiatedCount: 0,
+    confirmedCount: 0,
+    disputedCount: 0,
+    totalAmount: toMajorUnits(
+      summary.transactions.reduce((sum, t) => sum + t.amountMinor, 0),
+      currency,
+    ),
+  };
+}
 
 // ============================================================
 // Get/Create Settlement
@@ -74,32 +97,24 @@ export function useSettlement(tripId: string) {
     queryKey: queryKeys.settlements.detail(tripId),
     queryFn: async () => {
       const epoch = getSessionEpoch();
-      const isMongoId = /^[a-f\d]{24}$/i.test(tripId);
-      if (!isMongoId) {
-        const localSummary =
-          await settlementRepository.getTripSettlement(tripId);
+      const route = await resolveSettlementTrip(tripId, epoch);
+      assertSessionEpoch(epoch);
+      if (route.kind === 'local') {
+        // A local draft can show a read-only estimate, never an actionable
+        // payment claim or a server-confirmed zero balance.
+        const localSummary = await settlementRepository.computeLocalSettlement(
+          route.tripId,
+          false,
+        );
         assertSessionEpoch(epoch);
         return {
-          settlement: {
-            ...localSummary,
-            baseCurrency: 'INR',
-            totalTransactions: localSummary.transactions?.length || 0,
-            pendingCount: localSummary.transactions?.length || 0,
-            initiatedCount: 0,
-            confirmedCount: 0,
-            disputedCount: 0,
-            totalAmount:
-              localSummary.transactions?.reduce(
-                (sum, t) => sum + (t.amount || 0),
-                0,
-              ) || 0,
-          },
+          settlement: localSettlementPreview(localSummary, route.baseCurrency),
           summary: localSummary,
         } as any;
       }
       // A remote failure is not evidence of zero debt. Preserve the query's
       // prior snapshot, but surface the error instead of fabricating a local empty result.
-      const response = await settlementsApi.getSettlement(tripId);
+      const response = await settlementsApi.getSettlement(route.tripId);
       assertSessionEpoch(epoch);
       if (
         !response.success ||
@@ -111,16 +126,19 @@ export function useSettlement(tripId: string) {
         );
       }
       const settlement = response.data.settlement;
-      if (!Array.isArray(settlement?.transactions)) {
+      if (
+        !Array.isArray(settlement?.transactions) ||
+        (settlement.tripId && settlement.tripId !== route.tripId)
+      ) {
         throw new Error('Settlement balances are unavailable.');
       }
       if (settlement) {
         await settlementRepository
-          .reconcileServerSettlement(tripId, settlement)
+          .reconcileServerSettlement(route.tripId, settlement)
           .catch(() => {});
       }
       assertSessionEpoch(epoch);
-      return response.data;
+      return { ...response.data, canonicalTripId: route.tripId };
     },
     enabled: !!tripId,
     staleTime: 15 * 1000, // Cache for 15s to avoid duplicate recalculations
@@ -135,45 +153,44 @@ export function useCalculateSettlement() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    onMutate: () => getSessionEpoch(),
     mutationFn: async (tripId: string) => {
-      if (!tripId) throw new Error('Trip ID is required');
-
-      const isMongoId = /^[a-f\d]{24}$/i.test(tripId);
-      if (!isMongoId) {
-        const localSummary =
-          await settlementRepository.computeLocalSettlement(tripId);
-        const normalizedSettlement = {
-          ...localSummary,
-          baseCurrency: 'INR',
-          totalTransactions: localSummary.transactions?.length || 0,
-          pendingCount: localSummary.transactions?.length || 0,
-          initiatedCount: 0,
-          confirmedCount: 0,
-          disputedCount: 0,
-          totalAmount:
-            localSummary.transactions?.reduce(
-              (sum, t) => sum + (t.amount || 0),
-              0,
-            ) || 0,
-        };
+      const epoch = getSessionEpoch();
+      const route = await resolveSettlementTrip(tripId, epoch);
+      assertSessionEpoch(epoch);
+      if (route.kind === 'local') {
+        const localSummary = await settlementRepository.computeLocalSettlement(
+          route.tripId,
+          false,
+        );
+        assertSessionEpoch(epoch);
+        const preview = localSettlementPreview(
+          localSummary,
+          route.baseCurrency,
+        );
         queryClient.setQueryData(queryKeys.settlements.detail(tripId), {
-          settlement: normalizedSettlement,
+          settlement: preview,
           summary: localSummary,
         });
-        return normalizedSettlement;
+        return preview;
       }
 
-      const response = await settlementsApi.calculateSettlement(tripId);
+      const response = await settlementsApi.calculateSettlement(route.tripId);
+      assertSessionEpoch(epoch);
       if (
         !response.success ||
-        !Array.isArray(response.data?.settlement?.transactions)
-      ) {
+        !Array.isArray(response.data?.settlement?.transactions) ||
+        (response.data.settlement.tripId &&
+          response.data.settlement.tripId !== route.tripId)
+      )
         throw new Error(response.message || 'Could not calculate settlements.');
-      }
       return response.data.settlement;
     },
-    onSuccess: (_, tripId) => {
+    onSuccess: (data, tripId, epoch) => {
+      if (epoch !== getSessionEpoch()) return;
       invalidateSettlementRelatedQueries(queryClient, tripId);
+      if (data?.tripId && data.tripId !== tripId)
+        invalidateSettlementRelatedQueries(queryClient, data.tripId);
     },
   });
 }

@@ -44,6 +44,7 @@ import { useTheme } from '../../providers/ThemeProvider';
 import { useGlobalStyles } from '../../hooks/useGlobalStyles';
 import { useCreateSettlementReminder } from '../../hooks/useReminders';
 import { Card } from '../ui/Card';
+import { LocalSettlementPreview } from './LocalSettlementPreview';
 import { Badge } from '../ui/Badge';
 import { BottomSheet } from '../ui/BottomSheet';
 
@@ -106,6 +107,7 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
     isFetching: settlementFetching,
     refetch: retrySettlement,
   } = useSettlement(tripId);
+  const actionTripId = settlementData?.canonicalTripId || tripId;
   const {
     data: expensesData,
     fetchNextPage,
@@ -132,7 +134,12 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
     isLoading: isLoadingHistory,
     isError: historyError,
     refetch: retryHistory,
-  } = useSettlementHistory(tripId, { enabled: showHistory });
+  } = useSettlementHistory(actionTripId, {
+    enabled:
+      showHistory &&
+      !!settlementData?.canonicalTripId &&
+      settlementData?.settlement?.localPreview !== true,
+  });
   const settlementHistory = useMemo(() => {
     if (Array.isArray(historyData)) return historyData;
     if (Array.isArray((historyData as any)?.data))
@@ -281,7 +288,7 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
   const handlePay = (txnId: string) => {
     haptics.success();
     getPaymentLink(
-      { tripId, transactionId: txnId },
+      { tripId: actionTripId, transactionId: txnId },
       {
         onSuccess: (data: any) => {
           if (data?.upiDeepLink) {
@@ -321,7 +328,7 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
     }
     haptics.selection();
     confirmPayment(
-      { tripId, transactionId: txnId, claimId },
+      { tripId: actionTripId, transactionId: txnId, claimId },
       {
         onSuccess: () => appAlert('Done!', 'Payment confirmed'),
         onError: (error: any) =>
@@ -339,7 +346,7 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
       destructive: true,
       onConfirm: () =>
         disputePayment(
-          { tripId, transactionId: txnId },
+          { tripId: actionTripId, transactionId: txnId },
           {
             onError: (error: any) =>
               appAlert('Error', error.message || 'Failed to dispute payment.'),
@@ -354,7 +361,7 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
       {
         toUserId: txn.from,
         amount: txn.amountBase,
-        tripId: tripId,
+        tripId: actionTripId,
       },
       {
         onSuccess: () =>
@@ -375,7 +382,10 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
     haptics.selection();
     setIsExporting(true);
     try {
-      const res: any = await settlementsApi.exportSettlement(tripId, 'csv');
+      const res: any = await settlementsApi.exportSettlement(
+        actionTripId,
+        'csv',
+      );
       const payload = res?.data ?? res;
       if (Platform.OS === 'web' && typeof window !== 'undefined') {
         if (payload?.url) {
@@ -457,6 +467,17 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
           </Text>
         </Pressable>
       </View>
+    );
+  }
+
+  if (settlement.localPreview === true) {
+    return (
+      <LocalSettlementPreview
+        transactions={settlement.transactions}
+        currency={settlement.baseCurrency}
+        refreshing={settlementFetching}
+        onRefresh={() => retrySettlement()}
+      />
     );
   }
 

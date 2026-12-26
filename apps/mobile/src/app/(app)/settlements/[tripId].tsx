@@ -1,3 +1,4 @@
+import { LocalSettlementPreview } from '../../../components/trips/LocalSettlementPreview';
 // app/(app)/settlements.tsx
 import React, { useState, useMemo, useCallback } from 'react';
 import {
@@ -119,6 +120,7 @@ export default function SettlementScreen() {
     isFetching: settlementFetching,
     refetch: refetchSettlement,
   } = useSettlement(tripId);
+  const actionTripId = settlementData?.canonicalTripId || tripId;
   const {
     data: expensesData,
     refetch: refetchExpenses,
@@ -175,7 +177,12 @@ export default function SettlementScreen() {
     isLoading: isLoadingHistory,
     isError: historyError,
     refetch: retryHistory,
-  } = useSettlementHistory(tripId, { enabled: showHistory });
+  } = useSettlementHistory(actionTripId, {
+    enabled:
+      showHistory &&
+      !!settlementData?.canonicalTripId &&
+      settlementData?.settlement?.localPreview !== true,
+  });
   const settlementHistory = useMemo(() => {
     if (Array.isArray(historyData)) return historyData;
     if (Array.isArray((historyData as any)?.data))
@@ -394,7 +401,7 @@ export default function SettlementScreen() {
     setActiveAction('pay');
     haptics.selection();
     getPaymentLink(
-      { tripId, transactionId: txnId },
+      { tripId: actionTripId, transactionId: txnId },
       {
         onSettled: () => {
           setActiveTxnId(null);
@@ -473,7 +480,7 @@ export default function SettlementScreen() {
     setActiveAction('mark_paid');
     haptics.selection();
     settleSingle(
-      { tripId, transactionId: paymentClaim.id, partialAmount },
+      { tripId: actionTripId, transactionId: paymentClaim.id, partialAmount },
       {
         onSettled: () => {
           setActiveTxnId(null);
@@ -500,7 +507,7 @@ export default function SettlementScreen() {
     setActiveAction('confirm');
     haptics.selection();
     confirmTransaction(
-      { tripId, transactionId: txnId, claimId },
+      { tripId: actionTripId, transactionId: txnId, claimId },
       {
         onSettled: () => {
           setActiveTxnId(null);
@@ -535,7 +542,7 @@ export default function SettlementScreen() {
     haptics.warning();
 
     rejectPayment(
-      { tripId, ...rejecting, reason },
+      { tripId: actionTripId, ...rejecting, reason },
       {
         onSuccess: () => {
           refreshData();
@@ -579,7 +586,7 @@ export default function SettlementScreen() {
         return;
       }
       revertPayment(
-        { tripId, transactionId: txnId },
+        { tripId: actionTripId, transactionId: txnId },
         {
           onSuccess: () => {
             refreshData();
@@ -608,7 +615,7 @@ export default function SettlementScreen() {
     setActiveAction('remind');
     haptics.selection();
     remindPayer(
-      { tripId, transactionId: txnId },
+      { tripId: actionTripId, transactionId: txnId },
       {
         onSettled: () => {
           setActiveTxnId(null);
@@ -631,7 +638,7 @@ export default function SettlementScreen() {
 
     const execute = () => {
       settleAll(
-        { tripId },
+        { tripId: actionTripId },
         {
           onSuccess: () => {
             refreshData();
@@ -667,7 +674,7 @@ export default function SettlementScreen() {
       onPrimary: () => {
         setNoticeModal(null);
         disputePayment(
-          { tripId, transactionId: txnId },
+          { tripId: actionTripId, transactionId: txnId },
           {
             onSuccess: () => refreshData(),
           },
@@ -680,7 +687,7 @@ export default function SettlementScreen() {
   const handleExport = async () => {
     haptics.selection();
     try {
-      const res = await settlementsApi.exportSettlement(tripId, 'csv');
+      const res = await settlementsApi.exportSettlement(actionTripId, 'csv');
       if (Platform.OS === 'web' && typeof window !== 'undefined') {
         if (res.data?.url) {
           window.open(res.data.url, '_blank');
@@ -744,6 +751,17 @@ export default function SettlementScreen() {
           </Text>
         </Pressable>
       </View>
+    );
+  }
+
+  if (settlementData.settlement.localPreview === true) {
+    return (
+      <LocalSettlementPreview
+        transactions={settlementData.settlement.transactions}
+        currency={settlementData.settlement.baseCurrency}
+        refreshing={settlementFetching}
+        onRefresh={() => refetchSettlement()}
+      />
     );
   }
 
