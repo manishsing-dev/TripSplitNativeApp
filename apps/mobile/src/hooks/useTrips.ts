@@ -161,7 +161,26 @@ export function useTrip(tripId: string) {
     queryKey: queryKeys.trips.detail(tripId),
     queryFn: async () => {
       const epoch = getSessionEpoch();
-      const canonicalId = await tripRepository.getCanonicalTripId(tripId);
+      let canonicalId: string | null;
+      try {
+        canonicalId = await tripRepository.getCanonicalTripId(tripId);
+      } catch (error: any) {
+        if (epoch !== getSessionEpoch()) return null;
+        if (error?.statusCode !== 403) throw error;
+        try {
+          const { reauthorizeRevokedTrip } =
+            require('../services/tripMembershipReauthorization') as typeof import('../services/tripMembershipReauthorization');
+          const fresh = await reauthorizeRevokedTrip(tripId, epoch);
+          assertSessionEpoch(epoch);
+          return fresh;
+        } catch (reauthError: any) {
+          if (epoch !== getSessionEpoch()) return null;
+          const status =
+            reauthError?.statusCode ?? reauthError?.response?.status;
+          if ([401, 403, 404, 410].includes(status)) return null;
+          throw reauthError;
+        }
+      }
       if (epoch !== getSessionEpoch()) return null;
       const targetId = canonicalId || tripId;
       try {

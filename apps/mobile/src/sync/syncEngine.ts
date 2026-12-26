@@ -2,7 +2,11 @@ import { toMajorUnits, toMinorUnits } from '../utils/money/money';
 import { getSessionEpoch, hasSyncAccount } from '../db/sessionEpoch';
 // src/sync/syncEngine.ts
 import apiClient, { clearApiResponseCache } from '../services/api/client';
-import { notifyTripRevocation, tripRevocationKey } from '../db/tripRevocation';
+import {
+  notifyTripRevocation,
+  tripRevocationKey,
+  withTripAccessLock,
+} from '../db/tripRevocation';
 import { getLocalDatabase } from '../db';
 import { syncQueue } from './syncQueue';
 import { ConflictResolver } from './conflictResolver';
@@ -663,6 +667,7 @@ export class SyncEngine {
       let nextCursor: string | undefined;
       let pageCount = 0;
       let latestServerTimestamp: string | undefined;
+      const revokedThisPull = new Set<string>();
 
       do {
         pageCount++;
@@ -711,100 +716,108 @@ export class SyncEngine {
         if (Array.isArray(revokedTripIds) && revokedTripIds.length > 0) {
           for (const revokedId of new Set<string>(revokedTripIds)) {
             if (typeof revokedId !== 'string' || !revokedId) continue;
-            const key = tripRevocationKey(revokedId);
-            const existing = await this.db.getSyncMetadata(key);
-            assertSession(epoch);
-            let captureError: unknown;
-            const localExpenses = existing
-              ? []
-              : await this.db.getExpenses(revokedId).catch(error => {
-                  captureError = error;
-                  return [];
-                });
-            assertSession(epoch);
-            const expenseIds = existing
-              ? (JSON.parse(existing).expenseIds as string[])
-              : localExpenses.map(exp => exp.id);
-            if (!existing) {
-              await this.db.setSyncMetadata(
-                key,
-                JSON.stringify({ expenseIds }),
+            revokedThisPull.add(revokedId);
+            await withTripAccessLock(epoch, revokedId, async () => {
+              assertSession(epoch);
+              const key = tripRevocationKey(revokedId);
+              const existing = await this.db.getSyncMetadata(key);
+              assertSession(epoch);
+              let captureError: unknown;
+              const localExpenses = existing
+                ? []
+                : await this.db.getExpenses(revokedId).catch(error => {
+                    captureError = error;
+                    return [];
+                  });
+              assertSession(epoch);
+              const expenseIds = existing
+                ? (JSON.parse(existing).expenseIds as string[])
+                : localExpenses.map(exp => exp.id);
+              if (!existing) {
+                await this.db.setSyncMetadata(
+                  key,
+                  JSON.stringify({ expenseIds }),
+                );
+                assertSession(epoch);
+              }
+
+              // Cancel stale app reads and remove their currently rendered data.
+              // Reset only trip-related query families; do not clear mutation state.
+              notifyTripRevocation();
+              clearApiResponseCache?.();
+              const filter = {
+                predicate: (q: any) =>
+                  [
+                    'trips',
+                    'expenses',
+                    'settlements',
+                    'dashboard',
+                    'analytics',
+                    'finance',
+                    'receipts',
+                    'reminders',
+                    'insights',
+                    'person',
+                    'balances',
+                    'friends',
+                    'notifications',
+                  ].includes(String(q.queryKey[0])),
+              };
+              await queryClient.cancelQueries(filter);
+              assertSession(epoch);
+              void queryClient.resetQueries(filter).catch(() => {});
+
+              const pendingQueue = await this.db.getPendingSyncQueue(true);
+              assertSession(epoch);
+              const conflictQueue = await this.db.getConflictSyncQueue();
+              assertSession(epoch);
+              const matchingPending = [
+                ...pendingQueue,
+                ...conflictQueue,
+              ].filter(
+                item =>
+                  item.parentId === revokedId ||
+                  item.entityId === revokedId ||
+                  expenseIds.includes(item.entityId),
               );
-              assertSession(epoch);
-            }
-
-            // Cancel stale app reads and remove their currently rendered data.
-            // Reset only trip-related query families; do not clear mutation state.
-            notifyTripRevocation();
-            clearApiResponseCache?.();
-            const filter = {
-              predicate: (q: any) =>
-                [
-                  'trips',
-                  'expenses',
-                  'settlements',
-                  'dashboard',
-                  'analytics',
-                  'finance',
-                  'receipts',
-                  'reminders',
-                  'insights',
-                  'person',
-                  'balances',
-                  'friends',
-                  'notifications',
-                ].includes(String(q.queryKey[0])),
-            };
-            await queryClient.cancelQueries(filter);
-            assertSession(epoch);
-            void queryClient.resetQueries(filter).catch(() => {});
-
-            const pendingQueue = await this.db.getPendingSyncQueue(true);
-            assertSession(epoch);
-            const conflictQueue = await this.db.getConflictSyncQueue();
-            assertSession(epoch);
-            const matchingPending = [...pendingQueue, ...conflictQueue].filter(
-              item =>
-                item.parentId === revokedId ||
-                item.entityId === revokedId ||
-                expenseIds.includes(item.entityId),
-            );
-            for (const pendingItem of matchingPending) {
-              await this.db.updateSyncQueueItem(pendingItem.id, {
-                status: 'CONFLICT',
-                lastError: 'Trip membership was revoked on the server',
-              });
-              assertSession(epoch);
-            }
-            // Preserve dirty expense/draft data and existing conflict handling.
-            // Only perform the former clean-cache cleanup on the first denial;
-            // retries already have an enduring read barrier and must not guess.
-            if (captureError) throw captureError;
-            if (!existing) {
-              for (const exp of localExpenses) {
+              for (const pendingItem of matchingPending) {
+                await this.db.updateSyncQueueItem(pendingItem.id, {
+                  status: 'CONFLICT',
+                  lastError: 'Trip membership was revoked on the server',
+                });
+                assertSession(epoch);
+              }
+              // Preserve dirty expense/draft data and existing conflict handling.
+              // Only perform the former clean-cache cleanup on the first denial;
+              // retries already have an enduring read barrier and must not guess.
+              if (captureError) throw captureError;
+              if (!existing) {
+                for (const exp of localExpenses) {
+                  if (
+                    exp.syncStatus === 'SYNCED' &&
+                    !matchingPending.some(item => item.entityId === exp.id)
+                  ) {
+                    await this.db.deleteExpense(exp.id, false);
+                    assertSession(epoch);
+                  }
+                }
                 if (
-                  exp.syncStatus === 'SYNCED' &&
-                  !matchingPending.some(item => item.entityId === exp.id)
+                  matchingPending.length === 0 &&
+                  localExpenses.every(exp => exp.syncStatus === 'SYNCED')
                 ) {
-                  await this.db.deleteExpense(exp.id, false);
+                  await this.db.deleteTrip(revokedId);
                   assertSession(epoch);
                 }
               }
-              if (
-                matchingPending.length === 0 &&
-                localExpenses.every(exp => exp.syncStatus === 'SYNCED')
-              ) {
-                await this.db.deleteTrip(revokedId);
-                assertSession(epoch);
-              }
-            }
+            });
           }
         }
         const shouldSkipRevoked = async (id: unknown) => {
           const result =
             typeof id === 'string' &&
             id &&
-            (await this.db.getSyncMetadata(tripRevocationKey(id)));
+            (revokedThisPull.has(id) ||
+              (await this.db.getSyncMetadata(tripRevocationKey(id))));
           assertSession(epoch);
           return !!result;
         };

@@ -25,3 +25,29 @@ export function notifyTripRevocation() {
   revision++;
   listeners.forEach(listener => listener());
 }
+
+// Serialize the local marker transition with sync revocation for the same
+// account session and trip. Network membership checks are never done while
+// holding this lock; they are revalidated after acquiring it.
+const transitions = new Map<string, Promise<void>>();
+export async function withTripAccessLock<T>(
+  epoch: number,
+  tripId: string,
+  operation: () => Promise<T>,
+): Promise<T> {
+  const key = `${epoch}:${tripId}`;
+  const previous = transitions.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  const tail = previous.then(() => current);
+  transitions.set(key, tail);
+  await previous;
+  try {
+    return await operation();
+  } finally {
+    release();
+    if (transitions.get(key) === tail) transitions.delete(key);
+  }
+}
