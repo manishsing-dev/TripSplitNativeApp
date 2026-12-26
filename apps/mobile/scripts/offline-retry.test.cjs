@@ -79,7 +79,12 @@ function fixture(realExpenses = false, realConflicts = false) {
       },
     },
     'providers/QueryProvider': {
-      queryClient: { invalidateQueries() {}, setQueryData() {} },
+      queryClient: {
+        invalidateQueries() {},
+        setQueryData() {},
+        cancelQueries: async () => {},
+        setQueriesData() {},
+      },
     },
     'hooks/queryKeys': {
       queryKeys: {
@@ -326,11 +331,18 @@ test('a revert never initiates payment and unknown actions never post', async ()
   await queue.enqueue(id, 'settlement', 'tx', 'DELETE', {
     tripId: 'trip',
     reason: 'Withdrawn',
+    claimId: 'claim-reviewed',
+    version: 2,
   });
-  replies.push({ success: true });
+  replies.push({ success: true, data: { closedClaimId: 'claim-reviewed' } });
   await engine.pushPendingChanges(true);
   assert.equal(calls[0].url, '/settlements/trip/trip/transactions/tx/revert');
   assert.equal(calls[0].key, id);
+  assert.deepEqual(calls[0].body, {
+    claimId: 'claim-reviewed',
+    version: 2,
+    reason: 'Withdrawn',
+  });
   await queue.enqueue(id, 'settlement', 'tx', 'UPDATE', {
     action: 'unknown',
     tripId: 'trip',
@@ -338,6 +350,46 @@ test('a revert never initiates payment and unknown actions never post', async ()
   await engine.pushPendingChanges(true);
   assert.equal(calls.length, 1);
   assert.equal(items.size, 1);
+});
+
+test('reviewed queued revert keeps same UUID and exact claim/version until committed match; old entries never post', async () => {
+  const { calls, queue, engine, replies, items } = fixture();
+  await queue.enqueue(id, 'settlement', 'tx', 'DELETE', { tripId: 'trip' });
+  assert.equal((await engine.pushPendingChanges(true)).conflicts, 1);
+  assert.equal(items.get(id).status, 'CONFLICT');
+  assert.equal(calls.length, 0);
+  const valid = '91f592b3-497b-4a9c-8694-4ebcc61ec091';
+  await queue.enqueue(valid, 'settlement', 'tx', 'UPDATE', {
+    action: 'revert',
+    tripId: 'trip',
+    claimId: 'claim-a',
+    version: 7,
+  });
+  replies.push(
+    timeout(),
+    { success: true, data: { closedClaimId: 'replacement' } },
+    { success: true, data: { closedClaimId: 'claim-a' } },
+  );
+  assert.equal((await engine.pushPendingChanges(true)).pushedCount, 0);
+  assert.equal(items.get(valid).status, 'PENDING');
+  assert.equal((await engine.pushPendingChanges(true)).pushedCount, 0);
+  assert.equal(items.get(valid).status, 'FAILED');
+  assert.equal((await engine.pushPendingChanges(true)).pushedCount, 1);
+  assert.equal(items.has(valid), false);
+  assert.equal(items.get(id).status, 'CONFLICT');
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[0], calls[1]);
+  assert.deepEqual(calls[1], calls[2]);
+  assert.deepEqual(calls[0].body, { claimId: 'claim-a', version: 7 });
+  assert.equal(calls[0].key, valid);
+  await queue.enqueue('old-non-uuid', 'settlement', 'tx', 'UPDATE', {
+    action: 'confirm',
+    tripId: 'trip',
+    claimId: 'x',
+  });
+  assert.equal((await engine.pushPendingChanges(true)).conflicts, 1);
+  assert.equal(items.get('old-non-uuid').status, 'CONFLICT');
+  assert.equal(calls.length, 3);
 });
 
 test('unbound accounts skip storage scans and all network work', async () => {

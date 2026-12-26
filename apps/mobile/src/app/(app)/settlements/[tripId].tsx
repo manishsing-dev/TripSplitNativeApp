@@ -53,6 +53,7 @@ import { showToast } from '../../../utils/toast';
 import {
   isOutstandingSettlement,
   canRevertSettlement,
+  reviewedRevertTransaction,
   matchesSettlementParticipant,
   settlementIdentity,
 } from '../../../utils/settlementState';
@@ -529,9 +530,16 @@ export default function SettlementScreen() {
       ? 'This will reset this disputed transfer back to pending status for a fresh payment or calculation.'
       : 'This withdraws your unconfirmed payment claim and resets the transfer back to pending.';
 
-    const expectedClaimId = transactions.find(
-      (t: any) => t._id === txnId,
-    )?.claimId;
+    const expected = reviewedRevertTransaction(
+      transactions.find((t: any) => t._id === txnId),
+    );
+    if (!expected) {
+      showToast.info(
+        'Refresh required',
+        'Review the current payment claim and version.',
+      );
+      return;
+    }
     const epoch = getSessionEpoch();
     const execute = async () => {
       const result = await refetchSettlement();
@@ -539,12 +547,14 @@ export default function SettlementScreen() {
       const latest = result.data?.settlement?.transactions?.find(
         (t: any) => t._id === txnId,
       );
+      const review = reviewedRevertTransaction(latest);
       if (
         result.isError ||
-        !latest ||
-        !canRevertSettlement(latest.status) ||
+        result.data?.canonicalTripId !== actionTripId ||
+        !review ||
         latest.status !== currentStatus ||
-        latest.claimId !== expectedClaimId
+        review.claimId !== expected.claimId ||
+        review.version !== expected.version
       ) {
         showToast.info(
           'Refresh required',
@@ -553,7 +563,7 @@ export default function SettlementScreen() {
         return;
       }
       revertPayment(
-        { tripId: actionTripId, transactionId: txnId },
+        { tripId: actionTripId, transactionId: txnId, ...review },
         {
           onSuccess: () => {
             refreshData();
@@ -1191,8 +1201,10 @@ export default function SettlementScreen() {
                         onConfirm={() => {}}
                         onReject={() => {}}
                         onRemind={() => {}}
-                        onRevert={() =>
-                          handleRevertPayment(txn._id, txn.status)
+                        onRevert={
+                          reviewedRevertTransaction(txn)
+                            ? () => handleRevertPayment(txn._id, txn.status)
+                            : undefined
                         }
                         onDispute={() => handleDispute(txn._id)}
                         baseCurrency={baseCurrency}
@@ -1234,8 +1246,10 @@ export default function SettlementScreen() {
                         onConfirm={() => handleConfirm(txn._id, txn.claimId)}
                         onReject={() => promptReject(txn._id, txn.claimId)}
                         onRemind={() => handleRemind(txn._id)}
-                        onRevert={() =>
-                          handleRevertPayment(txn._id, txn.status)
+                        onRevert={
+                          reviewedRevertTransaction(txn)
+                            ? () => handleRevertPayment(txn._id, txn.status)
+                            : undefined
                         }
                         onDispute={() => handleDispute(txn._id)}
                         baseCurrency={baseCurrency}
@@ -1334,7 +1348,7 @@ export default function SettlementScreen() {
                               {txn.status === 'initiated' ? 'Sent' : txn.status}
                             </Text>
                           </View>
-                          {isTripAdmin && canRevertSettlement(txn.status) && (
+                          {isTripAdmin && !!reviewedRevertTransaction(txn) && (
                             <Pressable
                               onPress={() =>
                                 handleRevertPayment(txn._id, txn.status)

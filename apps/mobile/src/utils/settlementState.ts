@@ -80,3 +80,39 @@ export function isVerifiedSettlementSnapshot(
     return !!valid;
   });
 }
+
+export interface SettlementRevertReview {
+  claimId: string | null;
+  version: number;
+}
+
+/** No omitted claim or version may be guessed, even on old cached clients. */
+export function settlementRevertReview(
+  value: unknown,
+): SettlementRevertReview | null {
+  if (!value || typeof value !== 'object') return null;
+  const record = value as Record<string, unknown>;
+  if (
+    !Object.prototype.hasOwnProperty.call(record, 'claimId') ||
+    !(
+      record.claimId === null ||
+      (typeof record.claimId === 'string' &&
+        /^[a-zA-Z0-9_-]{1,110}$/.test(record.claimId))
+    ) ||
+    typeof record.version !== 'number' ||
+    !Number.isSafeInteger(record.version) ||
+    record.version < 1
+  )
+    return null;
+  return { claimId: record.claimId, version: record.version };
+}
+
+export function reviewedRevertTransaction(
+  value: unknown,
+): SettlementRevertReview | null {
+  if (!value || typeof value !== 'object') return null;
+  const status = (value as any).status;
+  return typeof status === 'string' && canRevertSettlement(status)
+    ? settlementRevertReview(value)
+    : null;
+}

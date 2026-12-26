@@ -1,19 +1,97 @@
 import { operationKey } from './operationKey';
 import apiClient, { ApiResponse } from './client';
 import { ISettlement } from '../../types/settlement.types';
+import { getSessionEpoch, assertSessionEpoch } from '../../db/sessionEpoch';
+import {
+  settlementRevertReview,
+  type SettlementRevertReview,
+} from '../../utils/settlementState';
+import {
+  reviewedSettlementOperationId,
+  isSettlementOperationId,
+  settlementReviewError,
+} from '../settlementOperationIdentity';
 
-function claimKey(
-  action: 'confirm' | 'reject',
-  claimId: unknown,
-  key?: string,
+function requireClaimId(claimId: unknown): string {
+  if (typeof claimId !== 'string' || !/^[a-zA-Z0-9_-]{1,110}$/.test(claimId))
+    throw settlementReviewError();
+  return claimId;
+}
+function reviewedRoute(
+  tripId: string,
+  transactionId: string,
+  suffix: string,
+  legacy = false,
 ) {
-  if (typeof claimId !== 'string' || !/^[a-zA-Z0-9_-]{1,110}$/.test(claimId)) {
+  if (
+    typeof tripId !== 'string' ||
+    !tripId ||
+    tripId.trim() !== tripId ||
+    typeof transactionId !== 'string' ||
+    !transactionId ||
+    transactionId.trim() !== transactionId
+  )
+    throw settlementReviewError();
+  const root = '/settlements/trip/' + encodeURIComponent(tripId);
+  return legacy
+    ? root + suffix
+    : root + '/transactions/' + encodeURIComponent(transactionId) + suffix;
+}
+async function postReviewed<T>(
+  url: string,
+  body: Record<string, unknown>,
+  key?: string,
+): Promise<ApiResponse<T>> {
+  const epoch = getSessionEpoch();
+  const operationId = await reviewedSettlementOperationId(
+    url,
+    body,
+    key,
+    epoch,
+  );
+  assertSessionEpoch(epoch);
+  const result = await apiClient.post<ApiResponse<T>>(
+    url,
+    body,
+    operationKey(operationId),
+  );
+  assertSessionEpoch(epoch);
+  return result;
+}
+
+type RevertResult = {
+  transaction: any;
+  settlement: ISettlement;
+  closedClaimId: string | null;
+};
+
+async function postReviewedRevert(
+  tripId: string,
+  transactionId: string,
+  value: unknown,
+  reason?: string,
+  key?: string,
+): Promise<ApiResponse<RevertResult>> {
+  const review = settlementRevertReview(value);
+  if (!review || (reason !== undefined && typeof reason !== 'string'))
+    throw settlementReviewError();
+  const url = reviewedRoute(tripId, transactionId, '/revert');
+  const response = await postReviewed<RevertResult>(
+    url,
+    { ...review, ...(reason === undefined ? {} : { reason }) },
+    key,
+  );
+  if (
+    response?.success === true &&
+    response.data?.closedClaimId !== review.claimId
+  )
     throw Object.assign(
-      new Error('Refresh the settlement to review the current payment claim.'),
-      { statusCode: 422, code: 'INVALID_SETTLEMENT_CLAIM' },
+      new Error(
+        'Settlement acknowledgement did not match the reviewed claim. Refresh and retry the same review.',
+      ),
+      { statusCode: 502, code: 'SETTLEMENT_ACK_UNVERIFIED' },
     );
-  }
-  return operationKey(key || 'settlement-' + action + '-' + claimId);
+  return response;
 }
 
 export const settlementsApi = {
@@ -67,10 +145,13 @@ export const settlementsApi = {
   ): Promise<
     ApiResponse<{ settlement: ISettlement; isFullySettled: boolean }>
   > => {
-    return apiClient.post(
-      `/settlements/trip/${tripId}/confirm`,
-      { transactionId, ...(claimId ? { claimId } : {}) },
-      claimKey('confirm', claimId, idempotencyKey),
+    return postReviewed(
+      reviewedRoute(tripId, transactionId, '/confirm', true),
+      {
+        transactionId,
+        claimId: requireClaimId(claimId),
+      },
+      idempotencyKey,
     );
   },
 
@@ -84,10 +165,13 @@ export const settlementsApi = {
   ): Promise<
     ApiResponse<{ settlement: ISettlement; isFullySettled: boolean }>
   > => {
-    return apiClient.post(
-      `/settlements/trip/${tripId}/transactions/${transactionId}/confirm`,
-      { notes, ...(claimId ? { claimId } : {}) },
-      claimKey('confirm', claimId, idempotencyKey),
+    return postReviewed(
+      reviewedRoute(tripId, transactionId, '/confirm'),
+      {
+        notes,
+        claimId: requireClaimId(claimId),
+      },
+      idempotencyKey,
     );
   },
 
@@ -130,10 +214,13 @@ export const settlementsApi = {
     claimId?: string,
     idempotencyKey?: string,
   ): Promise<ApiResponse<{ settlement: ISettlement }>> => {
-    return apiClient.post(
-      `/settlements/trip/${tripId}/transactions/${transactionId}/reject`,
-      { reason, ...(claimId ? { claimId } : {}) },
-      claimKey('reject', claimId, idempotencyKey),
+    return postReviewed(
+      reviewedRoute(tripId, transactionId, '/reject'),
+      {
+        reason,
+        claimId: requireClaimId(claimId),
+      },
+      idempotencyKey,
     );
   },
 
@@ -147,17 +234,15 @@ export const settlementsApi = {
     );
   },
 
-  /** Payer, Receiver, or Admin reverts payment back to pending (resets initiated/confirmed state and restores splits) */
+  /** Reverts only the reviewed initiated/disputed transaction version and claim. */
   revertPayment: async (
     tripId: string,
     transactionId: string,
+    review: SettlementRevertReview,
     reason?: string,
-  ): Promise<ApiResponse<{ transaction: any; settlement: ISettlement }>> => {
-    return apiClient.post(
-      `/settlements/trip/${tripId}/transactions/${transactionId}/revert`,
-      { reason },
-    );
-  },
+    idempotencyKey?: string,
+  ): Promise<ApiResponse<RevertResult>> =>
+    postReviewedRevert(tripId, transactionId, review, reason, idempotencyKey),
 
   /** Payer initiates all outstanding payments for this trip */
   settleAll: async (
@@ -229,7 +314,7 @@ export async function replaySettlement(
   ).toLowerCase();
   if (
     !tripId ||
-    !key ||
+    !isSettlementOperationId(key) ||
     (!transactionId && !['settle_all', 'calculate'].includes(action))
   ) {
     throw Object.assign(new Error('Missing settlement operation identity'), {
@@ -240,17 +325,26 @@ export async function replaySettlement(
   const tx = root + '/transactions/' + encodeURIComponent(transactionId);
   const config = { headers: { 'Idempotency-Key': key } };
   const { claimId, notes, reason, paymentMethod, partialAmount } = payload;
-  if (action === 'confirm' || action === 'reject') {
-    claimKey(action, claimId, key);
-  }
   switch (action) {
     case 'confirm':
-      return apiClient.post(tx + '/confirm', { notes, claimId }, config);
+      if (notes !== undefined && typeof notes !== 'string')
+        throw settlementReviewError();
+      return settlementsApi.confirmTransaction(
+        tripId,
+        transactionId,
+        notes,
+        requireClaimId(claimId),
+        key,
+      );
     case 'reject':
-      return apiClient.post(
-        tx + '/reject',
-        { reason: reason || 'Rejected offline', claimId },
-        config,
+      if (reason !== undefined && typeof reason !== 'string')
+        throw settlementReviewError();
+      return settlementsApi.rejectPayment(
+        tripId,
+        transactionId,
+        reason || 'Rejected offline',
+        requireClaimId(claimId),
+        key,
       );
     case 'dispute':
       return apiClient.post(
@@ -259,7 +353,9 @@ export async function replaySettlement(
         config,
       );
     case 'revert':
-      return apiClient.post(tx + '/revert', { reason }, config);
+      if (reason !== undefined && typeof reason !== 'string')
+        throw settlementReviewError();
+      return postReviewedRevert(tripId, transactionId, payload, reason, key);
     case 'calculate':
     case 'settle_all':
       return apiClient.post(

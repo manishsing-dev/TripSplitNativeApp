@@ -7,6 +7,7 @@ import {
   within,
   waitFor,
   act,
+  fireEvent,
 } from '@testing-library/react-native';
 import { createTestQueryClient } from '../../test-utils/queryClient';
 import { bindSyncAccount } from '../db/sessionEpoch';
@@ -154,7 +155,19 @@ jest.mock('../components/ui/Card', () => ({
 }));
 jest.mock('../components/ui/BottomSheet', () => ({ BottomSheet: () => null }));
 jest.mock('../components/ui/CenterDialog', () => ({
-  CenterDialog: () => null,
+  CenterDialog: ({ visible, title, primaryAction }: any) => {
+    const { View: V, Text, Pressable } = require('react-native');
+    return visible ? (
+      <V>
+        <Text>{title}</Text>
+        {primaryAction && (
+          <Pressable onPress={primaryAction.onPress}>
+            <Text>{primaryAction.label}</Text>
+          </Pressable>
+        )}
+      </V>
+    ) : null;
+  },
 }));
 jest.mock('../components/ui/Avatar', () => ({ Avatar: () => null }));
 jest.mock('../components/ui/Badge', () => ({
@@ -429,5 +442,45 @@ it('explicit calculate pending with a cached verified empty cannot render settle
   expect(pane('embedded').getByText('Everyone is Settled!')).toBeTruthy();
   expect(pane('standalone').getByText('All Balances Settled')).toBeTruthy();
   expect(mockAction).not.toHaveBeenCalled();
+  qc.clear();
+});
+
+it('stale reviewed Revert modal refuses replacement claim/version, current exact review dispatches only mocked exact body', async () => {
+  mockUser = { _id: 'member', firebaseUid: 'member-fb', displayName: 'Member' };
+  bindSyncAccount('member', true);
+  const qc = client();
+  const reviewed = txn(100, 'initiated');
+  mockGetSettlement.mockResolvedValueOnce(response([reviewed]));
+  render(pair(qc));
+  await waitFor(() =>
+    expect(pane('standalone').getByText('Undo')).toBeTruthy(),
+  );
+  fireEvent.press(pane('standalone').getByText('Undo'));
+  expect(screen.getByText('Undo Payment Claim?')).toBeTruthy();
+  mockGetSettlement.mockResolvedValueOnce(
+    response([{ ...reviewed, claimId: 'replacement', version: 2 }]),
+  );
+  fireEvent.press(screen.getByText('Revert'));
+  await waitFor(() => expect(mockGetSettlement).toHaveBeenCalledTimes(2));
+  await waitFor(() =>
+    expect(pane('standalone').getByText('Undo')).toBeTruthy(),
+  );
+  expect(mockAction).not.toHaveBeenCalled();
+  fireEvent.press(pane('standalone').getByText('Undo'));
+  mockGetSettlement.mockResolvedValueOnce(
+    response([{ ...reviewed, claimId: 'replacement', version: 2 }]),
+  );
+  fireEvent.press(screen.getByText('Revert'));
+  await waitFor(() =>
+    expect(mockAction).toHaveBeenCalledWith(
+      {
+        tripId,
+        transactionId: 'txn',
+        claimId: 'replacement',
+        version: 2,
+      },
+      expect.any(Object),
+    ),
+  );
   qc.clear();
 });

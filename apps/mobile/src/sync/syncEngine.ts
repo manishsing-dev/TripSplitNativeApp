@@ -23,6 +23,7 @@ import { syncQueue } from './syncQueue';
 import { ConflictResolver } from './conflictResolver';
 import { queryClient } from '../providers/QueryProvider';
 import { queryKeys } from '../hooks/queryKeys';
+import { closeKnownNotificationClaim } from '../utils/notificationClaims';
 import { isHttpNotFoundError } from '../utils/networkErrors';
 
 // Lazy getters to break circular dependencies:
@@ -571,9 +572,10 @@ export class SyncEngine {
           const {
             replaySettlement,
           } = require('../services/api/settlements.api');
+          const transactionId = payload.transactionId || op.entityId;
           const settlementResponse = await replaySettlement(
             tripId,
-            payload.transactionId || op.entityId,
+            transactionId,
             op.clientOperationId,
             payload,
             op.operationType,
@@ -586,6 +588,26 @@ export class SyncEngine {
               ),
               { statusCode: 502 },
             );
+          const action = String(
+            payload.action || (op.operationType === 'DELETE' ? 'revert' : ''),
+          ).toLowerCase();
+          if (
+            action === 'revert' &&
+            typeof payload.claimId === 'string' &&
+            settlementResponse.data?.closedClaimId === payload.claimId
+          ) {
+            await closeKnownNotificationClaim(
+              queryClient,
+              {
+                tripId,
+                transactionId,
+                claimId: payload.claimId,
+              },
+              'withdrawn',
+              epoch,
+            );
+            assertSession(epoch);
+          }
           await syncQueue.markSuccess(op.id);
           assertSession(epoch);
           pushedCount++;
@@ -599,6 +621,8 @@ export class SyncEngine {
             queryKey: queryKeys.trips.summary(tripId),
           });
           queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+          queryClient.invalidateQueries({ queryKey: ['notifications'] });
+          queryClient.invalidateQueries({ queryKey: ['balances'] });
         }
       } catch (opErr: any) {
         assertSession(epoch);

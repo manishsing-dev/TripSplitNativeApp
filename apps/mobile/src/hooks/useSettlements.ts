@@ -1,6 +1,7 @@
 import {
   isVerifiedSettlementSnapshot,
   settlementIdentity,
+  type SettlementRevertReview,
 } from '../utils/settlementState';
 import {
   useQuery,
@@ -594,8 +595,10 @@ export function useRevertPayment() {
     mutationFn: async ({
       tripId,
       transactionId,
+      claimId,
+      version,
       reason,
-    }: {
+    }: SettlementRevertReview & {
       tripId: string;
       transactionId: string;
       reason?: string;
@@ -604,19 +607,42 @@ export function useRevertPayment() {
       const response = await settlementsApi.revertPayment(
         tripId,
         transactionId,
+        { claimId, version },
         reason,
       );
       assertSessionEpoch(epoch);
-      if (!response.success)
-        throw new Error(response.message || 'Payment action unavailable');
+      if (!response?.success || response.data?.closedClaimId !== claimId)
+        throw new Error(
+          response?.message ||
+            'Review the current payment claim before retrying.',
+        );
       return response.data;
     },
-    onSuccess: async (data, { tripId }, epoch) => {
+    onSuccess: async (data, { tripId, transactionId, claimId }, epoch) => {
       if (epoch !== getSessionEpoch()) return;
+      // A successful mutation alone is not closure evidence: require the
+      // exact committed withdrawn claim ID echoed by the guarded backend.
+      if (claimId !== null && data.closedClaimId === claimId) {
+        await closeKnownNotificationClaim(
+          queryClient,
+          { tripId, transactionId, claimId },
+          'withdrawn',
+          epoch,
+        );
+        if (epoch !== getSessionEpoch()) return;
+      }
       await applyCommittedSettlement(queryClient, tripId, data, epoch);
       if (epoch !== getSessionEpoch()) return;
       invalidateSettlementRelatedQueries(queryClient, tripId);
       showToast.info('Payment Reverted', 'Transaction reset back to pending.');
+    },
+    onError: (err: any, { tripId }, epoch) => {
+      if (epoch !== getSessionEpoch()) return;
+      invalidateSettlementRelatedQueries(queryClient, tripId);
+      showToast.info(
+        'Review payment',
+        err?.message || 'Refresh the settlement before retrying.',
+      );
     },
   });
 }

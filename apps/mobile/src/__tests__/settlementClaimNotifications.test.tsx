@@ -7,6 +7,7 @@ import { queryKeys } from '../hooks/queryKeys';
 import { useNotifications, useUnreadCount } from '../hooks/useNotifications';
 import {
   useRejectPayment,
+  useRevertPayment,
   applyCommittedSettlement,
 } from '../hooks/useSettlements';
 import { notificationsApi, settlementsApi } from '../services/api';
@@ -23,7 +24,7 @@ import {
 
 jest.mock('../services/api', () => ({
   notificationsApi: { getNotifications: jest.fn(), getUnreadCount: jest.fn() },
-  settlementsApi: { rejectPayment: jest.fn() },
+  settlementsApi: { rejectPayment: jest.fn(), revertPayment: jest.fn() },
 }));
 jest.mock('../utils/toast', () => ({
   showToast: { info: jest.fn(), success: jest.fn(), fromError: jest.fn() },
@@ -327,4 +328,66 @@ it('WAK-13 never relabels an exact terminal withdrawn claim from a contradictory
     data: { claimStatus: 'withdrawn' },
   });
   expect(isCurrentPaymentClaim(patched.notifications[1], client)).toBe(true);
+});
+
+it('WAK13 reviewed reversal closes only committed exact nonnull claim, mismatch is not inferred', async () => {
+  client.setQueryData(queryKeys.notifications.all(), list(old, newer));
+  client.setQueryData(queryKeys.notifications.unreadCount, 2);
+  const reviewed = { ...claim, version: 5 };
+  const answer = {
+    success: true,
+    data: {
+      closedClaimId: 'claim-first',
+      settlement: {
+        tripId,
+        baseCurrency: 'INR',
+        isStale: false,
+        transactions: [
+          {
+            _id: 'txn-1',
+            from: 'alice',
+            to: 'bob',
+            amountBase: 270,
+            status: 'pending',
+            baseCurrency: 'INR',
+          },
+        ],
+      },
+    },
+  };
+  jest
+    .mocked(settlementsApi.revertPayment)
+    .mockResolvedValueOnce({
+      ...answer,
+      data: { ...answer.data, closedClaimId: 'claim-second' },
+    } as any);
+  const { result } = renderHook(() => useRevertPayment(), { wrapper });
+  await act(async () => {
+    await expect(result.current.mutateAsync(reviewed)).rejects.toThrow(
+      'Review',
+    );
+  });
+  expect(isCurrentPaymentClaim(old, client)).toBe(true);
+  expect(isCurrentPaymentClaim(newer, client)).toBe(true);
+  jest
+    .mocked(settlementsApi.revertPayment)
+    .mockResolvedValueOnce(answer as any);
+  await act(async () => {
+    await result.current.mutateAsync(reviewed);
+  });
+  expect(settlementsApi.revertPayment).toHaveBeenLastCalledWith(
+    tripId,
+    'txn-1',
+    { claimId: 'claim-first', version: 5 },
+    undefined,
+  );
+  const rows = client.getQueryData<any>(
+    queryKeys.notifications.all(),
+  ).notifications;
+  expect(rows[0]).toMatchObject({
+    isActionable: false,
+    data: { claimStatus: 'withdrawn' },
+  });
+  expect(isCurrentPaymentClaim(rows[1], client)).toBe(true);
+  expect(client.getQueryData(queryKeys.notifications.unreadCount)).toBe(1);
 });
