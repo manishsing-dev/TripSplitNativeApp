@@ -247,6 +247,7 @@ jest.mock('../repositories/trip.repository', () => ({
 const mockGetTripExpenses = jest.fn(async () => [] as any[]);
 jest.mock('../repositories/expense.repository', () => ({
   expenseRepository: {
+    hasFinancialConflict: jest.fn(async () => false),
     getDashboardExpenses: () => mockGetTripExpenses(),
   },
 }));

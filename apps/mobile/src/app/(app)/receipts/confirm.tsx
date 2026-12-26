@@ -1,5 +1,5 @@
 // src/app/(app)/receipts/confirm.tsx
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -21,7 +21,7 @@ import { GlassCard } from '../../../components/ui/GlassCard';
 import { Badge } from '../../../components/ui/Badge';
 import { useTheme } from '../../../providers/ThemeProvider';
 import { useAuthStore } from '../../../stores/auth.store';
-import { appAlert } from '../../../utils/dialog';
+import { appAlert, showConfirmDialog } from '../../../utils/dialog';
 import { haptics } from '../../../utils/haptics';
 import { getOcrService } from '../../../services/ocr';
 import { receiptParser } from '../../../utils/receiptParser';
@@ -29,6 +29,11 @@ import { ReceiptDraft } from '../../../utils/receiptParser/receiptParser.types';
 import { expenseRepository } from '../../../repositories/expense.repository';
 import { getLocalDatabase, LocalTrip, LocalTripMember } from '../../../db';
 import { toMinorUnits, toMajorUnits } from '../../../utils/money/money';
+import {
+  expenseStopReview,
+  expenseCurrencyExponent,
+} from '../../../utils/expenseFxReview';
+import { validateExpenseAmount } from '../../../utils/expenseFormValidation';
 import { receiptImageService } from '../../../services/image/receiptImageService';
 import {
   TactileReceiptCard,
@@ -51,9 +56,14 @@ export default function ReceiptConfirmScreen() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
-  const { imageUri, tripId: initialTripId } = useLocalSearchParams<{
+  const {
+    imageUri,
+    tripId: initialTripId,
+    stopId: initialStopId,
+  } = useLocalSearchParams<{
     imageUri: string;
     tripId?: string;
+    stopId?: string;
   }>();
   const { user } = useAuthStore();
 
@@ -88,6 +98,61 @@ export default function ReceiptConfirmScreen() {
   const [trips, setTrips] = useState<LocalTrip[]>([]);
   const [members, setMembers] = useState<LocalTripMember[]>([]);
   const [lineItems, setLineItems] = useState<ReceiptLineItem[]>([]);
+  const [selectedStopId, setSelectedStopId] = useState(initialStopId || '');
+  const selectedTrip = trips.find(t => t.id === selectedTripId);
+  const availableStops = useMemo(() => {
+    try {
+      const raw = JSON.parse(selectedTrip?.rawJson || '{}');
+      return Array.isArray(raw?.stops)
+        ? raw.stops.filter(
+            (stop: any) => !stop._localPlaceholder && (stop._id || stop.id),
+          )
+        : [];
+    } catch {
+      return [];
+    }
+  }, [selectedTrip]);
+  const selectedStop = availableStops.find(
+    (stop: any) => (stop._id || stop.id) === selectedStopId,
+  );
+  const receiptCurrency = selectedStop?.currency || '';
+  const baseCurrency = selectedTrip?.baseCurrency || '';
+  const reviewKey = JSON.stringify([
+    selectedTripId,
+    selectedStopId,
+    receiptCurrency,
+    baseCurrency,
+    selectedStop?.currentExchangeRate,
+  ]);
+  const [reviewedParity, setReviewedParity] = useState('');
+  const fxReview = expenseStopReview(
+    baseCurrency,
+    selectedStop,
+    reviewedParity === reviewKey,
+  );
+  const receiptCurrencyRef = useRef(receiptCurrency);
+  receiptCurrencyRef.current = receiptCurrency;
+  const lastInputCurrency = useRef('INR');
+  useEffect(() => {
+    setSelectedStopId(previous =>
+      availableStops.some((stop: any) => (stop._id || stop.id) === previous)
+        ? previous
+        : availableStops[0]?._id || availableStops[0]?.id || '',
+    );
+  }, [availableStops]);
+  useEffect(() => {
+    setReviewedParity('');
+  }, [reviewKey]);
+  useEffect(() => {
+    if (!receiptCurrency || receiptCurrency === lastInputCurrency.current)
+      return;
+    // OCR parser is INR-only. Never relabel scanned or manually entered
+    // nominal amounts when a different denomination is selected.
+    lastInputCurrency.current = receiptCurrency;
+    setTotalStr('');
+    setTaxStr('');
+    setLineItems([]);
+  }, [receiptCurrency]);
 
   // Duplicate detection state
   const [duplicateWarning, setDuplicateWarning] = useState<string | null>(null);
@@ -108,10 +173,18 @@ export default function ReceiptConfirmScreen() {
       ) {
         setMerchant(parsedDraft.merchantName);
       }
-      if (parsedDraft.totalMinor && parsedDraft.totalMinor > 0) {
+      if (
+        (!receiptCurrencyRef.current || receiptCurrencyRef.current === 'INR') &&
+        parsedDraft.totalMinor &&
+        parsedDraft.totalMinor > 0
+      ) {
         setTotalStr(toMajorUnits(parsedDraft.totalMinor, 'INR').toFixed(2));
       }
-      if (parsedDraft.taxMinor && parsedDraft.taxMinor > 0) {
+      if (
+        (!receiptCurrencyRef.current || receiptCurrencyRef.current === 'INR') &&
+        parsedDraft.taxMinor &&
+        parsedDraft.taxMinor > 0
+      ) {
         setTaxStr(toMajorUnits(parsedDraft.taxMinor, 'INR').toFixed(2));
       }
       if (parsedDraft.date) {
@@ -120,7 +193,11 @@ export default function ReceiptConfirmScreen() {
       if (parsedDraft.categorySuggestion) {
         setCategory(parsedDraft.categorySuggestion);
       }
-      if (parsedDraft.items && parsedDraft.items.length > 0) {
+      if (
+        (!receiptCurrencyRef.current || receiptCurrencyRef.current === 'INR') &&
+        parsedDraft.items &&
+        parsedDraft.items.length > 0
+      ) {
         setLineItems(
           parsedDraft.items.map((it, idx) => ({
             id: `item_${idx}`,
@@ -238,7 +315,7 @@ export default function ReceiptConfirmScreen() {
       .then(existing => {
         if (existing) {
           setDuplicateWarning(
-            `A matching receipt was already added on ${new Date(existing.date).toLocaleDateString()} (₹${(existing.amountMinor / 100).toFixed(2)} - ${existing.title}).`,
+            `A matching receipt was already added on ${new Date(existing.date).toLocaleDateString()} (${expenseCurrencyExponent(existing.currency) === null ? 'Amount unavailable' : existing.currency + ' ' + toMajorUnits(existing.amountMinor, existing.currency)} - ${existing.title}).`,
           );
         } else {
           setDuplicateWarning(null);
@@ -253,14 +330,39 @@ export default function ReceiptConfirmScreen() {
       return;
     }
 
-    const numericTotal = parseFloat(totalStr);
-    if (isNaN(numericTotal) || numericTotal <= 0) {
+    if (!fxReview || !selectedStop) {
+      if (
+        receiptCurrency &&
+        baseCurrency &&
+        receiptCurrency !== baseCurrency &&
+        selectedStop?.currentExchangeRate === 1 &&
+        expenseStopReview(baseCurrency, selectedStop, true)
+      ) {
+        showConfirmDialog({
+          title: 'Review the stored 1:1 rate',
+          message: `Confirm only if you verified 1 ${receiptCurrency} = 1 ${baseCurrency} for this receipt. Otherwise update the stop rate.`,
+          cancelLabel: 'Cancel',
+          confirmLabel: 'I verified this rate',
+          onConfirm: () => setReviewedParity(reviewKey),
+        });
+      } else {
+        appAlert(
+          'Stop rate unavailable',
+          'Select a real stop and review its currency and exchange rate.',
+        );
+      }
+      return;
+    }
+    const amountCheck = validateExpenseAmount(totalStr, receiptCurrency);
+    if (!amountCheck.valid) {
       appAlert(
-        'Invalid Amount',
-        'Please enter a valid expense total amount greater than ₹0.',
+        amountCheck.title || 'Invalid Amount',
+        amountCheck.message ||
+          'Enter the actual receipt amount in the selected stop currency.',
       );
       return;
     }
+    const numericTotal = amountCheck.value;
 
     try {
       setIsSaving(true);
@@ -271,12 +373,12 @@ export default function ReceiptConfirmScreen() {
 
       await expenseRepository.createExpenseLocally({
         tripId: selectedTripId,
+        stopId: selectedStopId,
         title: merchant.trim() || 'Receipt Expense',
         category,
         amountLocal: numericTotal,
-        currency: 'INR',
-        baseCurrency: 'INR',
-        exchangeRateUsed: 1,
+        currency: fxReview.localCurrency,
+        expectedStopRate: fxReview,
         paidBy: selectedPayerId || user?._id || 'user_me',
         paidByName: payerName,
         date: dateStr
@@ -809,7 +911,7 @@ export default function ReceiptConfirmScreen() {
                 items={lineItems}
                 taxAmount={parseFloat(taxStr) || 0}
                 totalAmount={parseFloat(totalStr) || 0}
-                currency="INR"
+                currency={receiptCurrency || 'INR'}
                 members={members.map(m => ({
                   id: m.userId,
                   name: m.displayName || 'Member',
@@ -880,7 +982,7 @@ export default function ReceiptConfirmScreen() {
                         { color: theme.colors.textSecondary },
                       ]}
                     >
-                      Total Amount (₹)
+                      Total Amount ({receiptCurrency || 'select a stop'})
                     </Text>
                     <View style={styles.currencyInputWrap}>
                       <Text
@@ -889,7 +991,7 @@ export default function ReceiptConfirmScreen() {
                           { color: theme.colors.textSecondary },
                         ]}
                       >
-                        ₹
+                        {receiptCurrency || '—'}
                       </Text>
                       <TextInput
                         style={[
@@ -917,7 +1019,7 @@ export default function ReceiptConfirmScreen() {
                         { color: theme.colors.textSecondary },
                       ]}
                     >
-                      Tax / GST Included (₹)
+                      Tax / GST Included ({receiptCurrency || 'select a stop'})
                     </Text>
                     <View style={styles.currencyInputWrap}>
                       <Text
@@ -926,7 +1028,7 @@ export default function ReceiptConfirmScreen() {
                           { color: theme.colors.textSecondary },
                         ]}
                       >
-                        ₹
+                        {receiptCurrency || '—'}
                       </Text>
                       <TextInput
                         style={[
@@ -1077,6 +1179,66 @@ export default function ReceiptConfirmScreen() {
                   </ScrollView>
                 </View>
 
+                <View style={styles.fieldGroup}>
+                  <Text
+                    style={[
+                      styles.fieldLabel,
+                      { color: theme.colors.textSecondary },
+                    ]}
+                  >
+                    Receipt location and currency
+                  </Text>
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    style={styles.pillRow}
+                  >
+                    {availableStops.map((stop: any) => {
+                      const id = stop._id || stop.id;
+                      const active = id === selectedStopId;
+                      return (
+                        <Pressable
+                          key={id}
+                          accessibilityRole="button"
+                          onPress={() => setSelectedStopId(id)}
+                          style={[
+                            styles.tripPill,
+                            {
+                              backgroundColor: active
+                                ? theme.colors.primary
+                                : theme.colors.surface,
+                              borderColor: active
+                                ? theme.colors.primary
+                                : theme.colors.borderLight,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.pillText,
+                              {
+                                color: active
+                                  ? '#FFF'
+                                  : theme.colors.textSecondary,
+                              },
+                            ]}
+                          >
+                            {stop.name || stop.title || 'Stop'} ·{' '}
+                            {stop.currency || 'Currency unavailable'}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </ScrollView>
+                  <Text
+                    style={{ color: theme.colors.textSecondary, fontSize: 12 }}
+                  >
+                    {receiptCurrency && receiptCurrency !== 'INR'
+                      ? `Scanner supports INR receipts. Enter the actual amount manually in ${receiptCurrency}; no nominal conversion is assumed.`
+                      : 'Confirm the receipt denomination and selected stop before saving.'}
+                  </Text>
+                </View>
+
                 {/* Paid By Selection */}
                 {members.length > 0 && (
                   <View style={styles.fieldGroup}>
@@ -1225,7 +1387,7 @@ export default function ReceiptConfirmScreen() {
                         { color: theme.colors.accentOn },
                       ]}
                     >
-                      {`Add ₹${parseFloat(totalStr || '0').toFixed(0)} & Split with Trip`}
+                      {`Add ${receiptCurrency || ''} ${totalStr || '0'} & Split with Trip`}
                     </Text>
                   </>
                 )}

@@ -1,5 +1,6 @@
 import { calculateSplits } from '@tripsplit/domain';
 import { getCurrencyConfig as getMoneyCurrencyConfig } from './money/money';
+import { validatedExpenseFx } from './expenseFxReview';
 import type { IExpenseLocation } from '../types/expense.types';
 import {
   isValidShareWeight,
@@ -62,6 +63,10 @@ export function previewExpense(
   currency: string,
   baseCurrency: string,
 ) {
+  if (
+    !validatedExpenseFx({ localCurrency: currency, baseCurrency, exchangeRate })
+  )
+    return [];
   const amount = Number(formData.amountLocal);
   if (!Number.isFinite(amount) || amount <= 0 || amount > 1e12) return [];
   if (

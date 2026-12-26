@@ -37,7 +37,10 @@ jest.mock('../repositories/trip.repository', () => ({
   },
 }));
 jest.mock('../repositories/expense.repository', () => ({
-  expenseRepository: { getDashboardExpenses: jest.fn() },
+  expenseRepository: {
+    hasFinancialConflict: jest.fn(async () => false),
+    getDashboardExpenses: jest.fn(),
+  },
 }));
 jest.mock('../stores/auth.store', () => ({
   useAuthStore: {
@@ -397,4 +400,38 @@ it('IMP-17 raw cached row of unknown historical exponent is unavailable, not INR
   await waitFor(() => expect(summary.result.current.isError).toBe(true));
   expect(detail.result.current.data).toBeUndefined();
   expect(summary.result.current.data).toBeUndefined();
+});
+
+it('does not present tainted optimistic trip rollup when a financial conflict remains', async () => {
+  jest.mocked(expenseRepository.hasFinancialConflict).mockResolvedValue(true);
+  const row = {
+    id: 'trip-a',
+    title: 'Synthetic',
+    baseCurrency: 'KWD',
+    status: 'active',
+    totalSpentMinor: 1234,
+    totalBudgetMinor: 5000,
+  };
+  jest.mocked(tripRepository.getLocalTripById).mockResolvedValue(row as any);
+  jest.mocked(tripRepository.getLocalTrips).mockResolvedValue([row] as any);
+  jest
+    .mocked(tripsApi.getTrip)
+    .mockRejectedValueOnce({ code: 'NETWORK_OFFLINE' });
+  jest
+    .mocked(tripsApi.getTripSummary)
+    .mockRejectedValueOnce({ code: 'NETWORK_OFFLINE' });
+  jest
+    .mocked(tripsApi.getMyTrips)
+    .mockRejectedValueOnce({ code: 'NETWORK_OFFLINE' });
+  const detail = renderHook(() => useTrip('trip-a'), { wrapper });
+  const summary = renderHook(() => useTripSummary('trip-a'), { wrapper });
+  const list = renderHook(() => useMyTrips(), { wrapper });
+  await waitFor(() => expect(detail.result.current.isError).toBe(true));
+  await waitFor(() => expect(summary.result.current.isError).toBe(true));
+  await waitFor(() => expect(list.result.current.isSuccess).toBe(true));
+  expect(list.result.current.data?.pages[0]?.trips[0]).toMatchObject({
+    title: 'Synthetic',
+    totalSpentBase: null,
+    financialReviewRequired: true,
+  });
 });

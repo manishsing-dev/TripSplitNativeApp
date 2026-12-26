@@ -1,4 +1,10 @@
 import {
+  historicalExpenseFx,
+  expenseCurrencyExponent,
+  reviewedBaseMinor,
+} from '../../../../utils/expenseFxReview';
+import { exactMinorV1 } from '../../../../utils/money/exactExpenseV1';
+import {
   previewExpense,
   CATEGORIES,
   SPLIT_METHODS,
@@ -90,6 +96,7 @@ export default function AddExpenseScreen() {
   const [isCapturingLocation, setIsCapturingLocation] = useState(false);
   const hasHydratedRef = React.useRef<string | null>(null);
   const hasUserEditedRef = React.useRef(false);
+  const changedFinancial = React.useRef(new Set<string>());
   const isLoading = isPending || isSubmitting || isLoadingExpense;
 
   const activeMembers = useMemo(
@@ -219,9 +226,52 @@ export default function AddExpenseScreen() {
   const backBtnScale = useSharedValue(1);
 
   const selectedStop = stops.find((s: any) => s._id === formData.stopId);
-  const currency = selectedStop?.currency || 'INR';
-  const baseCurrency = trip?.baseCurrency || 'INR';
-  const exchangeRate = selectedStop?.currentExchangeRate || 1;
+  const currency = expenseToEdit?.localCurrency || '';
+  const baseCurrency = expenseToEdit?.baseCurrency || '';
+  const historicalRate = historicalExpenseFx(
+    currency,
+    baseCurrency,
+    expenseToEdit?.exchangeRateUsed,
+  );
+  const exchangeRate = historicalRate?.exchangeRate ?? NaN;
+  const amountChanged =
+    changedFinancial.current.has('amountLocal') &&
+    Number(formData.amountLocal) !== expenseToEdit?.amountLocal;
+  const splitChanged =
+    changedFinancial.current.has('splitData') ||
+    changedFinancial.current.has('splitMethod');
+  const payerChanged = changedFinancial.current.has('paidBy');
+  const financialEdit = amountChanged || splitChanged || payerChanged;
+  const basePreview = (() => {
+    if (
+      !amountChanged &&
+      typeof expenseToEdit?.amountBase === 'number' &&
+      Number.isFinite(expenseToEdit.amountBase)
+    )
+      return expenseToEdit.amountBase;
+    if (!historicalRate) return null;
+    const amount = exactMinorV1(
+      Number(formData.amountLocal),
+      expenseCurrencyExponent(currency)!,
+    );
+    if (!amount) return null;
+    try {
+      return (
+        reviewedBaseMinor(amount, historicalRate) /
+        10 ** expenseCurrencyExponent(baseCurrency)!
+      );
+    } catch {
+      return null;
+    }
+  })();
+  const requireHistoricalReview = () => {
+    if (!financialEdit || historicalRate) return true;
+    showToast.warning(
+      'Historical conversion unavailable',
+      'You can edit non-monetary details, but the original currency or rate cannot be safely repriced.',
+    );
+    return false;
+  };
 
   // Dynamic font size — shrinks as the number gets longer
   const amountFontSize = useMemo(() => {
@@ -246,6 +296,8 @@ export default function AddExpenseScreen() {
 
   const handleUpdate = (field: keyof ExpenseFormData, value: any) => {
     hasUserEditedRef.current = true;
+    if (['amountLocal', 'paidBy', 'splitData', 'splitMethod'].includes(field))
+      changedFinancial.current.add(field);
     haptics.light();
     setFormData(prev => ({ ...prev, [field]: value }));
   };
@@ -262,6 +314,7 @@ export default function AddExpenseScreen() {
 
   const handlePercentageChange = (userId: string, percentageInput: string) => {
     hasUserEditedRef.current = true;
+    changedFinancial.current.add('splitData');
     const members =
       formData.splitData.members ||
       activeMembers.map((m: any) => ({
@@ -286,6 +339,7 @@ export default function AddExpenseScreen() {
 
   const handleExactChange = (userId: string, amountLocal: number) => {
     hasUserEditedRef.current = true;
+    changedFinancial.current.add('splitData');
     const safeVal = Math.max(0, Number.isFinite(amountLocal) ? amountLocal : 0);
     const members =
       formData.splitData.members ||
@@ -305,6 +359,7 @@ export default function AddExpenseScreen() {
 
   const handleSharesChange = (userId: string, shares: number) => {
     hasUserEditedRef.current = true;
+    changedFinancial.current.add('splitData');
     const members =
       formData.splitData.members ||
       activeMembers.map((m: any) => ({
@@ -352,26 +407,21 @@ export default function AddExpenseScreen() {
         );
         return;
       }
-      const amountCheck = validateExpenseAmount(formData.amountLocal, currency);
-      if (!amountCheck.valid) {
-        showToast.warning(
-          amountCheck.title || 'Invalid Amount',
-          amountCheck.message || 'Please enter a valid expense amount.',
+      if (!expenseToEdit || !requireHistoricalReview()) return;
+      if (financialEdit) {
+        const amountCheck = validateExpenseAmount(
+          formData.amountLocal,
+          currency,
         );
-        return;
+        if (!amountCheck.valid) {
+          showToast.warning(
+            amountCheck.title || 'Invalid Amount',
+            amountCheck.message || 'Please enter a valid expense amount.',
+          );
+          return;
+        }
       }
-      if (stops.length === 0) {
-        showToast.warning(
-          'No Stops Found',
-          'This trip has no stops. Every expense must belong to a location/stop.',
-        );
-        return;
-      }
-      if (!formData.stopId) {
-        showToast.warning('No Stop Selected', 'Please select a location/stop.');
-        return;
-      }
-    } else if (currentStep === 1) {
+    } else if (currentStep === 1 && financialEdit) {
       const amount = parseFloat(formData.amountLocal) || 0;
       const splitCheck = validateAndBuildSplitPayload({
         currency,
@@ -401,27 +451,34 @@ export default function AddExpenseScreen() {
       return;
     }
 
-    const amountCheck = validateExpenseAmount(formData.amountLocal, currency);
-    if (!amountCheck.valid) {
-      showToast.warning(
-        amountCheck.title || 'Invalid Amount',
-        amountCheck.message || 'Please enter a valid expense amount.',
-      );
-      return;
+    if (!expenseToEdit || !requireHistoricalReview()) return;
+    let updatedFinancial: Record<string, unknown> = {};
+    if (financialEdit) {
+      const amountCheck = validateExpenseAmount(formData.amountLocal, currency);
+      if (!amountCheck.valid) {
+        showToast.warning(
+          amountCheck.title || 'Invalid Amount',
+          amountCheck.message || 'Please enter a valid expense amount.',
+        );
+        return;
+      }
+      const splitCheck = validateAndBuildSplitPayload({
+        currency,
+        splitMethod: formData.splitMethod,
+        amountLocal: amountCheck.value,
+        memberIds: formData.splitData?.memberIds,
+        members: formData.splitData?.members,
+      });
+      if (!splitCheck.valid) {
+        showToast.warning(splitCheck.title, splitCheck.message);
+        return;
+      }
+      updatedFinancial = {
+        ...(amountChanged ? { amountLocal: amountCheck.value } : {}),
+        ...(payerChanged ? { paidBy: formData.paidBy } : {}),
+        ...(amountChanged || splitChanged ? { split: splitCheck.split } : {}),
+      };
     }
-
-    const splitCheck = validateAndBuildSplitPayload({
-      currency,
-      splitMethod: formData.splitMethod,
-      amountLocal: amountCheck.value,
-      memberIds: formData.splitData?.memberIds,
-      members: formData.splitData?.members,
-    });
-    if (!splitCheck.valid) {
-      showToast.warning(splitCheck.title, splitCheck.message);
-      return;
-    }
-
     setIsSubmitting(true);
 
     // Preserve existing or user-edited location cleanly; do not overwrite with GPS on submit
@@ -429,12 +486,10 @@ export default function AddExpenseScreen() {
       tripId,
       title: trimmedTitle,
       category: formData.category,
-      amountLocal: amountCheck.value,
-      paidBy: formData.paidBy,
+      ...updatedFinancial,
       date: formData.date.toISOString(),
       notes: formData.notes || undefined,
       location: formData.location,
-      split: splitCheck.split,
     };
 
     updateExpense(
@@ -596,11 +651,9 @@ export default function AddExpenseScreen() {
                         { color: theme.colors.textSecondary },
                       ]}
                     >
-                      ≈ {baseCurrency === 'INR' ? '₹' : ''}
-                      {(
-                        parseFloat(formData.amountLocal) * exchangeRate
-                      ).toLocaleString()}{' '}
-                      {baseCurrency}
+                      {basePreview === null
+                        ? 'Original conversion unavailable'
+                        : `${amountChanged ? '≈ ' : 'Original '}${basePreview.toLocaleString()} ${baseCurrency}`}
                     </Text>
                   ) : (
                     <Text style={styles.heroConversion}> </Text>
@@ -686,7 +739,8 @@ export default function AddExpenseScreen() {
                                       backgroundColor: theme.colors.primaryBg,
                                     } as any),
                                 ]}
-                                onPress={() => handleUpdate('stopId', stop._id)}
+                                disabled={!isActive}
+                                onPress={() => {}}
                               >
                                 <Text style={styles.pillEmoji}>
                                   {stop.emoji || '📍'}
@@ -1576,11 +1630,9 @@ export default function AddExpenseScreen() {
                           { color: theme.colors.textTertiary },
                         ]}
                       >
-                        ≈{' '}
-                        {(
-                          parseFloat(formData.amountLocal) * exchangeRate
-                        ).toLocaleString()}{' '}
-                        {baseCurrency}
+                        {basePreview === null
+                          ? 'Original conversion unavailable'
+                          : `${amountChanged ? '≈ ' : 'Original '}${basePreview.toLocaleString()} ${baseCurrency}`}
                       </Text>
                     )}
                   </View>

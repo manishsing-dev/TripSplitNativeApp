@@ -25,6 +25,17 @@ import {
 } from '../utils/money/money';
 import { IExpense, ISplit } from '../types/expense.types';
 import { verifiedSnapshotMinor } from '../utils/money/verifiedSnapshotMoney';
+import {
+  type ExpectedStopRate,
+  validatedExpenseFx,
+  expenseStopReview,
+  sameExpenseFx,
+  expenseCurrencyExponent,
+  reviewedBaseMinor,
+  historicalExpenseFx,
+  expenseRateReviewError,
+  expenseRateReviewCode,
+} from '../utils/expenseFxReview';
 
 export interface ReceiptMetadataPayload {
   receiptHash?: string;
@@ -44,6 +55,7 @@ export interface CreateExpensePayload {
   currency?: string;
   baseCurrency?: string;
   exchangeRateUsed?: number;
+  expectedStopRate?: ExpectedStopRate;
   paidBy: string;
   paidByName?: string;
   date: string;
@@ -72,6 +84,27 @@ function parseJsonSafe<T>(raw?: string): T | undefined {
   } catch {
     return undefined;
   }
+}
+
+function cachedMonetarySnapshot(
+  local: LocalExpense,
+): Partial<IExpense> | undefined {
+  const raw = parseJsonSafe<
+    Partial<IExpense> & { _localMetadataOnly?: boolean }
+  >(local.rawJson);
+  if (
+    !raw ||
+    (local.syncStatus !== 'SYNCED' && raw._localMetadataOnly !== true)
+  )
+    return undefined;
+  if (
+    raw._id !== local.id ||
+    raw.tripId !== local.tripId ||
+    raw.localCurrency !== local.currency ||
+    raw.baseCurrency !== local.baseCurrency
+  )
+    return undefined;
+  return raw;
 }
 
 export class ExpenseRepository {
@@ -265,18 +298,9 @@ export class ExpenseRepository {
   private mapToIExpense(local: LocalExpense, splits: LocalSplit[]): IExpense {
     const currency = local.currency || 'INR';
     const baseCurrency = local.baseCurrency || 'INR';
-    const raw =
-      local.syncStatus === 'SYNCED'
-        ? parseJsonSafe<Partial<IExpense>>(local.rawJson)
-        : undefined;
-    // Only use an attached authoritative server snapshot for the matching
-    // record and explicit currency. Never rewrite storage or pending edits.
-    const snapshot =
-      raw &&
-      (!raw._id || raw._id === local.id) &&
-      (!raw.tripId || raw.tripId === local.tripId)
-        ? raw
-        : undefined;
+    // Server major amounts remain authoritative for a metadata-only edit;
+    // any monetary edit invalidates that snapshot without rewriting old rows.
+    const snapshot = cachedMonetarySnapshot(local);
     const syncedAmount = verifiedSnapshotMinor(
       snapshot?.amountLocal,
       snapshot?.localCurrency,
@@ -329,7 +353,7 @@ export class ExpenseRepository {
           : toMajorUnits(local.amountBaseMinor, baseCurrency),
       localCurrency: currency,
       baseCurrency: baseCurrency,
-      exchangeRateUsed: local.exchangeRateUsed || 1,
+      exchangeRateUsed: local.exchangeRateUsed,
       paidBy: local.paidBy,
       paidByName: local.paidByName,
       splitMethod: local.splitMethod as any,
@@ -350,9 +374,33 @@ export class ExpenseRepository {
     };
   }
 
+  /** Optimistic local rollups cannot prove a financial total while a
+   * conflict draft remains. Retain both the draft and its receipt. */
+  async hasFinancialConflict(
+    tripId: string,
+    snapshot?: LocalExpense[],
+  ): Promise<boolean> {
+    const epoch = getSessionEpoch();
+    const rows = snapshot ?? (await this.db.getExpenses(tripId));
+    assertSessionEpoch(epoch);
+    if (rows.some(row => row.syncStatus === 'CONFLICT')) return true;
+    const conflicts = await this.db.getConflictSyncQueue();
+    assertSessionEpoch(epoch);
+    return conflicts.some(
+      item => item.entityType === 'expense' && item.parentId === tripId,
+    );
+  }
+
   async getDashboardExpenses(tripId: string, owners: ReadonlySet<string>) {
     const epoch = getSessionEpoch();
     const rows = await this.db.getExpenses(tripId);
+    assertSessionEpoch(epoch);
+    if (await this.hasFinancialConflict(tripId, rows))
+      throw Object.assign(
+        new Error('Cached financial report requires review'),
+        { statusCode: 409 },
+      );
+    assertSessionEpoch(epoch);
     const results: Array<
       IExpense & { reportAmount: number; reportCurrency: string }
     > = [];
@@ -361,16 +409,7 @@ export class ExpenseRepository {
       if (epoch !== getSessionEpoch())
         throw new Error('Dashboard account changed');
       // Pull stores embedded splits in rawJson. Pending edits use local split rows.
-      const raw =
-        row.syncStatus === 'SYNCED'
-          ? parseJsonSafe<Partial<IExpense>>(row.rawJson)
-          : undefined;
-      const snapshot =
-        raw &&
-        (!raw._id || raw._id === row.id) &&
-        (!raw.tripId || raw.tripId === row.tripId)
-          ? raw
-          : undefined;
+      const snapshot = cachedMonetarySnapshot(row);
       const embedded = snapshot?.splits;
       const payer = owners.has(row.paidBy);
       const local =
@@ -544,6 +583,7 @@ export class ExpenseRepository {
     data: CreateExpensePayload,
     autoSync: boolean = true,
   ): Promise<IExpense> {
+    const epoch = getSessionEpoch();
     const trimmedTitle =
       typeof data.title === 'string' ? data.title.trim() : '';
     if (!trimmedTitle) {
@@ -561,36 +601,45 @@ export class ExpenseRepository {
     const clientOperationId = generateUUID();
     const now = new Date().toISOString();
 
-    // Determine target trip
-    let tripId = data.tripId;
-    if (!tripId) {
-      const trips = await this.db.getTrips();
-      const activeTrip = trips.find(t => t.status === 'active') || trips[0];
-      tripId = activeTrip?.id || '';
-    }
-
-    const trip = tripId ? await this.db.getTripById(tripId) : null;
-    const currency = data.currency || trip?.baseCurrency || 'INR';
-    const baseCurrency = data.baseCurrency || trip?.baseCurrency || currency;
-    const exchangeRate = data.exchangeRateUsed || 1;
-
-    // Convert total amounts to integer minor units safely (zero floating point arithmetic)
+    // The explicit review is shared by the local journal and the server
+    // request. Never invent a stop, denomination or conversion from trip defaults.
+    const tripId = data.tripId;
+    const stopId = data.stopId;
+    const review = validatedExpenseFx(data.expectedStopRate);
     if (
-      data.split?.method === 'exact' &&
-      exactMinorV1(data.amountLocal, getCurrencyConfig(currency).decimals) ===
-        null
-    ) {
-      throw new Error('Invalid expense precision for ' + currency);
-    }
-    const amountMinor = toMinorUnits(data.amountLocal, currency);
-    const amountBaseMinor = Math.round(
-      (toMajorUnits(amountMinor, currency) * exchangeRate + Number.EPSILON) *
-        10 ** getCurrencyConfig(baseCurrency).decimals,
+      !tripId ||
+      !stopId ||
+      !review ||
+      data.currency !== review.localCurrency ||
+      data.baseCurrency !== undefined ||
+      data.exchangeRateUsed !== undefined
+    )
+      throw expenseRateReviewError();
+    const trip = await this.db.getTripById(tripId);
+    assertSessionEpoch(epoch);
+    const parsed = parseJsonSafe<{ stops?: any[] }>(trip?.rawJson);
+    const stop = Array.isArray(parsed?.stops)
+      ? parsed.stops.find(s => s._id === stopId || s.id === stopId)
+      : undefined;
+    const current = expenseStopReview(trip?.baseCurrency, stop, true);
+    if (!trip || !current || !sameExpenseFx(review, current))
+      throw expenseRateReviewError();
+    const currency = review.localCurrency;
+    const baseCurrency = review.baseCurrency;
+    const exchangeRate = review.exchangeRate;
+
+    const amountMinor = exactMinorV1(
+      data.amountLocal,
+      expenseCurrencyExponent(currency)!,
     );
+    if (amountMinor === null || amountMinor <= 0)
+      throw new Error('Invalid expense precision for ' + currency);
+    const amountBaseMinor = reviewedBaseMinor(amountMinor, review);
 
     // Calculate splits with exact zero-remainder allocation
     const splitMethod = data.split?.method || 'equal';
-    const members = tripId ? await this.db.getTripMembers(tripId) : [];
+    const members = await this.db.getTripMembers(tripId);
+    assertSessionEpoch(epoch);
     const payerMember = members.find(m => m.userId === data.paidBy);
     const paidByName = data.paidByName || payerMember?.displayName || 'Me';
 
@@ -610,7 +659,7 @@ export class ExpenseRepository {
       id: expenseId,
       clientOperationId,
       tripId,
-      stopId: data.stopId || '',
+      stopId,
       title: trimmedTitle,
       category: data.category,
       amountMinor,
@@ -645,6 +694,7 @@ export class ExpenseRepository {
 
     // 1. Write to local database
     await this.db.saveExpense(localExpense, localSplits);
+    assertSessionEpoch(epoch);
     if (__DEV__) {
       console.log('[SYNC:EXPENSE_LOCAL_SAVE]', {
         expenseId,
@@ -662,6 +712,7 @@ export class ExpenseRepository {
         totalSpentMinor: updatedTotalSpent,
         updatedAt: now,
       });
+      assertSessionEpoch(epoch);
     }
 
     // 3. Update member balances locally
@@ -686,6 +737,7 @@ export class ExpenseRepository {
         };
       });
       await this.db.saveTripMembers(tripId, updatedMembers);
+      assertSessionEpoch(epoch);
     }
 
     // Clean payload for server creation: omit client UUID _id and internal minor units
@@ -699,8 +751,7 @@ export class ExpenseRepository {
           category: data.category,
           amountLocal: data.amountLocal,
           currency,
-          baseCurrency,
-          exchangeRateUsed: exchangeRate,
+          expectedStopRate: review,
           paidBy: data.paidBy,
           paidByName,
           date: data.date,
@@ -721,6 +772,7 @@ export class ExpenseRepository {
       queuePayload,
       tripId,
     );
+    assertSessionEpoch(epoch);
 
     if (__DEV__) {
       console.log('[SYNC:EXPENSE_QUEUE_INSERTED]', {
@@ -734,6 +786,7 @@ export class ExpenseRepository {
     await getWidgetService()
       .updateAllWidgets()
       .catch(() => {});
+    assertSessionEpoch(epoch);
 
     // 6. Trigger background sync only if autoSync is enabled
     if (autoSync) {
@@ -794,6 +847,32 @@ export class ExpenseRepository {
     await getWidgetService()
       .updateAllWidgets()
       .catch(() => {});
+  }
+
+  /** Preserve a reviewed expense draft and exact operation receipt on a
+   * verified server rate conflict. Do not queue an automatic reprice. */
+  async flagExpenseRateConflict(
+    expenseId: string,
+    clientOperationId: string,
+  ): Promise<void> {
+    const epoch = getSessionEpoch();
+    const items = await this.db.getPendingSyncQueue(true);
+    assertSessionEpoch(epoch);
+    const conflicts = await this.db.getConflictSyncQueue();
+    assertSessionEpoch(epoch);
+    const item = [...items, ...conflicts].find(
+      op =>
+        op.entityId === expenseId && op.clientOperationId === clientOperationId,
+    );
+    if (!item) throw new Error('Expense review receipt unavailable');
+    await syncQueue.markConflict(
+      item.id,
+      expenseRateReviewCode +
+        ': Review the current stop rate and save a new reviewed expense.',
+    );
+    assertSessionEpoch(epoch);
+    await this.db.updateExpense(expenseId, { syncStatus: 'CONFLICT' });
+    assertSessionEpoch(epoch);
   }
 
   /**
@@ -884,6 +963,14 @@ export class ExpenseRepository {
   ): Promise<{
     previousSnapshot: { expense: LocalExpense; splits: LocalSplit[] } | null;
   }> {
+    const epoch = getSessionEpoch();
+    if (
+      updates.expectedStopRate !== undefined ||
+      updates.currency !== undefined ||
+      updates.baseCurrency !== undefined ||
+      updates.exchangeRateUsed !== undefined
+    )
+      throw expenseRateReviewError();
     if (updates.title !== undefined && !String(updates.title).trim()) {
       throw new Error('Expense title cannot be empty');
     }
@@ -897,7 +984,14 @@ export class ExpenseRepository {
     }
 
     const existing = await this.db.getExpenseById(expenseId);
+    assertSessionEpoch(epoch);
     if (!existing) {
+      if (
+        updates.amountLocal !== undefined ||
+        updates.split !== undefined ||
+        updates.paidBy !== undefined
+      )
+        throw expenseRateReviewError();
       if (options.enqueueSync !== false) {
         const clientOperationId = generateUUID();
         await syncQueue.enqueue(
@@ -918,6 +1012,7 @@ export class ExpenseRepository {
     }
 
     const existingSplits = await this.db.getExpenseSplits(expenseId);
+    assertSessionEpoch(epoch);
     const previousSnapshot = {
       expense: { ...existing },
       splits: existingSplits.map(s => ({ ...s })),
@@ -925,34 +1020,68 @@ export class ExpenseRepository {
 
     const clientOperationId = generateUUID();
     const now = new Date().toISOString();
-    const currency = existing.currency || 'INR';
-    const exchangeRate = existing.exchangeRateUsed || 1;
-    if (
-      (updates.split?.method ?? existing.splitMethod) === 'exact' &&
-      updates.amountLocal !== undefined &&
-      exactMinorV1(
-        updates.amountLocal,
-        getCurrencyConfig(currency).decimals,
-      ) === null
-    ) {
-      throw new Error('Invalid expense precision for ' + currency);
+    const currency = existing.currency;
+    const exchangeRate = existing.exchangeRateUsed;
+    if (updates.stopId !== undefined && updates.stopId !== existing.stopId)
+      throw expenseRateReviewError();
+    const financialEdit =
+      updates.amountLocal !== undefined ||
+      updates.split !== undefined ||
+      updates.paidBy !== undefined;
+    const historical = historicalExpenseFx(
+      currency,
+      existing.baseCurrency,
+      exchangeRate,
+    );
+    if (financialEdit && !historical) throw expenseRateReviewError();
+    const priorVerified = cachedMonetarySnapshot(existing);
+    if (financialEdit && priorVerified) {
+      const source = verifiedSnapshotMinor(
+        priorVerified.amountLocal,
+        priorVerified.localCurrency,
+      );
+      const base = verifiedSnapshotMinor(
+        priorVerified.amountBase,
+        priorVerified.baseCurrency,
+      );
+      if (
+        !source ||
+        !base ||
+        source.minor !== existing.amountMinor ||
+        base.minor !== existing.amountBaseMinor ||
+        priorVerified.exchangeRateUsed !== existing.exchangeRateUsed
+      )
+        throw expenseRateReviewError();
     }
-    const newAmountMinor =
-      updates.amountLocal !== undefined
-        ? toMinorUnits(updates.amountLocal, currency)
-        : existing.amountMinor;
-    const newAmountBaseMinor =
-      updates.amountLocal !== undefined
-        ? Math.round(
-            (toMajorUnits(newAmountMinor, currency) * exchangeRate +
-              Number.EPSILON) *
-              10 **
-                getCurrencyConfig(existing.baseCurrency || currency).decimals,
-          )
-        : existing.amountBaseMinor;
+    if (
+      financialEdit &&
+      (!Number.isSafeInteger(existing.amountMinor) ||
+        existing.amountMinor <= 0 ||
+        !Number.isSafeInteger(existing.amountBaseMinor) ||
+        existing.amountBaseMinor < 0)
+    )
+      throw expenseRateReviewError();
+    let newAmountMinor = existing.amountMinor;
+    let newAmountBaseMinor = existing.amountBaseMinor;
+    if (updates.amountLocal !== undefined && historical) {
+      if (
+        reviewedBaseMinor(existing.amountMinor, historical) !==
+        existing.amountBaseMinor
+      )
+        throw expenseRateReviewError();
+      const minor = exactMinorV1(
+        updates.amountLocal,
+        expenseCurrencyExponent(currency)!,
+      );
+      if (minor === null || minor <= 0)
+        throw new Error('Invalid expense precision for ' + currency);
+      newAmountMinor = minor;
+      newAmountBaseMinor = reviewedBaseMinor(minor, historical);
+    }
     const members = existing.tripId
       ? await this.db.getTripMembers(existing.tripId)
       : [];
+    assertSessionEpoch(epoch);
     const newPaidBy = updates.paidBy ?? existing.paidBy;
     const payerMember = members.find(m => m.userId === newPaidBy);
     const newPaidByName =
@@ -966,6 +1095,21 @@ export class ExpenseRepository {
       syncStatus: 'PENDING',
       updatedAt: now,
     };
+
+    const snapshotJson = parseJsonSafe<Record<string, unknown>>(
+      existing.rawJson,
+    );
+    if (snapshotJson) {
+      if (!financialEdit && priorVerified) {
+        localUpdates.rawJson = JSON.stringify({
+          ...snapshotJson,
+          _localMetadataOnly: true,
+        });
+      } else if (snapshotJson._localMetadataOnly !== undefined) {
+        const { _localMetadataOnly, ...withoutMarker } = snapshotJson;
+        localUpdates.rawJson = JSON.stringify(withoutMarker);
+      }
+    }
 
     if (updates.title !== undefined) {
       localUpdates.title = updates.title.trim();
@@ -995,11 +1139,7 @@ export class ExpenseRepository {
     }
 
     let updatedSplits: LocalSplit[] | undefined;
-    if (
-      updates.split !== undefined ||
-      updates.amountLocal !== undefined ||
-      updates.paidBy !== undefined
-    ) {
+    if (financialEdit) {
       const effectiveSplit: CreateExpensePayload['split'] = updates.split || {
         method: existing.splitMethod || 'equal',
         memberIds:
@@ -1032,6 +1172,7 @@ export class ExpenseRepository {
     }
 
     await this.db.saveExpense(localUpdates, updatedSplits);
+    assertSessionEpoch(epoch);
 
     if (options.enqueueSync !== false) {
       await syncQueue.enqueue(
@@ -1042,11 +1183,13 @@ export class ExpenseRepository {
         updates,
         existing.tripId,
       );
+      assertSessionEpoch(epoch);
     }
 
     await getWidgetService()
       .updateAllWidgets()
       .catch(() => {});
+    assertSessionEpoch(epoch);
     if (options.enqueueSync !== false && options.autoSync !== false) {
       getSyncEngine()
         .sync(existing.tripId)

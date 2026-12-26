@@ -90,30 +90,46 @@ export function useMyTrips(filters?: {
         if (localTrips.length === 0) {
           throw error;
         }
-        const mappedTrips = localTrips.map(lt => {
-          if (lt.rawJson) {
-            try {
-              return JSON.parse(lt.rawJson);
-            } catch {}
-          }
-          return {
-            _id: lt.id,
-            title: lt.title,
-            description: lt.description,
-            coverImage: lt.coverImage,
-            startDate: lt.startDate,
-            endDate: lt.endDate,
-            status: lt.status,
-            baseCurrency: lt.baseCurrency,
-            totalBudget: cachedTripMajor(lt.totalBudgetMinor, lt.baseCurrency),
-            totalSpentBase: cachedTripMajor(
-              lt.totalSpentMinor,
-              lt.baseCurrency,
-            ),
-            members: [],
-            stops: [],
-          };
-        });
+        const mappedTrips = await Promise.all(
+          localTrips.map(async lt => {
+            const financialReviewRequired =
+              await expenseRepository.hasFinancialConflict(lt.id);
+            assertSessionEpoch(epoch);
+            if (lt.rawJson) {
+              try {
+                const parsed = JSON.parse(lt.rawJson);
+                return financialReviewRequired
+                  ? {
+                      ...parsed,
+                      totalSpentBase: null,
+                      financialReviewRequired: true,
+                    }
+                  : parsed;
+              } catch {}
+            }
+            return {
+              _id: lt.id,
+              title: lt.title,
+              description: lt.description,
+              coverImage: lt.coverImage,
+              startDate: lt.startDate,
+              endDate: lt.endDate,
+              status: lt.status,
+              baseCurrency: lt.baseCurrency,
+              totalBudget: cachedTripMajor(
+                lt.totalBudgetMinor,
+                lt.baseCurrency,
+              ),
+              totalSpentBase: financialReviewRequired
+                ? null
+                : cachedTripMajor(lt.totalSpentMinor, lt.baseCurrency),
+              financialReviewRequired,
+              members: [],
+              stops: [],
+            };
+          }),
+        );
+        assertSessionEpoch(epoch);
         return {
           trips: mappedTrips,
           pagination: {
@@ -163,11 +179,14 @@ export function useLatestTrip() {
         if (!isTransientOfflineError(error)) throw error;
         const localTrips = await tripRepository.getLocalTrips();
         assertSessionEpoch(epoch);
-        return localTrips[0]
-          ? localTrips[0].rawJson
-            ? JSON.parse(localTrips[0].rawJson)
-            : null
-          : null;
+        const latest = localTrips[0];
+        if (!latest?.rawJson) return null;
+        const review = await expenseRepository.hasFinancialConflict(latest.id);
+        assertSessionEpoch(epoch);
+        const parsed = JSON.parse(latest.rawJson);
+        return review
+          ? { ...parsed, totalSpentBase: null, financialReviewRequired: true }
+          : parsed;
       }
     },
   });
@@ -228,6 +247,14 @@ export function useTrip(tripId: string) {
           local = await tripRepository.getLocalTripById(tripId);
           if (epoch !== getSessionEpoch()) return null;
         }
+        if (local && (await expenseRepository.hasFinancialConflict(local.id))) {
+          assertSessionEpoch(epoch);
+          throw Object.assign(
+            new Error('Cached trip financial summary requires review'),
+            { statusCode: 409 },
+          );
+        }
+        assertSessionEpoch(epoch);
         if (local?.rawJson) {
           try {
             const parsed = JSON.parse(local.rawJson);
@@ -236,6 +263,7 @@ export function useTrip(tripId: string) {
                 parsed.stops = [
                   {
                     _id: `stop_${local.id}`,
+                    _localPlaceholder: true,
                     title: 'General',
                     currency: local.baseCurrency || 'INR',
                     currentExchangeRate: 1,
@@ -283,6 +311,7 @@ export function useTrip(tripId: string) {
           stops: [
             {
               _id: `stop_${local.id}`,
+              _localPlaceholder: true,
               title: 'General',
               currency: local.baseCurrency || 'INR',
               currentExchangeRate: 1,
@@ -339,6 +368,12 @@ export function useTripSummary(tripId: string) {
           !Number.isSafeInteger(localTrip.totalBudgetMinor)
         )
           throw error;
+        if (await expenseRepository.hasFinancialConflict(localTrip.id))
+          throw Object.assign(
+            new Error('Cached trip financial summary requires review'),
+            { statusCode: 409 },
+          );
+        assertSessionEpoch(epoch);
         const members = await tripRepository.getLocalTripMembers(localTrip.id);
         assertSessionEpoch(epoch);
         // Lazy auth-store access avoids a native Firebase/DI import cycle on startup.

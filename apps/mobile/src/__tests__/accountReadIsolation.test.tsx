@@ -27,6 +27,7 @@ jest.mock('../repositories/trip.repository', () => ({
 }));
 jest.mock('../repositories/expense.repository', () => ({
   expenseRepository: {
+    hasFinancialConflict: jest.fn(async () => false),
     reconcileServerExpenses: jest.fn(async () => {}),
     getTripExpenses: jest.fn(async () => []),
   },

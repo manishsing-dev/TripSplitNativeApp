@@ -1,4 +1,11 @@
 import {
+  expenseStopReview,
+  expenseCurrencyExponent,
+  reviewedBaseMinor,
+} from '../../../../utils/expenseFxReview';
+import { exactMinorV1 } from '../../../../utils/money/exactExpenseV1';
+import { showConfirmDialog } from '../../../../utils/dialog';
+import {
   previewExpense,
   CATEGORIES,
   SPLIT_METHODS,
@@ -159,7 +166,11 @@ export default function AddExpenseScreen({
       if (uri) {
         router.push({
           pathname: '/(app)/receipts/confirm',
-          params: { imageUri: uri, tripId: tripId || '' },
+          params: {
+            imageUri: uri,
+            tripId: tripId || '',
+            stopId: formData.stopId || '',
+          },
         } as any);
       }
     } catch (err: any) {
@@ -177,7 +188,11 @@ export default function AddExpenseScreen({
       if (uri) {
         router.push({
           pathname: '/(app)/receipts/confirm',
-          params: { imageUri: uri, tripId: tripId || '' },
+          params: {
+            imageUri: uri,
+            tripId: tripId || '',
+            stopId: formData.stopId || '',
+          },
         } as any);
       }
     } catch (err: any) {
@@ -194,20 +209,13 @@ export default function AddExpenseScreen({
     () => trip?.members?.filter((m: any) => m.isActive) || [],
     [trip],
   );
-  const stops = useMemo(() => {
-    const rawStops = trip?.stops || [];
-    if (rawStops.length > 0) return rawStops;
-    return [
-      {
-        _id: `stop_${tripId || 'general'}`,
-        title: 'General',
-        city: '',
-        country: '',
-        currency: trip?.baseCurrency || 'INR',
-        currentExchangeRate: 1,
-      },
-    ];
-  }, [trip, tripId]);
+  const stops = useMemo(
+    () =>
+      (trip?.stops || []).filter(
+        (s: any) => !s._localPlaceholder && (s._id || s.id),
+      ),
+    [trip],
+  );
 
   const [formData, setFormData] = useState<ExpenseFormData>({
     stopId: paramStopId || stops[0]?._id || '',
@@ -295,9 +303,65 @@ export default function AddExpenseScreen({
   const backBtnScale = useSharedValue(1);
 
   const selectedStop = stops.find((s: any) => s._id === formData.stopId);
-  const currency = selectedStop?.currency || 'INR';
-  const baseCurrency = trip?.baseCurrency || 'INR';
-  const exchangeRate = selectedStop?.currentExchangeRate || 1;
+  const currency = selectedStop?.currency || '';
+  const baseCurrency = trip?.baseCurrency || '';
+  const reviewKey = JSON.stringify([
+    tripId,
+    selectedStop?._id,
+    currency,
+    baseCurrency,
+    selectedStop?.currentExchangeRate,
+  ]);
+  const [reviewedParity, setReviewedParity] = useState('');
+  useEffect(() => {
+    setReviewedParity('');
+  }, [reviewKey]);
+  const fxReview = expenseStopReview(
+    baseCurrency,
+    selectedStop,
+    reviewedParity === reviewKey,
+  );
+  const exchangeRate = fxReview?.exchangeRate ?? NaN;
+  const requireFxReview = () => {
+    if (fxReview) return true;
+    if (
+      currency &&
+      baseCurrency &&
+      currency !== baseCurrency &&
+      selectedStop?.currentExchangeRate === 1 &&
+      expenseStopReview(baseCurrency, selectedStop, true)
+    ) {
+      showConfirmDialog({
+        title: 'Review the stored 1:1 rate',
+        message: `The stored rate 1 ${currency} = 1 ${baseCurrency} may be a legacy default. Confirm only if you verified this exact rate. Otherwise update the stop rate.`,
+        cancelLabel: 'Cancel',
+        confirmLabel: 'I verified this rate',
+        onConfirm: () => setReviewedParity(reviewKey),
+      });
+    } else {
+      showToast.warning(
+        'Exchange rate unavailable',
+        'Select a real stop and review its supported currency and exchange rate.',
+      );
+    }
+    return false;
+  };
+  const basePreview = (() => {
+    if (!fxReview) return null;
+    const amount = exactMinorV1(
+      Number(formData.amountLocal),
+      expenseCurrencyExponent(currency)!,
+    );
+    if (!amount) return null;
+    try {
+      return (
+        reviewedBaseMinor(amount, fxReview) /
+        10 ** expenseCurrencyExponent(baseCurrency)!
+      );
+    } catch {
+      return null;
+    }
+  })();
 
   // Dynamic font size — shrinks as the number gets longer
   const amountFontSize = useMemo(() => {
@@ -440,7 +504,7 @@ export default function AddExpenseScreen({
         );
         return;
       }
-      if (!validateExpenseTitle()) return;
+      if (!validateExpenseTitle() || !requireFxReview()) return;
       const check = validateExpenseAmount(formData.amountLocal, currency);
       if (!check.valid) {
         showToast.warning(
@@ -531,7 +595,7 @@ export default function AddExpenseScreen({
       return;
     }
     const title = validateExpenseTitle();
-    if (!title) return;
+    if (!title || !requireFxReview() || !fxReview) return;
     const amountCheck = validateExpenseAmount(formData.amountLocal, currency);
     if (!amountCheck.valid) {
       showToast.warning(
@@ -557,8 +621,10 @@ export default function AddExpenseScreen({
 
     // Submit immediately with pinned/GPS location without blocking submission.
     const payload = {
-      tripId,
-      stopId: formData.stopId,
+      tripId: trip?._id || trip?.id || tripId,
+      stopId: selectedStop?._id || selectedStop?.id,
+      currency: fxReview.localCurrency,
+      expectedStopRate: fxReview,
       title,
       category: formData.category,
       amountLocal: amountCheck.value,
@@ -873,11 +939,9 @@ export default function AddExpenseScreen({
                         { color: theme.colors.textSecondary },
                       ]}
                     >
-                      ≈ {getCurrencySymbol(baseCurrency)}
-                      {(
-                        parseFloat(formData.amountLocal) * exchangeRate
-                      ).toLocaleString()}{' '}
-                      {baseCurrency}
+                      {basePreview === null
+                        ? 'Base amount unavailable · review the stop rate'
+                        : `≈ ${getCurrencySymbol(baseCurrency)}${basePreview.toLocaleString()} ${baseCurrency}`}
                     </Text>
                   ) : (
                     <Text style={styles.heroConversion}> </Text>
@@ -1958,11 +2022,9 @@ export default function AddExpenseScreen({
                           { color: theme.colors.textTertiary },
                         ]}
                       >
-                        ≈{' '}
-                        {(
-                          parseFloat(formData.amountLocal) * exchangeRate
-                        ).toLocaleString()}{' '}
-                        {baseCurrency}
+                        {basePreview === null
+                          ? 'Base amount unavailable · review the stop rate'
+                          : `≈ ${basePreview.toLocaleString()} ${baseCurrency}`}
                       </Text>
                     )}
                   </View>

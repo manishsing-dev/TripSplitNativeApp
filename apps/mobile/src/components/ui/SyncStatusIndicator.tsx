@@ -1,3 +1,4 @@
+import { requiresExpenseRateReview } from '../../utils/expenseFxReview';
 // src/components/ui/SyncStatusIndicator.tsx
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -31,15 +32,16 @@ function summarizeConflictPayload(payloadJson: string): string | null {
     if (typeof label === 'string' && label.trim()) {
       parts.push(label.trim());
     }
+    const amount = parsed.amountLocal ?? parsed.amount;
     if (
-      typeof parsed.amount === 'number' ||
-      (typeof parsed.amount === 'string' && parsed.amount.trim())
+      typeof amount === 'number' ||
+      (typeof amount === 'string' && amount.trim())
     ) {
       const currency =
         typeof parsed.currency === 'string' && parsed.currency.trim()
           ? `${parsed.currency.trim().toUpperCase()} `
           : '';
-      parts.push(`${currency}${String(parsed.amount).trim()}`);
+      parts.push(`${currency}${String(amount).trim()}`);
     }
     if (typeof parsed.note === 'string' && parsed.note.trim()) {
       parts.push(parsed.note.trim());
@@ -189,6 +191,12 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
       setDetails(false);
   }, [pendingCount, queueUnavailable, syncState]);
   const handleRetryConflict = async (item: LocalSyncQueueItem) => {
+    if (requiresExpenseRateReview(item)) {
+      setConflictNotice(
+        'Review the current stop currency and rate before saving a new expense. This original draft cannot be retried automatically.',
+      );
+      return;
+    }
     setBusyConflictId(item.id);
     setConflictNotice(null);
     const epoch = getSessionEpoch();

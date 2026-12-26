@@ -25,6 +25,16 @@ import { queryClient } from '../providers/QueryProvider';
 import { queryKeys } from '../hooks/queryKeys';
 import { closeKnownNotificationClaim } from '../utils/notificationClaims';
 import { isHttpNotFoundError } from '../utils/networkErrors';
+import {
+  validatedExpenseFx,
+  expenseStopReview,
+  expenseCurrencyExponent,
+  expenseRateReviewError,
+  expenseRateReviewCode,
+  reviewedExpenseAcknowledged,
+  isExpenseRateReviewError,
+  isExpenseServerStopId,
+} from '../utils/expenseFxReview';
 
 // Lazy getters to break circular dependencies:
 // syncEngine ↔ trip.repository, syncEngine ↔ expense.repository, syncEngine ↔ widgetService
@@ -421,7 +431,11 @@ export class SyncEngine {
             };
 
             // Resolve remapped stopId if created offline earlier in this batch or previously confirmed
-            if (expenseData.stopId && typeof expenseData.stopId === 'string') {
+            if (
+              expenseData.stopId &&
+              typeof expenseData.stopId === 'string' &&
+              !isExpenseServerStopId(expenseData.stopId)
+            ) {
               const canonicalStopId =
                 idMap.get(expenseData.stopId) ||
                 (await getTripRepository().getCanonicalStopId(
@@ -433,14 +447,56 @@ export class SyncEngine {
               }
             }
 
-            // If stopId is still temporary or invalid, omit it so server assigns default stop
-            if (
-              expenseData.stopId &&
-              (typeof expenseData.stopId !== 'string' ||
-                expenseData.stopId.startsWith('stop_') ||
-                expenseData.stopId.length < 12)
-            ) {
-              delete expenseData.stopId;
+            // A missing/temporary stop must never be dropped to let the
+            // server select a different default currency.
+            if (!isExpenseServerStopId(expenseData.stopId))
+              throw expenseRateReviewError();
+
+            const reviewed = validatedExpenseFx(payload.expectedStopRate);
+            if (payload.expectedStopRate !== undefined) {
+              if (!reviewed || payload.currency !== reviewed.localCurrency)
+                throw expenseRateReviewError();
+            } else {
+              // Never synthesize a proof or change the fingerprint of an
+              // old uncertain request. Only a verified actual same-currency
+              // original and freshly authorized server stop may replay.
+              const original = await this.db.getExpenseById(op.entityId);
+              assertSession(epoch);
+              const exponent = expenseCurrencyExponent(original?.currency);
+              if (
+                !original ||
+                exponent === null ||
+                original.tripId !== parentTripId ||
+                original.stopId !== expenseData.stopId ||
+                original.currency !== original.baseCurrency ||
+                original.exchangeRateUsed !== 1 ||
+                (payload.currency !== undefined &&
+                  payload.currency !== original.currency) ||
+                (payload.baseCurrency !== undefined &&
+                  payload.baseCurrency !== original.baseCurrency) ||
+                (payload.exchangeRateUsed !== undefined &&
+                  payload.exchangeRateUsed !== 1) ||
+                amountLocal !== original.amountMinor / 10 ** exponent
+              )
+                throw expenseRateReviewError();
+              const fetched = await tripsApi.getTrip(parentTripId);
+              assertSession(epoch);
+              const trip = fetched.data?.trip;
+              const currentStop = trip?.stops?.find(
+                (stop: any) => (stop._id || stop.id) === expenseData.stopId,
+              );
+              const current = expenseStopReview(
+                trip?.baseCurrency,
+                currentStop,
+              );
+              if (
+                fetched.success !== true ||
+                !current ||
+                current.localCurrency !== original.currency ||
+                current.baseCurrency !== original.baseCurrency ||
+                current.exchangeRate !== 1
+              )
+                throw expenseRateReviewError();
             }
 
             const { _queuedDirect, ...original } = payload;
@@ -454,6 +510,24 @@ export class SyncEngine {
             });
             assertSession(epoch);
             const serverExpense = res.data?.expense;
+            if (
+              reviewed &&
+              (res.success !== true ||
+                !reviewedExpenseAcknowledged(
+                  serverExpense,
+                  reviewed,
+                  amountLocal,
+                ))
+            )
+              throw Object.assign(
+                new Error(
+                  'Reviewed expense acknowledgement not verified; retain original receipt',
+                ),
+                {
+                  statusCode: 502,
+                  code: 'EXPENSE_ACK_UNVERIFIED',
+                },
+              );
             if (!serverExpense?._id && !serverExpense?.id)
               throw new Error('Expense creation missing server ID');
             const serverId = serverExpense._id || serverExpense.id;
@@ -660,7 +734,12 @@ export class SyncEngine {
           httpStatus !== 408 &&
           httpStatus !== 429
         ) {
-          await syncQueue.markConflict(op.id, errMsg);
+          await syncQueue.markConflict(
+            op.id,
+            isExpenseRateReviewError(opErr)
+              ? expenseRateReviewCode + ': ' + errMsg
+              : errMsg,
+          );
           assertSession(epoch);
           if (op.entityType === 'expense') {
             await this.db

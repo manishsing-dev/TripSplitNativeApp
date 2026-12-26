@@ -52,7 +52,7 @@ jest.mock('../repositories/trip.repository', () => ({
   },
 }));
 jest.mock('../repositories/expense.repository', () => ({
-  expenseRepository: {},
+  expenseRepository: { hasFinancialConflict: jest.fn(async () => false) },
 }));
 jest.mock('../sync/syncEngine', () => ({ syncEngine: {} }));
 jest.mock('../utils/toast', () => ({ showToast: {} }));

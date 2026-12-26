@@ -23,6 +23,9 @@ function fixture(realExpenses = false, realConflicts = false) {
       return item;
     },
     resetStaleSyncingOperations: async () => {},
+    getConflictSyncQueue: async () =>
+      [...items.values()].filter(row => row.status === 'CONFLICT'),
+    updateExpense: async () => {},
     getPendingSyncQueue: async () =>
       [...items.values()].filter(row =>
         ['PENDING', 'FAILED'].includes(row.status),
@@ -31,6 +34,8 @@ function fixture(realExpenses = false, realConflicts = false) {
       Object.assign(items.get(id), patch),
     removeSyncQueueItem: async id => items.delete(id),
     getCanonicalTripId: async id => id,
+    getSyncMetadata: async () => null,
+    getExpenseById: async () => null,
   };
   async function send(url, body, config) {
     calls.push({ url, body, key: config?.headers?.['Idempotency-Key'] });
@@ -39,6 +44,7 @@ function fixture(realExpenses = false, realConflicts = false) {
     return typeof reply === 'function' ? reply(calls.at(-1)) : reply;
   }
   const client = {
+    get: (url, config) => send(url, undefined, config),
     post: send,
     patch: send,
     delete: (url, config) => send(url, undefined, config),
@@ -213,6 +219,13 @@ test('create timeout and missing server ID retain the original operation until c
     title: 'Taxi',
     amountLocal: 5,
     tripId: 't',
+    stopId: '65f000000000000000000777',
+    currency: 'INR',
+    expectedStopRate: {
+      localCurrency: 'INR',
+      baseCurrency: 'INR',
+      exchangeRate: 1,
+    },
   };
   await queue.enqueue(
     id,
@@ -225,7 +238,19 @@ test('create timeout and missing server ID retain the original operation until c
   replies.push(
     timeout(),
     { data: {} },
-    { data: { expense: { _id: 'server' } } },
+    {
+      success: true,
+      data: {
+        expense: {
+          _id: 'server',
+          amountLocal: 5,
+          amountBase: 5,
+          localCurrency: 'INR',
+          baseCurrency: 'INR',
+          exchangeRateUsed: 1,
+        },
+      },
+    },
   );
   await assert.rejects(api.create(body));
   assert.equal((await engine.pushPendingChanges(true)).pushedCount, 0);
@@ -234,6 +259,163 @@ test('create timeout and missing server ID retain the original operation until c
   assert.equal(calls[0].key, id);
   assert.deepEqual(calls[1], calls[0]);
   assert.deepEqual(calls[2], calls[0]);
+  assert.equal(items.size, 0);
+});
+
+test('reviewed unresolved stop and legacy foreign receipt remain manual conflicts without dispatch', async () => {
+  const { calls, queue, engine, items, db } = fixture();
+  const stop = '65f000000000000000000777';
+  const base = {
+    tripId: 't',
+    title: 'Synthetic fare',
+    amountLocal: 20000,
+    currency: 'IDR',
+  };
+  await queue.enqueue(
+    id,
+    'expense',
+    'x',
+    'CREATE',
+    {
+      ...base,
+      stopId: 'stop_unresolved',
+      expectedStopRate: {
+        localCurrency: 'IDR',
+        baseCurrency: 'INR',
+        exchangeRate: 0.005,
+      },
+    },
+    't',
+  );
+  const oldId = 'd45641d2-5494-493b-aa76-333992a929e9';
+  db.getExpenseById = async () => ({
+    tripId: 't',
+    stopId: stop,
+    currency: 'IDR',
+    baseCurrency: 'INR',
+    exchangeRateUsed: 0.005,
+    amountMinor: 2000000,
+  });
+  await queue.enqueue(
+    oldId,
+    'expense',
+    'y',
+    'CREATE',
+    { ...base, stopId: stop, _queuedDirect: true },
+    't',
+  );
+  const outcome = await engine.pushPendingChanges(true);
+  assert.equal(outcome.conflicts, 2);
+  assert.equal(calls.length, 0);
+  for (const item of items.values()) {
+    assert.equal(item.status, 'CONFLICT');
+    assert.match(item.lastError, /^EXPENSE_RATE_REVIEW_REQUIRED:/);
+    assert.equal(await queue.retryConflict(item.id), false);
+  }
+});
+
+test('reviewed invalid-current 409 stays manual; rate adapter 503 keeps the same receipt for retry', async () => {
+  const { calls, queue, engine, replies, items } = fixture();
+  const proof = {
+    localCurrency: 'IDR',
+    baseCurrency: 'INR',
+    exchangeRate: 0.005,
+  };
+  const body = {
+    clientOperationId: id,
+    tripId: 't',
+    stopId: '65f000000000000000000777',
+    title: 'Fare',
+    amountLocal: 20000,
+    currency: 'IDR',
+    expectedStopRate: proof,
+  };
+  await queue.enqueue(
+    id,
+    'expense',
+    'x',
+    'CREATE',
+    { ...body, _queuedDirect: true },
+    't',
+  );
+  replies.push(
+    Object.assign(new Error('Rate service temporarily unavailable'), {
+      statusCode: 503,
+      code: 'EXPENSE_RATE_REVIEW_REQUIRED',
+    }),
+  );
+  const first = await engine.pushPendingChanges(true);
+  assert.equal(first.conflicts, 0);
+  assert.equal(items.get(id).status, 'FAILED');
+  replies.push(
+    Object.assign(new Error('Invalid current rate'), {
+      statusCode: 409,
+      code: 'INVALID_STOP_EXCHANGE_RATE',
+    }),
+  );
+  const second = await engine.pushPendingChanges(true);
+  assert.equal(second.conflicts, 1);
+  assert.equal(items.get(id).status, 'CONFLICT');
+  assert.match(items.get(id).lastError, /^EXPENSE_RATE_REVIEW_REQUIRED:/);
+  assert.deepEqual(calls[0], calls[1]);
+  assert.deepEqual(
+    JSON.parse(items.get(id).payloadJson).expectedStopRate,
+    proof,
+  );
+  assert.equal(await queue.retryConflict(id), false);
+});
+
+test('legacy exact same-currency receipt verifies live selected stop and replays unchanged, never manufactures proof', async () => {
+  const { calls, queue, engine, replies, items, db } = fixture();
+  const stopId = '65f000000000000000000777';
+  const body = {
+    clientOperationId: id,
+    tripId: 't',
+    stopId,
+    title: 'Synthetic fare',
+    amountLocal: 5,
+  };
+  db.getExpenseById = async () => ({
+    tripId: 't',
+    stopId,
+    currency: 'INR',
+    baseCurrency: 'INR',
+    exchangeRateUsed: 1,
+    amountMinor: 500,
+  });
+  await queue.enqueue(
+    id,
+    'expense',
+    'x',
+    'CREATE',
+    { ...body, _queuedDirect: true },
+    't',
+  );
+  replies.push(
+    {
+      success: true,
+      data: {
+        trip: {
+          _id: 't',
+          baseCurrency: 'INR',
+          stops: [
+            {
+              _id: stopId,
+              currency: 'INR',
+              currentExchangeRate: 1,
+            },
+          ],
+        },
+      },
+    },
+    { success: true, data: { expense: { _id: 'server' } } },
+  );
+  assert.equal((await engine.pushPendingChanges(true)).pushedCount, 1);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].url, '/trips/t');
+  assert.equal(calls[1].url, '/expenses');
+  assert.deepEqual(calls[1].body, body);
+  assert.equal(calls[1].key, id);
   assert.equal(items.size, 0);
 });
 
@@ -616,7 +798,8 @@ for (const [currency, major, minor] of [
   ['INR', 12.34, 1234],
 ]) {
   test(
-    'IMP-17 repeats pull and pushes minor-only amount for ' + currency,
+    'IMP-17 repeats pull and retains unreviewed minor-only draft for ' +
+      currency,
     async () => {
       const { engine, db, calls, replies, queue } = fixture();
       const records = new Map();
@@ -673,9 +856,15 @@ for (const [currency, major, minor] of [
         { amountMinor: minor, currency, tripId: 't', title: 'Fare' },
         't',
       );
-      replies.push({ data: { expense: { _id: 'server' } } });
-      assert.equal((await engine.pushPendingChanges(true)).pushedCount, 1);
-      assert.equal(calls.at(-1).body.amountLocal, major);
+      const before = calls.length;
+      const result = await engine.pushPendingChanges(true);
+      assert.equal(result.pushedCount, 0);
+      assert.equal(result.conflicts, 1);
+      assert.equal(calls.length, before);
+      const conflict = (await queue.getConflicts())[0];
+      assert.equal(conflict.clientOperationId, id);
+      assert.match(conflict.lastError, /^EXPENSE_RATE_REVIEW_REQUIRED:/);
+      assert.equal(JSON.parse(conflict.payloadJson).amountMinor, minor);
     },
   );
 }
@@ -833,6 +1022,7 @@ test('dashboard repository uses synced and pending shares, excluding other membe
   const repo = load('repositories/expense.repository').expenseRepository;
   const base = {
     paidBy: 'other',
+    tripId: 'trip',
     currency: 'USD',
     baseCurrency: 'USD',
     amountBaseMinor: 50,
@@ -845,12 +1035,24 @@ test('dashboard repository uses synced and pending shares, excluding other membe
     {
       ...base,
       id: 'synced',
-      rawJson: JSON.stringify({ splits: [{ userId: 'me', isPaid: false }] }),
+      rawJson: JSON.stringify({
+        _id: 'synced',
+        tripId: 'trip',
+        localCurrency: 'USD',
+        baseCurrency: 'USD',
+        splits: [{ userId: 'me', isPaid: false }],
+      }),
     },
     {
       ...base,
       id: 'excluded',
-      rawJson: JSON.stringify({ splits: [{ userId: 'other' }] }),
+      rawJson: JSON.stringify({
+        _id: 'excluded',
+        tripId: 'trip',
+        localCurrency: 'USD',
+        baseCurrency: 'USD',
+        splits: [{ userId: 'other' }],
+      }),
     },
     { ...base, id: 'draft', syncStatus: 'PENDING' },
   ];
@@ -985,12 +1187,21 @@ test('IMP-17 restores server precision and groups missing FX by source currency 
     baseCurrency: 'KWD',
   };
   db.getExpenses = async () => [
-    { ...base, id: 'local', rawJson: JSON.stringify(source) },
+    {
+      ...base,
+      id: 'local',
+      rawJson: JSON.stringify({ ...source, _id: 'local', tripId: 't' }),
+    },
     {
       ...base,
       id: 'converted',
       amountBaseMinor: 123,
-      rawJson: JSON.stringify({ ...source, amountBase: 1.234 }),
+      rawJson: JSON.stringify({
+        ...source,
+        _id: 'converted',
+        tripId: 't',
+        amountBase: 1.234,
+      }),
     },
     {
       ...base,

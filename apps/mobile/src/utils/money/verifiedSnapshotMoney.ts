@@ -1,5 +1,5 @@
 import { exactMinorV1 } from './exactExpenseV1';
-import { CURRENCY_CONFIGS } from './money.types';
+import { expenseCurrencyExponent } from '../expenseFxReview';
 
 /** Only accept supported, explicit currencies and exact finite major amounts. */
 export function verifiedSnapshotMinor(
@@ -8,8 +8,8 @@ export function verifiedSnapshotMinor(
 ): { currency: string; minor: number; amount: number } | null {
   if (typeof currency !== 'string' || typeof amount !== 'number') return null;
   const code = currency.toUpperCase();
-  if (!Object.prototype.hasOwnProperty.call(CURRENCY_CONFIGS, code))
-    return null;
-  const minor = exactMinorV1(amount, CURRENCY_CONFIGS[code]!.decimals);
+  const decimals = expenseCurrencyExponent(code);
+  if (decimals === null) return null;
+  const minor = exactMinorV1(amount, decimals);
   return minor === null ? null : { currency: code, minor, amount };
 }

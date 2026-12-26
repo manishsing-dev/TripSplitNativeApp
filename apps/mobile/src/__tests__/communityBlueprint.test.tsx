@@ -69,6 +69,7 @@ jest.mock('../repositories/trip.repository', () => ({
 
 jest.mock('../repositories/expense.repository', () => ({
   expenseRepository: {
+    hasFinancialConflict: jest.fn(async () => false),
     reconcileServerExpenses: (tripId: any, expenses: any) =>
       (mockReconcileServerExpenses as any)(tripId, expenses),
   },
