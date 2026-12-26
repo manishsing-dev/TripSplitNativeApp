@@ -182,6 +182,30 @@ export function useCalculateSettlement() {
 // Initiate UPI Payment
 // ============================================================
 
+export function usePaymentLink() {
+  return useMutation({
+    mutationFn: async ({
+      tripId,
+      transactionId,
+    }: {
+      tripId: string;
+      transactionId: string;
+    }) => {
+      const response = await settlementsApi.getPaymentLink(
+        tripId,
+        transactionId,
+      );
+      if (!response.success || !response.data?.upiDeepLink) {
+        throw new Error(
+          response.message ||
+            'UPI link unavailable. Pay outside Wakeru and report it only after payment.',
+        );
+      }
+      return response.data;
+    },
+  });
+}
+
 export function useInitiatePayment() {
   const queryClient = useQueryClient();
 
@@ -563,11 +587,16 @@ export function useSettlementHistory(
     queryKey: queryKeys.settlements.history(tripId),
     queryFn: async () => {
       const response = await settlementsApi.getSettlementHistory(tripId);
+      if (response?.success === false) {
+        throw new Error(
+          response.message || 'Settlement history is unavailable.',
+        );
+      }
       const data = response?.data;
       if (Array.isArray(data)) return data;
       if (Array.isArray((data as any)?.data)) return (data as any).data;
       if (Array.isArray((data as any)?.history)) return (data as any).history;
-      return [];
+      throw new Error('Settlement history is unavailable.');
     },
     enabled: (options?.enabled ?? true) && !!tripId,
     staleTime: 30 * 1000,

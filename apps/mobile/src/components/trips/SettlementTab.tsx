@@ -25,11 +25,10 @@ import Animated, {
 import {
   useSettlement,
   useCalculateSettlement,
-  useInitiatePayment,
+  usePaymentLink,
   useConfirmPayment,
   useDisputePayment,
   useSettlementHistory,
-  useRetryPayment,
   useTrip,
   useInfiniteTripExpenses,
   useTripSummary,
@@ -107,25 +106,26 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
   } = useInfiniteTripExpenses(tripId, { isSettled: 'false' });
   const { mutate: calculateSettlement, isPending: isCalculating } =
     useCalculateSettlement();
-  const { mutate: initiatePayment, isPending: isInitiating } =
-    useInitiatePayment();
+  const { mutate: getPaymentLink, isPending: isInitiating } = usePaymentLink();
   const { mutate: confirmPayment, isPending: isConfirming } =
     useConfirmPayment();
   const { mutate: disputePayment, isPending: isDisputing } =
     useDisputePayment();
-  const { mutate: retryPayment, isPending: isRetrying } = useRetryPayment();
   const { mutate: createSettlementReminder, isPending: isPinging } =
     useCreateSettlementReminder();
 
-  const isProcessing =
-    isInitiating || isConfirming || isDisputing || isRetrying || isPinging;
+  const isProcessing = isInitiating || isConfirming || isDisputing || isPinging;
 
   const [expandedTxn, setExpandedTxn] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
 
-  const { data: historyData, isLoading: isLoadingHistory } =
-    useSettlementHistory(tripId, { enabled: showHistory });
+  const {
+    data: historyData,
+    isLoading: isLoadingHistory,
+    isError: historyError,
+    refetch: retryHistory,
+  } = useSettlementHistory(tripId, { enabled: showHistory });
   const settlementHistory = useMemo(() => {
     if (Array.isArray(historyData)) return historyData;
     if (Array.isArray((historyData as any)?.data))
@@ -267,23 +267,32 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
 
   const handlePay = (txnId: string) => {
     haptics.success();
-    initiatePayment(
+    getPaymentLink(
       { tripId, transactionId: txnId },
       {
         onSuccess: (data: any) => {
           if (data?.upiDeepLink) {
             showConfirmDialog({
               title: 'Open UPI',
-              message: 'Complete payment via UPI app?',
+              message:
+                'Open UPI outside Wakeru. No payment will be recorded. Report payment only after it is made.',
               confirmLabel: 'Pay Now',
-              onConfirm: () => openUPIApp(data.upiDeepLink),
+              onConfirm: () => {
+                void openUPIApp(data.upiDeepLink).then(opened => {
+                  if (!opened)
+                    appAlert(
+                      'UPI unavailable',
+                      'Pay outside Wakeru and report it after payment.',
+                    );
+                });
+              },
             });
           }
         },
-        onError: (error: any) =>
+        onError: () =>
           appAlert(
-            'Payment Failed',
-            error.message || 'An error occurred while initiating payment.',
+            'UPI unavailable',
+            'Pay outside Wakeru, then report it using Trip Settlements only after payment.',
           ),
       },
     );
@@ -345,29 +354,7 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
 
   const handleRetry = (txnId: string) => {
     if (isProcessing) return;
-    haptics.selection();
-    retryPayment(
-      { tripId, transactionId: txnId },
-      {
-        onSuccess: (data: any) => {
-          if (data?.upiDeepLink) {
-            showConfirmDialog({
-              title: 'Retry Payment',
-              message: 'Open UPI app to retry this settlement payment?',
-              confirmLabel: 'Pay Now',
-              onConfirm: () => openUPIApp(data.upiDeepLink),
-            });
-          } else {
-            showToast.success(
-              'Payment Reset',
-              'Transaction is ready to retry.',
-            );
-          }
-        },
-        onError: (error: any) =>
-          showToast.fromError(error, 'Failed to retry settlement payment.'),
-      },
-    );
+    handlePay(txnId);
   };
 
   const handleExport = async () => {
@@ -807,7 +794,11 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
         visible={showHistory}
         onClose={() => setShowHistory(false)}
         title="Settlement Timeline"
-        subtitle={`${settlementHistory.length} recorded audit events`}
+        subtitle={
+          isLoadingHistory || historyError
+            ? undefined
+            : `${settlementHistory.length} recorded audit events`
+        }
         snapPoints={['70%', '90%']}
         scrollable={false}
       >
@@ -825,6 +816,22 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
               <Text style={{ fontSize: 13, color: theme.colors.textSecondary }}>
                 Fetching event timeline...
               </Text>
+            </View>
+          ) : historyError ? (
+            <View style={{ alignItems: 'center', paddingVertical: 32, gap: 8 }}>
+              <Text
+                accessibilityRole="alert"
+                style={{ color: theme.colors.textPrimary }}
+              >
+                Could not load settlement history.
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => retryHistory()}
+                hitSlop={12}
+              >
+                <Text style={{ color: theme.colors.accent }}>Retry</Text>
+              </Pressable>
             </View>
           ) : settlementHistory.length === 0 ? (
             <View style={{ alignItems: 'center', paddingVertical: 32, gap: 8 }}>

@@ -33,6 +33,16 @@ export const settlementsApi = {
     );
   },
 
+  /** Read-only payment handoff. Never records a claim or changes balances. */
+  getPaymentLink: async (
+    tripId: string,
+    transactionId: string,
+  ): Promise<ApiResponse<{ upiDeepLink: string }>> => {
+    return apiClient.get(
+      `/settlements/trip/${encodeURIComponent(tripId)}/transactions/${encodeURIComponent(transactionId)}/payment-link`,
+    );
+  },
+
   initiatePayment: async (
     tripId: string,
     transactionId: string,
