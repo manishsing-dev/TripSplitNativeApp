@@ -4,6 +4,7 @@ import {
   useQueryClient,
   QueryClient,
 } from '@tanstack/react-query';
+import { assertSessionEpoch, getSessionEpoch } from '../db/sessionEpoch';
 import { settlementsApi } from '../services/api';
 import { queryKeys } from './queryKeys';
 import { showToast } from '../utils/toast';
@@ -47,10 +48,12 @@ export function useSettlement(tripId: string) {
   return useQuery({
     queryKey: queryKeys.settlements.detail(tripId),
     queryFn: async () => {
+      const epoch = getSessionEpoch();
       const isMongoId = /^[a-f\d]{24}$/i.test(tripId);
       if (!isMongoId) {
         const localSummary =
           await settlementRepository.getTripSettlement(tripId);
+        assertSessionEpoch(epoch);
         return {
           settlement: {
             ...localSummary,
@@ -72,6 +75,7 @@ export function useSettlement(tripId: string) {
       // A remote failure is not evidence of zero debt. Preserve the query's
       // prior snapshot, but surface the error instead of fabricating a local empty result.
       const response = await settlementsApi.getSettlement(tripId);
+      assertSessionEpoch(epoch);
       if (
         !response.success ||
         !response.data ||
@@ -90,6 +94,7 @@ export function useSettlement(tripId: string) {
           .reconcileServerSettlement(tripId, settlement)
           .catch(() => {});
       }
+      assertSessionEpoch(epoch);
       return response.data;
     },
     enabled: !!tripId,

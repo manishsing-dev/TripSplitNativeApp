@@ -1,5 +1,6 @@
 // src/repositories/trip.repository.ts
 import { getLocalDatabase, LocalTrip, LocalTripMember } from '../db';
+import { assertSessionEpoch, getSessionEpoch } from '../db/sessionEpoch';
 import { syncQueue } from '../sync/syncQueue';
 // Lazy getters to break circular dependencies:
 // trip.repository ↔ syncEngine, trip.repository ↔ widgetService
@@ -58,6 +59,7 @@ export class TripRepository {
     serverTrips: ITrip[],
     opts: { force?: boolean } = {},
   ): Promise<void> {
+    const epoch = getSessionEpoch();
     if (!Array.isArray(serverTrips) || serverTrips.length === 0) return;
 
     let protectedIds = new Set<string>();
@@ -72,7 +74,9 @@ export class TripRepository {
       }
     }
 
+    assertSessionEpoch(epoch);
     for (const trip of serverTrips) {
+      assertSessionEpoch(epoch);
       try {
         if (!trip?._id) continue;
         if (protectedIds.has(trip._id)) {
@@ -113,6 +117,7 @@ export class TripRepository {
           }
         }
 
+        assertSessionEpoch(epoch);
         await this.db.saveTrip({
           id: trip._id,
           title: trip.title,
@@ -129,6 +134,7 @@ export class TripRepository {
           updatedAt: trip.updatedAt || new Date().toISOString(),
         });
 
+        assertSessionEpoch(epoch);
         if (Array.isArray(trip.members)) {
           const localMembers: LocalTripMember[] = trip.members.map(
             (m: ITripMember) => ({
@@ -145,10 +151,12 @@ export class TripRepository {
           await this.db.saveTripMembers(trip._id, localMembers);
         }
       } catch (e) {
+        assertSessionEpoch(epoch);
         warn('[SYNC:RECONCILE_TRIP_FAILED]', e);
       }
     }
 
+    assertSessionEpoch(epoch);
     await getWidgetService()
       .updateAllWidgets()
       .catch((e: unknown) => warn('[WIDGET:UPDATE_FAILED]', e));

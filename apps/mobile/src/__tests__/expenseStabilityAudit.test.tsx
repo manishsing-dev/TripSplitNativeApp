@@ -139,6 +139,60 @@ describe('TripSplit Stability, Validation & Sync Regression Suite', () => {
 
   afterEach(() => bindSyncAccount(null));
 
+  describe('Account-scoped reconciliation', () => {
+    it('does not continue a trip batch into a new account after a delayed queue read fails', async () => {
+      const repo = new TripRepository();
+      const db = {
+        getPendingSyncQueue: jest.fn(async () => {
+          await Promise.resolve();
+          bindSyncAccount('different-trip-account');
+          throw new Error('Offline account changed');
+        }),
+        saveTrip: jest.fn(),
+        saveTripMembers: jest.fn(),
+      };
+      (repo as any).db = db;
+      await expect(
+        repo.reconcileServerTrips([
+          { _id: 'old-account-trip', title: 'Synthetic trip', stops: [{}] },
+        ] as any),
+      ).rejects.toThrow('Offline account changed');
+      expect(db.saveTrip).not.toHaveBeenCalled();
+      expect(db.saveTripMembers).not.toHaveBeenCalled();
+    });
+
+    it('does not write the second expense in a batch after the first leased write changes account', async () => {
+      const repo = new ExpenseRepository();
+      const db = {
+        saveExpense: jest.fn(async () => {
+          await Promise.resolve();
+          bindSyncAccount('different-expense-account');
+        }),
+      };
+      (repo as any).db = db;
+      const expense = {
+        tripId: 'old-account-trip',
+        title: 'Synthetic expense',
+        amountLocal: 10,
+        amountBase: 10,
+        localCurrency: 'INR',
+        baseCurrency: 'INR',
+        splits: [],
+      };
+      await expect(
+        repo.reconcileServerExpenses('old-account-trip', [
+          { ...expense, _id: 'first-expense' },
+          { ...expense, _id: 'second-expense' },
+        ] as any),
+      ).rejects.toThrow('Offline account changed');
+      expect(db.saveExpense).toHaveBeenCalledTimes(1);
+      expect(db.saveExpense).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'first-expense' }),
+        [],
+      );
+    });
+  });
+
   describe('1. Toast Warning Configuration & Error Normalization', () => {
     it('defines custom handlers for success, error, warning, and info in toastConfig', () => {
       expect(typeof toastConfig.success).toBe('function');

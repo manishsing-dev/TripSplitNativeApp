@@ -1,5 +1,5 @@
 import { exactExpenseV1, exactMinorV1 } from '../utils/money/exactExpenseV1';
-import { getSessionEpoch } from '../db/sessionEpoch';
+import { assertSessionEpoch, getSessionEpoch } from '../db/sessionEpoch';
 import { allocateMinorUnits } from '@tripsplit/domain';
 // src/repositories/expense.repository.ts
 import {
@@ -434,7 +434,9 @@ export class ExpenseRepository {
     tripId: string,
     serverExpenses: IExpense[],
   ): Promise<void> {
+    const epoch = getSessionEpoch();
     for (const exp of serverExpenses) {
+      assertSessionEpoch(epoch);
       const currency = exp.localCurrency || 'INR';
       const baseCurrency = exp.baseCurrency || 'INR';
       const amountMinor = toMinorUnits(exp.amountLocal, currency);
@@ -490,6 +492,7 @@ export class ExpenseRepository {
       await this.db.saveExpense(localExpense, localSplits);
     }
 
+    assertSessionEpoch(epoch);
     // Refresh widget summaries
     await getWidgetService()
       .updateAllWidgets()

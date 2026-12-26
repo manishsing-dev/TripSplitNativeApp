@@ -3,6 +3,15 @@ import type { ILocalDatabase } from './database.interface';
 let account: string | null = null;
 let epoch = 0;
 export const getSessionEpoch = () => epoch;
+export class AccountSessionChangedError extends Error {
+  constructor() {
+    super('Offline account changed');
+    this.name = 'AccountSessionChangedError';
+  }
+}
+export function assertSessionEpoch(started: number): void {
+  if (started !== epoch) throw new AccountSessionChangedError();
+}
 export const hasSyncAccount = () => account !== null;
 const detach = new Set<() => void>();
 
@@ -71,7 +80,7 @@ export function scopedDatabase(
             lease.db,
             args,
           );
-          if (started !== epoch) throw new Error('Offline account changed');
+          assertSessionEpoch(started);
           return result;
         } finally {
           lease.active--;

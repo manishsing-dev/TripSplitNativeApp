@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AppState, AppStateStatus, Platform } from 'react-native';
 import { showToast } from '../utils/toast';
 import { normalizeApiError } from '../utils/error';
+import { AccountSessionChangedError } from '../db/sessionEpoch';
 
 // ============================================================
 // Query Client Configuration
@@ -17,6 +18,7 @@ const queryClient = new QueryClient({
       retry: (failureCount, error: any) => {
         const status = error?.statusCode || error?.response?.status;
         if (
+          error instanceof AccountSessionChangedError ||
           status === 401 ||
           status === 403 ||
           error?.code === 'NETWORK_OFFLINE'

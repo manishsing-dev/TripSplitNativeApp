@@ -5,6 +5,7 @@ import {
   useInfiniteQuery,
 } from '@tanstack/react-query';
 import { showToast } from '../utils/toast';
+import { assertSessionEpoch, getSessionEpoch } from '../db/sessionEpoch';
 import { expensesApi } from '../services/api';
 import { queryKeys } from './queryKeys';
 import { expenseRepository } from '../repositories/expense.repository';
@@ -128,25 +129,33 @@ export function useTripExpenses(tripId: string, filters?: Record<string, any>) {
   return useQuery({
     queryKey: queryKeys.expenses.byTrip(tripId, filters),
     queryFn: async () => {
+      const epoch = getSessionEpoch();
       const canonicalId = await tripRepository.getCanonicalTripId(tripId);
+      assertSessionEpoch(epoch);
       const targetId = canonicalId || tripId;
       try {
         const response = await expensesApi.getTripExpenses(targetId, {
           ...filters,
           view: filters?.view || 'full',
         });
+        assertSessionEpoch(epoch);
         const items = response.data?.expenses || [];
         if (items.length > 0) {
           await expenseRepository
             .reconcileServerExpenses(targetId, items)
             .catch(() => {});
         }
+        assertSessionEpoch(epoch);
         return response.data;
-      } catch {
+      } catch (error) {
+        assertSessionEpoch(epoch);
+        if (!isTransientOfflineError(error)) throw error;
         let localExpenses = await expenseRepository.getTripExpenses(targetId);
+        assertSessionEpoch(epoch);
         if (localExpenses.length === 0 && canonicalId) {
           localExpenses = await expenseRepository.getTripExpenses(tripId);
         }
+        assertSessionEpoch(epoch);
         return {
           expenses: localExpenses,
           pagination: {
@@ -174,7 +183,9 @@ export function useInfiniteTripExpenses(
   return useInfiniteQuery({
     queryKey: [...queryKeys.expenses.byTrip(tripId, filters), 'infinite'],
     queryFn: async ({ pageParam = 1 }) => {
+      const epoch = getSessionEpoch();
       const canonicalId = await tripRepository.getCanonicalTripId(tripId);
+      assertSessionEpoch(epoch);
       const targetId = canonicalId || tripId;
       try {
         const response = await expensesApi.getTripExpenses(targetId, {
@@ -182,12 +193,17 @@ export function useInfiniteTripExpenses(
           page: pageParam,
           limit: 30,
         });
+        assertSessionEpoch(epoch);
         return response.data;
-      } catch {
+      } catch (error) {
+        assertSessionEpoch(epoch);
+        if (!isTransientOfflineError(error)) throw error;
         let localExpenses = await expenseRepository.getTripExpenses(targetId);
+        assertSessionEpoch(epoch);
         if (localExpenses.length === 0 && canonicalId) {
           localExpenses = await expenseRepository.getTripExpenses(tripId);
         }
+        assertSessionEpoch(epoch);
         return {
           expenses: localExpenses,
           pagination: {

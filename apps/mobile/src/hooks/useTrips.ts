@@ -4,7 +4,11 @@ import {
   useQueryClient,
   useInfiniteQuery,
 } from '@tanstack/react-query';
-import { getSessionEpoch } from '../db/sessionEpoch';
+import {
+  AccountSessionChangedError,
+  assertSessionEpoch,
+  getSessionEpoch,
+} from '../db/sessionEpoch';
 import { tripsApi } from '../services/api';
 import { queryKeys } from './queryKeys';
 import { ITrip } from '../types/trip.types';
@@ -43,6 +47,7 @@ export function useMyTrips(filters?: {
   return useInfiniteQuery({
     queryKey: queryKeys.trips.list(filters),
     queryFn: async ({ pageParam = 1 }) => {
+      const epoch = getSessionEpoch();
       try {
         const response = await tripsApi.getMyTrips({
           ...filters,
@@ -50,14 +55,19 @@ export function useMyTrips(filters?: {
           limit: 10,
           includeStats: pageParam === 1 ? 'true' : 'false',
         });
+        assertSessionEpoch(epoch);
         if (response.data?.trips) {
           await tripRepository
             .reconcileServerTrips(response.data.trips)
             .catch(() => {});
         }
+        assertSessionEpoch(epoch);
         return response.data; // returns { trips, pagination, stats }
       } catch (error) {
+        assertSessionEpoch(epoch);
+        if (!isTransientOfflineError(error)) throw error;
         const localTrips = await tripRepository.getLocalTrips();
+        assertSessionEpoch(epoch);
         if (localTrips.length === 0) {
           throw error;
         }
@@ -105,7 +115,8 @@ export function useMyTrips(filters?: {
       return undefined;
     },
     initialPageParam: 1,
-    retry: 1,
+    retry: (count, error) =>
+      !(error instanceof AccountSessionChangedError) && count < 1,
   });
 }
 
@@ -117,14 +128,19 @@ export function useLatestTrip() {
   return useQuery({
     queryKey: queryKeys.trips.latest,
     queryFn: async () => {
+      const epoch = getSessionEpoch();
       try {
         const response = await tripsApi.getMyTrips({
           limit: 1,
           includeStats: 'false',
         });
+        assertSessionEpoch(epoch);
         return response.data?.trips?.[0] || null;
-      } catch {
+      } catch (error) {
+        assertSessionEpoch(epoch);
+        if (!isTransientOfflineError(error)) throw error;
         const localTrips = await tripRepository.getLocalTrips();
+        assertSessionEpoch(epoch);
         return localTrips[0]
           ? localTrips[0].rawJson
             ? JSON.parse(localTrips[0].rawJson)
