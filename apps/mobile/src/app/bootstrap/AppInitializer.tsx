@@ -1,25 +1,31 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, Text, View } from 'react-native';
-import { ServiceRegistry } from './ServiceRegistry';
-import { initializeDI } from '../../core/di';
+import React, { useCallback, useContext, useEffect, useState } from 'react';
+import { EnvironmentContext } from './EnvironmentLoader';
+import { StartupStatus } from './StartupStatus';
+
+function InitializedServices() {
+  const { ServiceRegistry } =
+    require('./ServiceRegistry') as typeof import('./ServiceRegistry');
+  return <ServiceRegistry />;
+}
 
 export function AppInitializer() {
+  const config = useContext(EnvironmentContext);
   const [initialized, setInitialized] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState(false);
 
   const initialize = useCallback(() => {
     try {
-      setError(null);
-      initializeDI();
+      setError(false);
+      if (!config) throw new Error('Application configuration is missing');
+      const { initializeDI } =
+        require('../../core/di') as typeof import('../../core/di');
+      initializeDI(config);
       setInitialized(true);
-    } catch (err: any) {
-      if (__DEV__) {
-        console.error('>>> [BOOT] Initialization failed', err);
-      }
+    } catch {
       setInitialized(false);
-      setError(err?.message || 'Unable to initialize application services.');
+      setError(true);
     }
-  }, []);
+  }, [config]);
 
   useEffect(() => {
     initialize();
@@ -27,47 +33,13 @@ export function AppInitializer() {
 
   if (error) {
     return (
-      <View
-        style={{
-          flex: 1,
-          justifyContent: 'center',
-          alignItems: 'center',
-          padding: 24,
-        }}
-      >
-        <Text
-          style={{
-            color: '#ef4444',
-            fontSize: 16,
-            fontWeight: '600',
-            textAlign: 'center',
-            marginBottom: 12,
-          }}
-        >
-          Startup Error: {error}
-        </Text>
-        <Pressable
-          onPress={initialize}
-          style={{
-            backgroundColor: '#14532d',
-            paddingHorizontal: 18,
-            paddingVertical: 10,
-            borderRadius: 8,
-          }}
-        >
-          <Text style={{ color: '#ffffff', fontWeight: '600' }}>Retry</Text>
-        </Pressable>
-      </View>
+      <StartupStatus
+        title="Startup error"
+        description="Application services could not initialize. Try again."
+        onRetry={initialize}
+      />
     );
   }
-
-  if (!initialized) {
-    return (
-      <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
-        <ActivityIndicator size="large" color="#14532d" />
-      </View>
-    );
-  }
-
-  return <ServiceRegistry />;
+  if (!initialized) return <StartupStatus title="Starting the app…" />;
+  return <InitializedServices />;
 }

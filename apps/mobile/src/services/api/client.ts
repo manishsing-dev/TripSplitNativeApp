@@ -1,4 +1,4 @@
-import { getSessionEpoch } from '../../db/sessionEpoch';
+import { getSessionEpoch, onSyncAccountChange } from '../../db/sessionEpoch';
 import axios, {
   AxiosInstance,
   AxiosRequestConfig,
@@ -33,6 +33,11 @@ export function clearApiEtagCache(): void {
   getEtagCache.clear();
   for (const read of pendingReads) read.abort();
   pendingReads.clear();
+}
+// Bind eviction and cancellation to the actual account boundary, not simply
+// whichever sign-out/auth path happened to call a manual cache reset.
+if (typeof onSyncAccountChange === 'function') {
+  onSyncAccountChange(clearApiEtagCache);
 }
 
 function buildGetCacheKey(
@@ -117,7 +122,9 @@ export async function reactNativeFetchAdapter(
 
   const binary = reqConfig.responseType === 'blob';
   const cacheKey =
-    method === 'GET' && !binary ? buildGetCacheKey(fullUrl, headers) : null;
+    method === 'GET' && !binary && !(reqConfig as any)._skipEtagCache
+      ? buildGetCacheKey(fullUrl, headers)
+      : null;
   if (
     cacheKey &&
     !readHeaderCaseInsensitive(headers, 'If-None-Match') &&
@@ -274,7 +281,14 @@ export async function reactNativeFetchAdapter(
 
 // Stamp at invocation, before Axios schedules asynchronous request interceptors.
 function sessionConfig(config: AxiosRequestConfig | undefined, epoch: number) {
-  return { ...config, _sessionEpoch: epoch };
+  // Axios merges its default 2xx validateStatus even when the caller omitted
+  // one. Stamp the caller's intent before merging; strict fresh-membership
+  // checks retain their explicit 200-only validator.
+  return {
+    ...config,
+    _sessionEpoch: epoch,
+    _allowNotModified: config?.validateStatus === undefined,
+  };
 }
 
 function requestEpoch(config?: AxiosRequestConfig) {
@@ -516,7 +530,7 @@ class ApiClient {
         }
 
         // Allow HTTP 304 Not Modified for GET requests so cached ETag responses never throw
-        if (method === 'GET' && !axiosConfig.validateStatus) {
+        if (method === 'GET' && (axiosConfig as any)._allowNotModified) {
           axiosConfig.validateStatus = status =>
             (status >= 200 && status < 300) || status === 304;
         }
@@ -558,7 +572,11 @@ class ApiClient {
         const reqUrl = response.config.url ?? '';
         const method = (response.config.method ?? 'GET').toUpperCase();
 
-        if (method === 'GET' && response.config.responseType !== 'blob') {
+        if (
+          method === 'GET' &&
+          response.config.responseType !== 'blob' &&
+          !(response.config as any)._skipEtagCache
+        ) {
           const fullUrl = this.client.getUri(response.config);
           const rawReqHeaders = response.config.headers as
             Record<string, any> | undefined;
@@ -840,6 +858,9 @@ class ApiClient {
       sessionConfig(config, epoch),
     );
     assertApiSession(epoch);
+    if (response.status === 304 && isEmptyPayload(response.data)) {
+      throw new ApiError('Cached response unavailable', 502, 'CACHE_MISS');
+    }
     return response.data;
   }
 

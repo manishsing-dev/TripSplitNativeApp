@@ -7,7 +7,8 @@ import React, {
 import type { AuthRepository, SessionRepository } from '@tripsplit/domain';
 import { createAuthRepository } from '@/features/authentication/infrastructure/authRepository';
 import { HttpClient } from '@/core/network/HttpClient';
-import { createRuntimeConfig } from '@/core/config/runtimeConfig';
+import { EnvironmentContext } from './EnvironmentLoader';
+import type { RuntimeConfig } from '@/core/config/runtimeConfig';
 import { EncryptedSessionRepository } from '@/core/storage/EncryptedSessionRepository';
 
 export type AppServices = Readonly<{
@@ -18,8 +19,7 @@ export type AppServices = Readonly<{
 
 const AppServicesContext = createContext<AppServices | null>(null);
 
-function createServices(): AppServices {
-  const runtimeConfig = createRuntimeConfig();
+function createServices(runtimeConfig: RuntimeConfig): AppServices {
   const sessionRepository = new EncryptedSessionRepository();
   const publicHttpClient = new HttpClient({
     baseUrl: runtimeConfig.apiBaseUrl,
@@ -58,7 +58,11 @@ function createServices(): AppServices {
 }
 
 export function AppServicesProvider({ children }: PropsWithChildren) {
-  const services = useMemo(createServices, []);
+  const runtimeConfig = useContext(EnvironmentContext);
+  const services = useMemo(() => {
+    if (!runtimeConfig) throw new Error('Application configuration is missing');
+    return createServices(runtimeConfig);
+  }, [runtimeConfig]);
   return (
     <AppServicesContext.Provider value={services}>
       {children}
