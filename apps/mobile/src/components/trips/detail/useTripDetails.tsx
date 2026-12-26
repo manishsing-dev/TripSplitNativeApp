@@ -1,3 +1,4 @@
+import { getPassportTrip } from './passportModel';
 import GlobalLoader from '../../common/GlobalLoader';
 import AppIcon from '../../common/AppIcon';
 import React, {
@@ -109,7 +110,13 @@ export function useTripDetails() {
     }
   }, [id, subscribeToTrip, unsubscribeFromTrip]);
 
-  const { data: trip, isLoading, refetch: refetchTrip } = useTrip(id);
+  const {
+    data: trip,
+    isLoading,
+    isError: tripError,
+    isPlaceholderData: tripPlaceholder,
+    refetch: refetchTrip,
+  } = useTrip(id);
 
   const { data: settlementData, isError: settlementError } = useSettlement(
     id as string,
@@ -679,6 +686,12 @@ export function useTripDetails() {
     setShowMoreActionsModal,
     activeSubView,
     trip,
+    passportTrip: getPassportTrip(
+      id,
+      trip as any,
+      user as any,
+      Boolean(tripError || tripPlaceholder),
+    ),
     budget,
     isOverBudget,
     spent,

@@ -27,6 +27,7 @@ export const TripOverviewTab = ({
   setShowMoreActionsModal,
   activeSubView,
   trip,
+  passportTrip,
   budget,
   isOverBudget,
   cs,
@@ -47,6 +48,7 @@ export const TripOverviewTab = ({
   | 'setShowMoreActionsModal'
   | 'activeSubView'
   | 'trip'
+  | 'passportTrip'
   | 'budget'
   | 'isOverBudget'
   | 'cs'
@@ -286,6 +288,7 @@ export const TripOverviewTab = ({
         theme={theme}
         cs={cs}
         trip={trip}
+        passportTrip={passportTrip}
         onBack={() => setActiveSubView('overview')}
       />
     )}
