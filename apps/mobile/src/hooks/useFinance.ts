@@ -1,3 +1,4 @@
+import { getSessionEpoch, assertSessionEpoch } from '../db/sessionEpoch';
 // hooks/useFinance.ts
 
 import {
@@ -16,7 +17,7 @@ export const financeKeys = {
     [...financeKeys.all, 'analytics', params] as const,
   trends: (params?: any) => [...financeKeys.all, 'trends', params] as const,
   transactions: (params?: any) =>
-    [...financeKeys.all, 'transactions', params] as const,
+    [...financeKeys.all, 'transactions', params, getSessionEpoch()] as const,
   transaction: (id: string) => [...financeKeys.all, 'transaction', id] as const,
   budget: (params?: any) => [...financeKeys.all, 'budget', params] as const,
   bills: (params?: any) => [...financeKeys.all, 'bills', params] as const,
@@ -144,6 +145,10 @@ export function useInfiniteTransactions(params?: {
   type?:
     | 'income'
     | 'expense'
+    | 'lent'
+    | 'borrowed'
+    | 'repayment'
+    | 'lending_all'
     | 'regular'
     | 'all_expenses'
     | 'transfer'
@@ -158,10 +163,17 @@ export function useInfiniteTransactions(params?: {
   return useInfiniteQuery({
     queryKey: [...financeKeys.transactions(params), 'infinite'],
     queryFn: async ({ pageParam = 1 }) => {
+      const epoch = getSessionEpoch();
       const response = await financeApi.getTransactions({
         ...params,
         page: pageParam,
       });
+      assertSessionEpoch(epoch);
+      if (
+        response.success !== true ||
+        !Array.isArray(response.data?.transactions)
+      )
+        throw new Error('Transactions are unavailable.');
       return response.data;
     },
     getNextPageParam: (lastPage: any) => {
@@ -178,7 +190,14 @@ export function useTransactions(params?: any) {
   return useQuery({
     queryKey: financeKeys.transactions(params),
     queryFn: async () => {
+      const epoch = getSessionEpoch();
       const response = await financeApi.getTransactions(params);
+      assertSessionEpoch(epoch);
+      if (
+        response.success !== true ||
+        !Array.isArray(response.data?.transactions)
+      )
+        throw new Error('Transactions are unavailable.');
       return response.data;
     },
     staleTime: 2 * 60 * 1000,

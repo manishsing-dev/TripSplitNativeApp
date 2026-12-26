@@ -1,3 +1,4 @@
+import { formatFinanceAmount } from '../../utils/financeTransactionSummary';
 // components/ui/TransactionCard.tsx
 import React, { useMemo } from 'react';
 import {
@@ -144,9 +145,14 @@ export function TransactionCard({
   const isRepayment = type === 'repayment';
   const isPositive = isIncome || isBorrowed;
 
-  const symbol =
-    transaction.currency === 'INR' ? '₹' : `${transaction.currency} `;
-  const amountText = `${isPositive ? '+' : '−'}${symbol}${Number(transaction.amount || 0).toLocaleString('en-IN')}`;
+  const formattedAmount = formatFinanceAmount(
+    transaction.amount,
+    transaction.currency,
+  );
+  const amountText =
+    formattedAmount === 'Unavailable'
+      ? 'Amount unavailable'
+      : `${isPositive ? '+' : '−'}${formattedAmount}`;
   const when = formatWhen(transaction.date);
   const tripName = transaction.tripName || transaction.tripId?.title;
   const cover = isTrip ? transaction.tripId?.coverImage : undefined;
@@ -292,8 +298,11 @@ export function TransactionCard({
                     ]}
                     numberOfLines={1}
                   >
-                    Your share {symbol}
-                    {Number(transaction.myShare).toLocaleString('en-IN')}
+                    Your share{' '}
+                    {formatFinanceAmount(
+                      transaction.myShare,
+                      transaction.currency,
+                    )}
                   </Text>
                 )}
               </View>

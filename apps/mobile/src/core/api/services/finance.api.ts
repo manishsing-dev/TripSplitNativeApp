@@ -1,6 +1,7 @@
 // services/api/finance.api.ts
 
 import { apiClient, ApiResponse } from './client';
+import type { FinanceTransactionsPage } from '../../../utils/financeTransactionSummary';
 
 export const financeApi = {
   // ─────────────────────────────────────────────────────────────
@@ -50,6 +51,12 @@ export const financeApi = {
     type?:
       | 'income'
       | 'expense'
+      | 'regular'
+      | 'all_expenses'
+      | 'lent'
+      | 'borrowed'
+      | 'repayment'
+      | 'lending_all'
       | 'transfer'
       | 'trip_expense'
       | 'settlement_paid'
@@ -68,7 +75,10 @@ export const financeApi = {
     sortBy?: string;
     sortOrder?: 'asc' | 'desc';
   }) => {
-    return apiClient.get('/finance/transactions', { params });
+    return apiClient.get<ApiResponse<FinanceTransactionsPage>>(
+      '/finance/transactions',
+      { params },
+    );
   },
 
   getTransactionById: (id: string) => {
