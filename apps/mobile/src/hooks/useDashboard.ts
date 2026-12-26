@@ -1,4 +1,8 @@
-import { getSessionEpoch, onSyncAccountChange } from '../db/sessionEpoch';
+import {
+  assertSessionEpoch,
+  getSessionEpoch,
+  onSyncAccountChange,
+} from '../db/sessionEpoch';
 import { getLocalDatabase } from '../db';
 import { toMajorUnits, toMinorUnits } from '../utils/money/money';
 import { useQuery } from '@tanstack/react-query';
@@ -300,20 +304,51 @@ async function fetchDashboardWithOfflineFallback<T>(
 ): Promise<T> {
   const epoch = getSessionEpoch();
   try {
-    return await fetcher();
+    const result = await fetcher();
+    assertSessionEpoch(epoch);
+    return result;
   } catch (error) {
     // Never mask auth/server/timeout errors or empty local caches as zero-balance dashboards
     if (epoch !== getSessionEpoch() || !isTransientOfflineError(error)) {
       throw error;
     }
     const offline = await getOfflineDashboardSnapshot(epoch, filters);
+    assertSessionEpoch(epoch);
     const hasLocalData =
       offline.quickStats.totalTrips > 0 || offline.recentExpenses.length > 0;
     if (!hasLocalData) {
       throw error;
     }
-    return projectOffline(offline);
+    const projected = projectOffline(offline);
+    assertSessionEpoch(epoch);
+    return projected;
   }
+}
+
+function verifiedDashboardPayload(response: any, field: string) {
+  const data = response?.data;
+  if (
+    response?.success === false ||
+    !data ||
+    typeof data !== 'object' ||
+    !Object.prototype.hasOwnProperty.call(data, field)
+  ) {
+    throw Object.assign(new Error('Dashboard response unavailable'), {
+      statusCode: 502,
+    });
+  }
+  const value = data[field];
+  if (
+    (field === 'quickStats' &&
+      (!value || !Number.isFinite(value.totalTrips))) ||
+    (['activeTrips', 'categories', 'pendingActions'].includes(field) &&
+      !Array.isArray(value))
+  ) {
+    throw Object.assign(new Error('Dashboard response unavailable'), {
+      statusCode: 502,
+    });
+  }
+  return data;
 }
 
 function useDashboardAuthEnabled() {
@@ -333,7 +368,7 @@ export function useDashboard(filters?: DashboardQueryParams) {
         filters,
         async () => {
           const response = await dashboardApi.getDashboard(filters);
-          return response.data;
+          return verifiedDashboardPayload(response, 'quickStats');
         },
         offline => offline,
       ),
@@ -353,7 +388,7 @@ export function useDashboardSummary(filters?: DashboardQueryParams) {
         filters,
         async () => {
           const response = await dashboardApi.getSummary(filters);
-          return response.data;
+          return verifiedDashboardPayload(response, 'quickStats');
         },
         offline => ({ quickStats: offline.quickStats }),
       ),
@@ -373,7 +408,7 @@ export function useDashboardBalances(filters?: DashboardQueryParams) {
         filters,
         async () => {
           const response = await dashboardApi.getBalances(filters);
-          return response.data;
+          return verifiedDashboardPayload(response, 'balances');
         },
         offline => ({ balances: offline.balances }),
       ),
@@ -393,7 +428,7 @@ export function useDashboardTrips(filters?: DashboardQueryParams) {
         filters,
         async () => {
           const response = await dashboardApi.getTrips(filters);
-          return response.data;
+          return verifiedDashboardPayload(response, 'activeTrips');
         },
         offline => ({
           activeTrips: offline.activeTrips,
@@ -418,7 +453,7 @@ export function useDashboardAnalytics(filters?: DashboardQueryParams) {
         filters,
         async () => {
           const response = await dashboardApi.getAnalytics(filters);
-          return response.data;
+          return verifiedDashboardPayload(response, 'categories');
         },
         offline => ({
           monthlyTrend: offline.monthlyTrend,
@@ -442,7 +477,7 @@ export function useDashboardActions(filters?: DashboardQueryParams) {
         filters,
         async () => {
           const response = await dashboardApi.getActions(filters);
-          return response.data;
+          return verifiedDashboardPayload(response, 'pendingActions');
         },
         offline => ({ pendingActions: offline.pendingActions }),
       ),

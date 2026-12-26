@@ -2,6 +2,10 @@ import { useQuery } from '@tanstack/react-query';
 import apiClient from '../services/api/client';
 import { tripRepository } from '../repositories/trip.repository';
 import { expenseRepository } from '../repositories/expense.repository';
+import { assertSessionEpoch, getSessionEpoch } from '../db/sessionEpoch';
+import { isTransientOfflineError } from '../utils/networkErrors';
+import { useAuthStore } from '../stores/auth.store';
+import { toMajorUnits, toMinorUnits } from '../utils/money/money';
 
 export function useQuickStats() {
   return useQuery({
@@ -42,53 +46,111 @@ export function useUserAnalytics(filters?: Record<string, any>) {
   return useQuery({
     queryKey: ['analytics', 'user', filters],
     queryFn: async () => {
+      const epoch = getSessionEpoch();
       try {
         const response = await apiClient.get('/analytics/user', {
           params: filters,
         });
+        assertSessionEpoch(epoch);
+        if (response.success === false || !response.data?.summary) {
+          throw Object.assign(
+            new Error('Selected date analytics unavailable'),
+            { statusCode: 502 },
+          );
+        }
         return response.data;
-      } catch {
-        const localTrips = await tripRepository.getLocalTrips().catch(() => []);
-        const allExpenses: any[] = [];
-        for (const trip of localTrips) {
-          const exps = await expenseRepository
-            .getTripExpenses(trip.id)
-            .catch(() => []);
-          allExpenses.push(...exps);
-        }
-
-        let totalSpent = 0;
-        const categoryMap: Record<string, number> = {};
-        for (const exp of allExpenses) {
-          const amount = exp.amountBase || exp.amountLocal || 0;
-          totalSpent += amount;
-          const cat = exp.category || 'other';
-          categoryMap[cat] = (categoryMap[cat] || 0) + amount;
-        }
-
-        const categories = Object.entries(categoryMap).map(
-          ([category, totalAmount]) => ({
-            category,
-            totalAmount,
-            percentage:
-              totalSpent > 0 ? Math.round((totalAmount / totalSpent) * 100) : 0,
-          }),
+      } catch (error) {
+        assertSessionEpoch(epoch);
+        if (!isTransientOfflineError(error)) throw error;
+        // The server reports the current user's split, not unrelated gross expenses.
+        // Offline fallback only covers explicit supported date filters and one
+        // verified currency; it cannot manufacture missing conversions/trends.
+        if (
+          Object.keys(filters || {}).some(
+            key => !['groupBy', 'startDate', 'endDate'].includes(key),
+          ) ||
+          (filters?.groupBy && filters.groupBy !== 'month')
+        )
+          throw error;
+        const start = filters?.startDate
+          ? Date.parse(filters.startDate)
+          : -Infinity;
+        const endDate = filters?.endDate
+          ? Date.parse(filters.endDate)
+          : Infinity;
+        const end = /^\d{4}-\d{2}-\d{2}$/.test(filters?.endDate || '')
+          ? endDate + 86400000 - 1
+          : endDate;
+        if (!(start <= end)) throw error;
+        const account = useAuthStore.getState().user;
+        const ids = new Set<string>(
+          [account?._id, account?.firebaseUid, (account as any)?.id].filter(
+            Boolean,
+          ),
         );
-
+        if (!ids.size) throw error;
+        const localTrips = await tripRepository.getLocalTrips();
+        assertSessionEpoch(epoch);
+        const categoryMap = new Map<string, { minor: number; count: number }>();
+        let currency: string | null = null;
+        let totalMinor = 0;
+        let totalExpenses = 0;
+        for (const trip of localTrips) {
+          const expenses = await expenseRepository.getDashboardExpenses(
+            trip.id,
+            ids,
+          );
+          assertSessionEpoch(epoch);
+          for (const expense of expenses) {
+            const time = Date.parse(expense.date);
+            if (expense.isArchived || !(time >= start && time <= end)) continue;
+            const share = expense.splits?.find(split => ids.has(split.userId));
+            if (!share) continue;
+            const code = expense.baseCurrency;
+            if (
+              !/^[A-Z]{3}$/.test(code) ||
+              expense.reportCurrency !== code ||
+              !Number.isFinite(share.amountBase) ||
+              (currency && currency !== code)
+            )
+              throw error;
+            currency = code;
+            const amount = toMinorUnits(share.amountBase, code);
+            totalMinor += amount;
+            totalExpenses++;
+            const category = expense.category || 'other';
+            const previous = categoryMap.get(category) || {
+              minor: 0,
+              count: 0,
+            };
+            categoryMap.set(category, {
+              minor: previous.minor + amount,
+              count: previous.count + 1,
+            });
+          }
+        }
+        assertSessionEpoch(epoch);
+        if (!currency || !totalExpenses) throw error;
+        const baseCurrency = currency;
+        const categories = Array.from(categoryMap, ([category, data]) => ({
+          category,
+          currency: baseCurrency,
+          totalAmount: toMajorUnits(data.minor, baseCurrency),
+          count: data.count,
+          percentage:
+            totalMinor > 0 ? Math.round((data.minor / totalMinor) * 100) : 0,
+        }));
         return {
           summary: {
-            totalSpent,
-            totalExpenses: allExpenses.length,
-            averagePerDay: Math.round(totalSpent / 30),
+            totalSpent: toMajorUnits(totalMinor, baseCurrency),
+            totalExpenses,
+            baseCurrency,
           },
           categories,
+          offlineSnapshot: true,
           monthlySpending: [],
           dailySpending: [],
-          tripBreakdown: localTrips.map(t => ({
-            tripId: t.id,
-            title: t.title,
-            totalSpent: (t.totalSpentMinor || 0) / 100,
-          })),
+          tripBreakdown: [],
         };
       }
     },

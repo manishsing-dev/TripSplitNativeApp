@@ -17,6 +17,7 @@ import { tripRepository } from '../repositories/trip.repository';
 import { expenseRepository } from '../repositories/expense.repository';
 import { syncEngine } from '../sync/syncEngine';
 import { isTransientOfflineError } from '../utils/networkErrors';
+import { toMajorUnits } from '../utils/money/money';
 
 // ============================================================
 // Trip Templates
@@ -250,34 +251,92 @@ export function useTripSummary(tripId: string) {
   return useQuery({
     queryKey: queryKeys.trips.summary(tripId),
     queryFn: async () => {
+      const epoch = getSessionEpoch();
       const canonicalId = await tripRepository.getCanonicalTripId(tripId);
+      assertSessionEpoch(epoch);
       const targetId = canonicalId || tripId;
       try {
         const response = await tripsApi.getTripSummary(targetId);
-        return (response.data as { summary?: any })?.summary;
-      } catch {
-        const localTrip =
-          (await tripRepository.getLocalTripById(targetId)) ||
-          (canonicalId ? await tripRepository.getLocalTripById(tripId) : null);
-        let localExpenses = await expenseRepository.getTripExpenses(targetId);
-        if (localExpenses.length === 0 && canonicalId) {
-          localExpenses = await expenseRepository.getTripExpenses(tripId);
+        assertSessionEpoch(epoch);
+        const summary = (response.data as { summary?: any })?.summary;
+        if (
+          response.success === false ||
+          !summary ||
+          summary.tripId !== targetId ||
+          typeof summary.baseCurrency !== 'string' ||
+          !Number.isFinite(summary.totalSpentBase)
+        ) {
+          throw Object.assign(new Error('Trip summary unavailable'), {
+            statusCode: 502,
+          });
         }
-        const totalSpent = localExpenses.reduce(
-          (sum, e) => sum + (e.amountBase || 0),
-          0,
+        return summary;
+      } catch (error) {
+        assertSessionEpoch(epoch);
+        if (!isTransientOfflineError(error)) throw error;
+        let localTrip = await tripRepository.getLocalTripById(targetId);
+        assertSessionEpoch(epoch);
+        if (!localTrip && canonicalId) {
+          localTrip = await tripRepository.getLocalTripById(tripId);
+          assertSessionEpoch(epoch);
+        }
+        if (
+          !localTrip ||
+          !/^[A-Z]{3}$/.test(localTrip.baseCurrency) ||
+          !Number.isSafeInteger(localTrip.totalSpentMinor) ||
+          !Number.isSafeInteger(localTrip.totalBudgetMinor)
+        )
+          throw error;
+        const members = await tripRepository.getLocalTripMembers(localTrip.id);
+        assertSessionEpoch(epoch);
+        // Lazy auth-store access avoids a native Firebase/DI import cycle on startup.
+        const { useAuthStore } =
+          require('../stores/auth.store') as typeof import('../stores/auth.store');
+        const account = useAuthStore.getState().user;
+        const ids = new Set(
+          [account?._id, account?.firebaseUid, (account as any)?.id].filter(
+            Boolean,
+          ),
         );
+        if (!members.some(member => member.isActive && ids.has(member.userId)))
+          throw error;
+        // Use the account's cached trip aggregate (minor units), never an
+        // incomplete expense page or unrelated local currency as a total.
+        const currency = localTrip.baseCurrency;
         return {
-          tripId: targetId,
-          totalSpent,
-          totalBudget: (localTrip?.totalBudgetMinor || 0) / 100,
-          expenseCount: localExpenses.length,
-          recentExpenses: localExpenses.slice(0, 5),
+          tripId: localTrip.id,
+          title: localTrip.title,
+          baseCurrency: currency,
+          status: localTrip.status,
+          startDate: localTrip.startDate,
+          endDate: localTrip.endDate,
+          totalSpentBase: toMajorUnits(localTrip.totalSpentMinor, currency),
+          totalBudget: toMajorUnits(localTrip.totalBudgetMinor, currency),
+          offlineSnapshot: true,
+          members: members
+            .filter(
+              member =>
+                member.isActive &&
+                Number.isSafeInteger(member.totalPaidMinor) &&
+                Number.isSafeInteger(member.totalOwesMinor),
+            )
+            .map(member => ({
+              userId: member.userId,
+              displayName: member.displayName,
+              role: member.role,
+              photoURL: member.photoURL,
+              totalPaidBase: toMajorUnits(member.totalPaidMinor, currency),
+              totalOwesBase: toMajorUnits(member.totalOwesMinor, currency),
+              netBalance: toMajorUnits(
+                member.totalPaidMinor - member.totalOwesMinor,
+                currency,
+              ),
+            })),
         };
       }
     },
     enabled: !!tripId,
-    staleTime: 1000 * 30, // 30 seconds — frequent updates
+    staleTime: 1000 * 30,
   });
 }
 

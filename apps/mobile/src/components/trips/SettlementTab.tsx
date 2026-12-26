@@ -98,7 +98,7 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
   const isWebDesktop = Platform.OS === 'web' && width > 768;
 
   const { data: trip } = useTrip(tripId);
-  const { data: summaryData } = useTripSummary(tripId);
+  const { data: summaryData, isError: summaryError } = useTripSummary(tripId);
   const {
     data: settlementData,
     isLoading,
@@ -148,7 +148,10 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
     () => (expensesData?.pages || []).flatMap((page: any) => page.expenses),
     [expensesData],
   );
-  const summaryMembers = summaryData?.summary?.members || [];
+  const summaryMembers =
+    summaryError || summaryData?.offlineSnapshot
+      ? undefined
+      : summaryData?.members;
   const baseCurrency = settlement?.baseCurrency || trip?.baseCurrency || 'INR';
 
   React.useEffect(() => {
@@ -548,7 +551,7 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
               <Text
                 style={[styles.statValue, { color: theme.colors.textPrimary }]}
               >
-                {summaryMembers.length}
+                {Array.isArray(summaryMembers) ? summaryMembers.length : '—'}
               </Text>
             </View>
           </View>

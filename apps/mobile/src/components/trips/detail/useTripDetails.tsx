@@ -1,3 +1,4 @@
+import { recentExpensePanelState } from '../../../utils/reportMoney';
 import { getPassportTrip } from './passportModel';
 import GlobalLoader from '../../common/GlobalLoader';
 import AppIcon from '../../common/AppIcon';
@@ -179,9 +180,12 @@ export function useTripDetails() {
     useState(false);
 
   // Fetch recent expenses for the overview tab
-  const { data: expensesInfiniteData } = useInfiniteTripExpenses(id as string, {
+  const recentExpenseQuery = useInfiniteTripExpenses(id as string, {
     limit: 5,
   });
+  const expensesInfiniteData = recentExpenseQuery.data;
+  const recentExpensesState = recentExpensePanelState(recentExpenseQuery);
+  const retryRecentExpenses = recentExpenseQuery.refetch;
 
   const recentExpenses = useMemo(() => {
     return expensesInfiniteData?.pages?.[0]?.expenses?.slice(0, 4) || [];
@@ -697,6 +701,8 @@ export function useTripDetails() {
     spent,
     progressPercent,
     recentExpenses,
+    recentExpensesState,
+    retryRecentExpenses,
     members,
     settlementData,
     settlementBalancesAvailable,

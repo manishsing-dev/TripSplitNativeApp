@@ -1,3 +1,4 @@
+import { getCurrencySymbol } from '../../../../utils/formatters';
 import React, { useMemo } from 'react';
 import {
   View,
@@ -95,7 +96,7 @@ export default function TripSummaryScreen() {
     memberCount = members.length,
   } = summary;
 
-  const cs = baseCurrency === 'INR' ? '₹' : baseCurrency === 'USD' ? '$' : '€';
+  const cs = getCurrencySymbol(baseCurrency);
 
   const formatCurrency = (val: number) => {
     if (!val || val === 0) return `${cs}0`;
@@ -105,12 +106,15 @@ export default function TripSummaryScreen() {
     return `${cs}${val.toLocaleString('en-IN')}`;
   };
 
-  const totalBudget = stops.reduce(
-    (sum: number, s: any) => sum + (s.budgetHealth || 0),
-    0,
-  );
+  const totalBudget =
+    typeof summary.totalBudget === 'number' &&
+    Number.isFinite(summary.totalBudget)
+      ? summary.totalBudget
+      : null;
   const progressPercent =
-    totalBudget > 0 ? Math.min((totalSpentBase / totalBudget) * 100, 100) : 0;
+    totalBudget !== null && totalBudget > 0
+      ? Math.min((totalSpentBase / totalBudget) * 100, 100)
+      : 0;
   const isOverBudget = progressPercent >= 100;
 
   const sDate = startDate ? new Date(startDate) : new Date();
@@ -189,7 +193,9 @@ export default function TripSummaryScreen() {
               <View style={styles.heroBadge}>
                 <AppIcon name="map-pin" size={12} color="#38BDF8" />
                 <Text style={styles.heroBadgeText}>
-                  {stopCount} {stopCount === 1 ? 'Stop' : 'Stops'}
+                  {summary.offlineSnapshot
+                    ? 'Stops unavailable offline'
+                    : `${stopCount} ${stopCount === 1 ? 'Stop' : 'Stops'}`}
                 </Text>
               </View>
               <View style={styles.heroBadge}>
@@ -231,19 +237,28 @@ export default function TripSummaryScreen() {
               <View style={styles.heroStat}>
                 <Text style={styles.heroStatLabel}>TRIP BUDGET</Text>
                 <Text style={styles.heroStatValue}>
-                  {totalBudget > 0
+                  {totalBudget !== null && totalBudget > 0
                     ? `${cs}${totalBudget.toLocaleString('en-IN')}`
-                    : 'No Budget Set'}
+                    : totalBudget === null
+                      ? 'Budget unavailable'
+                      : 'No Budget Set'}
                 </Text>
                 <Text style={styles.heroStatSub}>
-                  {totalBudget > 0
+                  {totalBudget !== null && totalBudget > 0
                     ? `${formatCurrency(totalBudget)} allocated`
-                    : 'Live tracking'}
+                    : totalBudget === null
+                      ? 'Unavailable'
+                      : 'Live tracking'}
                 </Text>
               </View>
             </View>
 
-            {totalBudget > 0 && (
+            {summary.offlineSnapshot && (
+              <Text style={{ color: theme.colors.textSecondary }}>
+                Cached trip totals · offline
+              </Text>
+            )}
+            {totalBudget !== null && totalBudget > 0 && (
               <View style={styles.progressContainer}>
                 <View style={styles.progressLabelRow}>
                   <Text style={styles.progressLabelLeft}>

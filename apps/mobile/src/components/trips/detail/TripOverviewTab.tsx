@@ -6,6 +6,10 @@ import { ArrivalConciergeCard } from '../../local';
 import { GlassCard } from '../../ui/GlassCard';
 import { haptics } from '../../../utils/haptics';
 import { formatAmount } from '../../../utils/formatters';
+import {
+  expenseReportMoney,
+  formatVerifiedReportMoney,
+} from '../../../utils/reportMoney';
 import { getStopCoverImage } from '../../../utils/tripImage';
 import { TravelAffiliateCard } from '../../ads/TravelAffiliateCard';
 import { getCategoryIconAndColor } from './TripControls';
@@ -34,6 +38,8 @@ export const TripOverviewTab = ({
   spent,
   progressPercent,
   recentExpenses,
+  recentExpensesState,
+  retryRecentExpenses,
   dur,
 }: Pick<
   TripDetails,
@@ -55,6 +61,8 @@ export const TripOverviewTab = ({
   | 'spent'
   | 'progressPercent'
   | 'recentExpenses'
+  | 'recentExpensesState'
+  | 'retryRecentExpenses'
   | 'dur'
 >) => (
   <View style={styles.tabContent}>
@@ -336,11 +344,14 @@ export const TripOverviewTab = ({
                   },
                 ]}
               >
-                {budget > 0
-                  ? isOverBudget
-                    ? 'Over Budget'
-                    : 'On Track'
-                  : 'Live Tracking'}
+                {!Number.isFinite(trip.totalSpentBase) ||
+                !Number.isFinite(trip.totalBudget)
+                  ? 'Totals unavailable'
+                  : budget > 0
+                    ? isOverBudget
+                      ? 'Over Budget'
+                      : 'On Track'
+                    : 'Live Tracking'}
               </Text>
             </View>
           </View>
@@ -361,8 +372,10 @@ export const TripOverviewTab = ({
                   { color: theme.colors.textPrimary },
                 ]}
               >
-                {cs}
-                {spent.toLocaleString()}
+                {formatVerifiedReportMoney(
+                  trip.totalSpentBase,
+                  trip.baseCurrency,
+                ) ?? 'Unavailable'}
               </Text>
             </View>
             <View style={{ flex: 1, alignItems: 'flex-end' }}>
@@ -380,53 +393,65 @@ export const TripOverviewTab = ({
                   { color: theme.colors.textSecondary },
                 ]}
               >
-                {budget > 0 ? `${cs}${budget.toLocaleString()}` : 'No Limit'}
+                {!Number.isFinite(trip.totalBudget)
+                  ? 'Unavailable'
+                  : budget > 0
+                    ? (formatVerifiedReportMoney(
+                        trip.totalBudget,
+                        trip.baseCurrency,
+                      ) ?? 'Unavailable')
+                    : 'No Limit'}
               </Text>
             </View>
           </View>
 
           {/* Progress Bar */}
-          <View style={styles.cleanProgressBarBg}>
-            <View
-              style={[
-                styles.cleanProgressBarFill,
-                {
-                  width: `${Math.min(progressPercent, 100)}%`,
-                  backgroundColor: isOverBudget
-                    ? theme.colors.danger
-                    : theme.colors.primary,
-                },
-              ]}
-            />
-          </View>
-          <View style={styles.cleanProgressFooter}>
-            <Text
-              style={[
-                styles.cleanProgressSubtext,
-                { color: theme.colors.textTertiary },
-              ]}
-            >
-              {budget > 0
-                ? `${progressPercent.toFixed(0)}% of budget used`
-                : `${trip.stops?.length || 0} destinations logged`}
-            </Text>
-            {budget > 0 && (
-              <Text
-                style={[
-                  styles.cleanProgressRemaining,
-                  {
-                    color: isOverBudget
-                      ? theme.colors.danger
-                      : theme.colors.success,
-                  },
-                ]}
-              >
-                {isOverBudget
-                  ? `${cs}${(spent - budget).toLocaleString()} over`
-                  : `${cs}${(budget - spent).toLocaleString()} left`}
-              </Text>
+          {Number.isFinite(trip.totalSpentBase) &&
+            Number.isFinite(trip.totalBudget) && (
+              <>
+                <View style={styles.cleanProgressBarBg}>
+                  <View
+                    style={[
+                      styles.cleanProgressBarFill,
+                      {
+                        width: `${Math.min(progressPercent, 100)}%`,
+                        backgroundColor: isOverBudget
+                          ? theme.colors.danger
+                          : theme.colors.primary,
+                      },
+                    ]}
+                  />
+                </View>
+                <View style={styles.cleanProgressFooter}>
+                  <Text
+                    style={[
+                      styles.cleanProgressSubtext,
+                      { color: theme.colors.textTertiary },
+                    ]}
+                  >
+                    {budget > 0
+                      ? `${progressPercent.toFixed(0)}% of budget used`
+                      : `${trip.stops?.length || 0} destinations logged`}
+                  </Text>
+                  {budget > 0 && (
+                    <Text
+                      style={[
+                        styles.cleanProgressRemaining,
+                        {
+                          color: isOverBudget
+                            ? theme.colors.danger
+                            : theme.colors.success,
+                        },
+                      ]}
+                    >
+                      {isOverBudget
+                        ? `${cs}${(spent - budget).toLocaleString()} over`
+                        : `${cs}${(budget - spent).toLocaleString()} left`}
+                    </Text>
+                  )}
+                </View>
+              </>
             )}
-          </View>
         </GlassCard>
 
         {/* Recent Expenses Section (matching media_1790183686571.jpg) */}
@@ -451,10 +476,42 @@ export const TripOverviewTab = ({
           </Pressable>
         </View>
 
-        {recentExpenses.length > 0 ? (
+        {recentExpensesState === 'offline' && (
+          <Text style={{ color: theme.colors.textSecondary }}>
+            Cached expenses · offline
+          </Text>
+        )}
+        {recentExpensesState === 'loading' ||
+        recentExpensesState === 'unavailable' ? (
+          <GlassCard
+            style={styles.emptyExpenseMiniCard}
+            intensity={theme.isDark ? 10 : 5}
+          >
+            <Text
+              accessibilityRole="alert"
+              style={[
+                styles.emptyExpenseMiniText,
+                { color: theme.colors.textSecondary },
+              ]}
+            >
+              {recentExpensesState === 'loading'
+                ? 'Loading recent expenses…'
+                : 'Recent expenses unavailable.'}
+            </Text>
+            {recentExpensesState === 'unavailable' && (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => retryRecentExpenses()}
+              >
+                <Text style={{ color: theme.colors.primary }}>Retry</Text>
+              </Pressable>
+            )}
+          </GlassCard>
+        ) : recentExpenses.length > 0 ? (
           <View style={styles.recentExpensesList}>
             {recentExpenses.map((exp: any) => {
               const catMeta = getCategoryIconAndColor(exp.category);
+              const reportMoney = expenseReportMoney(exp, trip.baseCurrency);
               return (
                 <Pressable
                   key={exp._id}
@@ -512,16 +569,18 @@ export const TripOverviewTab = ({
                         { color: theme.colors.textPrimary },
                       ]}
                     >
-                      {exp.localCurrency === 'INR' ||
-                      trip.baseCurrency === 'INR'
-                        ? '₹'
-                        : exp.localCurrency || trip.baseCurrency || ''}{' '}
-                      {(
-                        exp.amountLocal ||
-                        exp.amountBase ||
-                        0
-                      ).toLocaleString()}
+                      {reportMoney.primary}
                     </Text>
+                    {reportMoney.secondary && (
+                      <Text
+                        style={{
+                          color: theme.colors.textSecondary,
+                          fontSize: 11,
+                        }}
+                      >
+                        {reportMoney.secondary} base
+                      </Text>
+                    )}
                     <AppIcon
                       name="chevron-right"
                       size={14}
@@ -544,7 +603,9 @@ export const TripOverviewTab = ({
                 { color: theme.colors.textSecondary },
               ]}
             >
-              No expenses logged yet. Tap + to record your first bill!
+              {recentExpensesState === 'offline'
+                ? 'No cached expenses available while offline.'
+                : 'No expenses logged yet. Tap + to record your first bill!'}
             </Text>
             <Pressable
               style={[

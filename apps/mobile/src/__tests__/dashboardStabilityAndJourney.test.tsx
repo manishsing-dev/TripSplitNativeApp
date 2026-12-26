@@ -264,6 +264,7 @@ jest.mock('../services/api/dashboard.api', () => ({
 }));
 
 import { useDashboard } from '../hooks/useDashboard';
+import { bindSyncAccount } from '../db/sessionEpoch';
 import { useUserJourneyState } from '../hooks/useUserJourneyState';
 import DashboardScreen from '../app/(app)/(tabs)/dashboard';
 import { router } from 'expo-router';
@@ -299,6 +300,48 @@ describe('TripSplitNative Dashboard Stability, Journey Classification & Web Pari
       photoURL: null,
       stats: { totalExpenses: 0, totalSettled: 0 },
     };
+  });
+
+  it('rejects a successful delayed dashboard response after account switch without local fallback', async () => {
+    bindSyncAccount('alice', true);
+    mockGetDashboard.mockImplementationOnce(async () => {
+      bindSyncAccount('bob');
+      return { success: true, data: { quickStats: { totalTrips: 10 } } };
+    });
+    const client = createTestClient();
+    const { result } = renderHook(() => useDashboard(), {
+      wrapper: makeWrapper(client),
+    });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(result.current.data).toBeUndefined();
+    expect(mockGetLocalTrips).not.toHaveBeenCalled();
+    bindSyncAccount(null);
+  });
+
+  it('distinguishes explicit zero dashboard counts from malformed success without local fallback', async () => {
+    mockGetDashboard.mockResolvedValueOnce({
+      success: true,
+      data: { quickStats: { totalTrips: 0 } },
+    });
+    const client = createTestClient();
+    const { result, unmount } = renderHook(() => useDashboard(), {
+      wrapper: makeWrapper(client),
+    });
+    await waitFor(() =>
+      expect(result.current.data?.quickStats.totalTrips).toBe(0),
+    );
+    unmount();
+    client.clear();
+    mockGetDashboard.mockResolvedValueOnce({
+      success: true,
+      data: { quickStats: null },
+    });
+    const malformed = renderHook(() => useDashboard(), {
+      wrapper: makeWrapper(client),
+    });
+    await waitFor(() => expect(malformed.result.current.isError).toBe(true));
+    expect(malformed.result.current.data).toBeUndefined();
+    expect(mockGetLocalTrips).not.toHaveBeenCalled();
   });
 
   it('does not fetch dashboard before auth initialization completes', async () => {

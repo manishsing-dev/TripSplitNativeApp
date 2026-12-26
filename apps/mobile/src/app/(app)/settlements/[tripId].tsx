@@ -89,7 +89,11 @@ export default function SettlementScreen() {
 
   // Queries
   const { data: trip } = useTrip(tripId);
-  const { data: summaryData, refetch: refetchSummary } = useTripSummary(tripId);
+  const {
+    data: summaryData,
+    isError: summaryError,
+    refetch: refetchSummary,
+  } = useTripSummary(tripId);
   const {
     data: settlementData,
     isLoading,
@@ -191,7 +195,10 @@ export default function SettlementScreen() {
     () => (expensesData?.pages || []).flatMap((page: any) => page.expenses),
     [expensesData],
   );
-  const summaryMembers = summaryData?.summary?.members || [];
+  const summaryMembers =
+    summaryError || summaryData?.offlineSnapshot
+      ? []
+      : summaryData?.members || [];
   const baseCurrency = settlement?.baseCurrency || trip?.baseCurrency || 'INR';
 
   // Identity resolution

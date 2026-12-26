@@ -194,6 +194,14 @@ export function useInfiniteTripExpenses(
           limit: 30,
         });
         assertSessionEpoch(epoch);
+        if (
+          response.success === false ||
+          !Array.isArray(response.data?.expenses)
+        ) {
+          throw Object.assign(new Error('Trip expenses unavailable'), {
+            statusCode: 502,
+          });
+        }
         return response.data;
       } catch (error) {
         assertSessionEpoch(epoch);
@@ -206,6 +214,7 @@ export function useInfiniteTripExpenses(
         assertSessionEpoch(epoch);
         return {
           expenses: localExpenses,
+          offlineSnapshot: true,
           pagination: {
             total: localExpenses.length,
             page: pageParam,

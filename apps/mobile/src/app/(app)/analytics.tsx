@@ -1,3 +1,7 @@
+import {
+  selectedRangeSummary,
+  formatVerifiedReportMoney,
+} from '../../utils/reportMoney';
 import React, { useState, useMemo, useCallback, useEffect } from 'react';
 import {
   View,
@@ -128,6 +132,7 @@ export default function AnalyticsScreen() {
   const {
     data: rawAnalyticsData,
     isLoading: analyticsLoading,
+    isError: analyticsError,
     refetch: refetchAnalytics,
     isRefetching: analyticsRefetching,
   } = useUserAnalytics({
@@ -151,20 +156,21 @@ export default function AnalyticsScreen() {
     return rawDashboard?.data || rawDashboard || {};
   }, [rawDashboard]);
 
-  const summary = analytics?.summary || {};
-  const categories = analytics?.categories || yearly?.categories || [];
-  const monthlySpending =
-    analytics?.monthlySpending || yearly?.monthlyBreakdown || [];
+  const rangeSummary = selectedRangeSummary(analytics);
+  const categories = analytics?.categories || [];
+  const monthlySpending = analytics?.monthlySpending || [];
   const dailySpending = analytics?.dailySpending || [];
   const tripBreakdown = analytics?.tripBreakdown || [];
   const dayPattern = analytics?.dayOfWeekPattern || [];
   const highestExpense = analytics?.highestExpense;
   const lowestExpense = analytics?.lowestExpense;
 
-  const totalSpent = summary?.totalSpent || yearly?.totalSpent || 0;
-  const totalTransactions =
-    summary?.totalExpenses || yearly?.totalExpenses || 0;
-  const avgPerDay = summary?.averagePerDay || totalSpent / 30;
+  const totalSpent = rangeSummary?.totalSpent ?? 0;
+  const totalTransactions = rangeSummary?.totalExpenses ?? 0;
+  const avgPerDay = rangeSummary?.averagePerDay ?? null;
+  const reportCurrency = rangeSummary?.currency;
+  const money = (value: unknown, currency = reportCurrency) =>
+    formatVerifiedReportMoney(value, currency) ?? 'Amount unavailable';
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -197,7 +203,7 @@ export default function AnalyticsScreen() {
   const hasData =
     totalSpent > 0 || categories.length > 0 || monthlySpending.length > 0;
 
-  if (analyticsLoading && !refreshing && !hasData) {
+  if (analyticsLoading && !rangeSummary) {
     return (
       <GlobalBackground>
         <View style={styles.loadingContainer}>
@@ -211,6 +217,50 @@ export default function AnalyticsScreen() {
           >
             Synthesizing spending intelligence…
           </Text>
+        </View>
+      </GlobalBackground>
+    );
+  }
+
+  if (analyticsError || !rangeSummary) {
+    return (
+      <GlobalBackground>
+        <View style={styles.loadingContainer}>
+          <Text
+            accessibilityRole="alert"
+            style={[styles.loadingText, { color: theme.colors.textSecondary }]}
+          >
+            Selected date totals unavailable. Currency totals could not be
+            verified.
+          </Text>
+          <View
+            style={{
+              flexDirection: 'row',
+              flexWrap: 'wrap',
+              gap: 12,
+              justifyContent: 'center',
+            }}
+          >
+            {(['1M', '3M', '6M', '1Y', 'ALL'] as const).map(range => (
+              <Pressable
+                key={range}
+                accessibilityRole="button"
+                accessibilityState={{ selected: timeRange === range }}
+                onPress={() => setTimeRange(range)}
+              >
+                <Text style={{ color: theme.colors.primary }}>{range}</Text>
+              </Pressable>
+            ))}
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => refetchAnalytics()}
+          >
+            <Text style={{ color: theme.colors.primary }}>Retry</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" onPress={() => router.back()}>
+            <Text style={{ color: theme.colors.primary }}>Go back</Text>
+          </Pressable>
         </View>
       </GlobalBackground>
     );
@@ -263,7 +313,9 @@ export default function AnalyticsScreen() {
               <Text
                 style={[styles.headerSub, { color: theme.colors.textTertiary }]}
               >
-                Macro spending telemetry & trip breakdown
+                {analytics.offlineSnapshot
+                  ? 'Cached spending · offline'
+                  : 'Macro spending telemetry & trip breakdown'}
               </Text>
             </View>
           </View>
@@ -393,7 +445,7 @@ export default function AnalyticsScreen() {
                         { color: theme.colors.textPrimary },
                       ]}
                     >
-                      ₹{totalSpent.toLocaleString('en-IN')}
+                      {money(totalSpent)}
                     </Text>
                     <Text
                       style={[
@@ -443,7 +495,7 @@ export default function AnalyticsScreen() {
                         { color: theme.colors.positive },
                       ]}
                     >
-                      ₹{Math.round(avgPerDay).toLocaleString('en-IN')}
+                      {money(avgPerDay)}
                     </Text>
                     <Text
                       style={[
@@ -496,9 +548,9 @@ export default function AnalyticsScreen() {
                       ]}
                       numberOfLines={1}
                     >
-                      ₹
-                      {(highestExpense?.amountBase || 0).toLocaleString(
-                        'en-IN',
+                      {money(
+                        highestExpense?.amountBase,
+                        highestExpense?.baseCurrency || reportCurrency,
                       )}
                     </Text>
                     <Text
@@ -551,8 +603,10 @@ export default function AnalyticsScreen() {
                       ]}
                       numberOfLines={1}
                     >
-                      ₹
-                      {(lowestExpense?.amountBase || 0).toLocaleString('en-IN')}
+                      {money(
+                        lowestExpense?.amountBase,
+                        lowestExpense?.baseCurrency || reportCurrency,
+                      )}
                     </Text>
                     <Text
                       style={[
@@ -670,9 +724,9 @@ export default function AnalyticsScreen() {
                                       { color: theme.colors.textPrimary },
                                     ]}
                                   >
-                                    ₹
-                                    {Number(c.totalAmount || 0).toLocaleString(
-                                      'en-IN',
+                                    {money(
+                                      c.totalAmount,
+                                      c.currency || reportCurrency,
                                     )}
                                   </Text>
                                   <Text
@@ -905,9 +959,11 @@ export default function AnalyticsScreen() {
                                   { color: theme.colors.textPrimary },
                                 ]}
                               >
-                                ₹
-                                {Number(t.totalAmount || 0).toLocaleString(
-                                  'en-IN',
+                                {money(
+                                  t.totalAmount,
+                                  t.baseCurrency ||
+                                    t.currency ||
+                                    reportCurrency,
                                 )}
                               </Text>
                               <Text
