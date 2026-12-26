@@ -9,6 +9,7 @@ import {
   withTripAccessLock,
 } from '../db/tripRevocation';
 import { reauthorizeRevokedTrip } from '../services/tripMembershipReauthorization';
+import { syncPullContinuationKey } from '../db/syncPullContinuation';
 import { useTrip } from '../hooks/useTrips';
 
 const mockMetadata = new Map<string, string>();
@@ -80,6 +81,9 @@ beforeEach(() => {
     '2026-12-26T12:00:00.000Z',
   );
   mockMetadata.set('last_sync_timestamp', '2026-12-26T13:00:00.000Z');
+  mockMetadata.set(syncPullContinuationKey(), 'global-progress');
+  mockMetadata.set(syncPullContinuationKey(target), 'target-progress');
+  mockMetadata.set(syncPullContinuationKey('other'), 'other-progress');
   mockAuth.isAuthenticated = true;
   mockAuth.user = { _id: 'alice', firebaseUid: 'alice-fb' };
   bindSyncAccount('alice', true);
@@ -94,9 +98,17 @@ it('clears only the matching durable marker after a new uncached member-guarded 
   expect(mockMetadata.get('last_sync_timestamp')).toBe(
     '2026-12-26T13:00:00.000Z',
   );
-  expect(mockDb.setSyncMetadata.mock.calls[0][0]).toBe(
-    `last_sync_timestamp_trip_${target}`,
+  expect(mockMetadata.get(syncPullContinuationKey())).toBe('');
+  expect(mockMetadata.get(syncPullContinuationKey(target))).toBe('');
+  expect(mockMetadata.get(syncPullContinuationKey('other'))).toBe(
+    'other-progress',
   );
+  expect(mockDb.setSyncMetadata.mock.calls.map(([key]) => key)).toEqual([
+    syncPullContinuationKey(),
+    syncPullContinuationKey(target),
+    `last_sync_timestamp_trip_${target}`,
+    key,
+  ]);
   expect(mockGetRaw).toHaveBeenCalledWith(
     '/trips/trip-a',
     expect.objectContaining({

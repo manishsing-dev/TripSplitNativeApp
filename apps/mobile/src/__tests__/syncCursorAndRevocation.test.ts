@@ -54,6 +54,10 @@ jest.mock('../sync/conflictResolver', () => ({
 }));
 
 import { SyncEngine } from '../sync/syncEngine';
+import {
+  syncPullContinuationKey,
+  readSyncPullContinuation,
+} from '../db/syncPullContinuation';
 import { notifyTripRevocation, tripRevocationKey } from '../db/tripRevocation';
 
 describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Pagination & Revocation', () => {
@@ -389,7 +393,7 @@ describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Paginatio
       expect(mockPost).toHaveBeenCalledTimes(2);
     },
   );
-  it('stops at 200 incomplete pages without advancing, but allows an explicit terminal page 200', async () => {
+  it('stops at 200 incomplete pages, resumes exact opaque cursor on next engine run, and commits only terminal snapshot', async () => {
     mockMetadata.set('last_sync_timestamp', watermark);
     let n = 0;
     mockPost.mockImplementation(async () =>
@@ -400,16 +404,240 @@ describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Paginatio
     );
     expect(mockPost).toHaveBeenCalledTimes(200);
     expect(mockMetadata.get('last_sync_timestamp')).toBe(watermark);
-    n = 0;
+    expect(
+      readSyncPullContinuation(
+        mockMetadata.get(syncPullContinuationKey())!,
+        undefined,
+        watermark,
+      ),
+    ).toMatchObject({
+      originalSince: watermark,
+      fixedUpper: snapshot,
+      nextCursor: 'opaque-200',
+    });
     mockPost.mockClear();
     mockPost.mockImplementation(async () => {
       n++;
-      return n === 200
+      return n === 205
         ? page()
         : page({ hasMore: true, nextCursor: `opaque-${n}` });
     });
     expect((await new SyncEngine().pullRemoteChanges()).errors).toEqual([]);
+    expect(mockPost).toHaveBeenCalledTimes(5);
+    expect(mockPost.mock.calls[0][1]).toMatchObject({
+      sinceTimestamp: watermark,
+      cursor: 'opaque-200',
+    });
     expect(mockMetadata.get('last_sync_timestamp')).toBe(snapshot);
+    expect(mockMetadata.get(syncPullContinuationKey())).toBe('');
+  });
+  it('allows an explicit terminal page 200 during a new traversal', async () => {
+    mockMetadata.set('last_sync_timestamp', watermark);
+    let n = 0;
+    mockPost.mockImplementation(async () =>
+      ++n === 200 ? page() : page({ hasMore: true, nextCursor: `opaque-${n}` }),
+    );
+    expect((await new SyncEngine().pullRemoteChanges()).errors).toEqual([]);
+    expect(mockPost).toHaveBeenCalledTimes(200);
+    expect(mockMetadata.get('last_sync_timestamp')).toBe(snapshot);
+    expect(mockMetadata.get(syncPullContinuationKey())).toBe('');
+  });
+  const continuation = (scope?: string, cursor = 'saved-cursor') =>
+    JSON.stringify({
+      version: 1,
+      scopeTripId: scope ?? null,
+      originalSince: watermark,
+      fixedUpper: snapshot,
+      nextCursor: cursor,
+      seenCursors: [cursor],
+    });
+  it('crash before progress persistence replays the applied page from old lower, while interruption after persistence resumes it', async () => {
+    mockMetadata.set('last_sync_timestamp', watermark);
+    const row = {
+      _id: 'e',
+      tripId: 't',
+      amountLocal: 1,
+      localCurrency: 'INR',
+      baseCurrency: 'INR',
+      updatedAt: watermark,
+      createdAt: watermark,
+    };
+    mockDb.setSyncMetadata.mockRejectedValueOnce(new Error('disk unavailable'));
+    mockPost.mockResolvedValueOnce(
+      page({ expenses: [row], hasMore: true, nextCursor: 'after-e' }),
+    );
+    expect((await new SyncEngine().pullRemoteChanges()).errors).toContain(
+      'disk unavailable',
+    );
+    expect(mockDb.saveExpense).toHaveBeenCalledTimes(1);
+    expect(mockMetadata.get(syncPullContinuationKey())).toBeUndefined();
+    expect(mockMetadata.get('last_sync_timestamp')).toBe(watermark);
+    mockPost
+      .mockResolvedValueOnce(
+        page({ expenses: [row], hasMore: true, nextCursor: 'after-e' }),
+      )
+      .mockRejectedValueOnce(new Error('Network interrupted'));
+    expect((await new SyncEngine().pullRemoteChanges()).errors).toContain(
+      'Network interrupted',
+    );
+    expect(mockDb.saveExpense).toHaveBeenCalledTimes(2);
+    expect(mockDb.saveExpense.mock.calls[0]).toEqual(
+      mockDb.saveExpense.mock.calls[1],
+    );
+    expect(mockPost.mock.calls[1][1].cursor).toBeUndefined();
+    expect(
+      JSON.parse(mockMetadata.get(syncPullContinuationKey())!).nextCursor,
+    ).toBe('after-e');
+    mockPost.mockResolvedValueOnce(page());
+    expect((await new SyncEngine().pullRemoteChanges()).errors).toEqual([]);
+    expect(mockPost.mock.calls.at(-1)?.[1]).toMatchObject({
+      cursor: 'after-e',
+      sinceTimestamp: watermark,
+    });
+    expect(mockMetadata.get('last_sync_timestamp')).toBe(snapshot);
+  });
+  it('terminal watermark survives cleanup interruption; stale progress cannot resume when originalSince mismatches', async () => {
+    mockMetadata.set('last_sync_timestamp', watermark);
+    mockMetadata.set(syncPullContinuationKey(), continuation());
+    mockDb.setSyncMetadata
+      .mockImplementationOnce(async (key, val) => {
+        mockMetadata.set(key, val);
+      })
+      .mockRejectedValueOnce(new Error('cleanup unavailable'));
+    mockPost.mockResolvedValueOnce(page());
+    expect((await new SyncEngine().pullRemoteChanges()).errors).toContain(
+      'cleanup unavailable',
+    );
+    expect(mockMetadata.get('last_sync_timestamp')).toBe(snapshot);
+    expect(mockMetadata.get(syncPullContinuationKey())).toBe(continuation());
+    mockPost.mockResolvedValueOnce(
+      page({ serverTimestamp: '2026-12-17T04:00:00.000Z' }),
+    );
+    expect((await new SyncEngine().pullRemoteChanges()).errors).toEqual([]);
+    expect(mockPost.mock.calls.at(-1)?.[1]).toEqual({
+      sinceTimestamp: snapshot,
+      tripId: undefined,
+      limit: 100,
+    });
+    expect(mockMetadata.get(syncPullContinuationKey())).toBe('');
+  });
+  it('expired/tampered signed cursor 400 clears only same scope; 503 or transient outage keeps progress', async () => {
+    mockMetadata.set('last_sync_timestamp_trip_t1', watermark);
+    mockMetadata.set(syncPullContinuationKey('t1'), continuation('t1'));
+    mockMetadata.set(syncPullContinuationKey(), continuation());
+    mockPost.mockRejectedValueOnce(
+      Object.assign(new Error('Signing unavailable'), {
+        statusCode: 503,
+        code: 'SYNC_CURSOR_UNAVAILABLE',
+      }),
+    );
+    expect((await new SyncEngine().pullRemoteChanges('t1')).errors).toContain(
+      'Signing unavailable',
+    );
+    expect(mockMetadata.get(syncPullContinuationKey('t1'))).toBe(
+      continuation('t1'),
+    );
+    mockPost.mockRejectedValueOnce(
+      Object.assign(new Error('Invalid cursor'), {
+        statusCode: 400,
+        code: 'SYNC_CURSOR_INVALID',
+      }),
+    );
+    expect((await new SyncEngine().pullRemoteChanges('t1')).errors).toContain(
+      'Invalid cursor',
+    );
+    expect(mockPost).toHaveBeenCalledTimes(2);
+    expect(mockMetadata.get(syncPullContinuationKey('t1'))).toBe('');
+    expect(mockMetadata.get(syncPullContinuationKey())).toBe(continuation());
+    expect(mockMetadata.get('last_sync_timestamp_trip_t1')).toBe(watermark);
+    mockPost.mockResolvedValueOnce(page());
+    expect((await new SyncEngine().pullRemoteChanges('t1')).errors).toEqual([]);
+    expect(mockPost.mock.calls.at(-1)?.[1]).toEqual({
+      sinceTimestamp: watermark,
+      tripId: 't1',
+      limit: 100,
+    });
+  });
+  it('rejects wrong scope/malformed local progress and repeated earlier signed token across runs', async () => {
+    mockMetadata.set('last_sync_timestamp_trip_t1', watermark);
+    mockMetadata.set(syncPullContinuationKey('t1'), continuation('other'));
+    mockPost
+      .mockResolvedValueOnce(page({ hasMore: true, nextCursor: 'fresh-1' }))
+      .mockRejectedValueOnce(new Error('offline'));
+    expect((await new SyncEngine().pullRemoteChanges('t1')).errors).toContain(
+      'offline',
+    );
+    expect(mockPost.mock.calls[0][1].cursor).toBeUndefined();
+    // Resume from fresh-1, apply fresh-2, then reject a cycle back to fresh-1.
+    mockPost
+      .mockResolvedValueOnce(page({ hasMore: true, nextCursor: 'fresh-2' }))
+      .mockResolvedValueOnce(page({ hasMore: true, nextCursor: 'fresh-1' }));
+    expect(
+      (await new SyncEngine().pullRemoteChanges('t1')).errors[0],
+    ).toContain('Invalid');
+    expect(mockMetadata.get(syncPullContinuationKey('t1'))).toBe('');
+    expect(mockMetadata.get('last_sync_timestamp_trip_t1')).toBe(watermark);
+  });
+  it('durable revocation clears global and affected scoped continuation without clearing unrelated scopes', async () => {
+    mockMetadata.set('last_sync_timestamp_trip_t1', watermark);
+    mockMetadata.set(syncPullContinuationKey('t1'), continuation('t1'));
+    mockMetadata.set(syncPullContinuationKey('t2'), continuation('t2'));
+    mockMetadata.set(syncPullContinuationKey(), continuation());
+    mockPost.mockResolvedValueOnce(page({ revokedTripIds: ['t1'] }));
+    expect((await new SyncEngine().pullRemoteChanges('t1')).errors).toEqual([]);
+    expect(mockMetadata.get(syncPullContinuationKey('t1'))).toBe('');
+    expect(mockMetadata.get(syncPullContinuationKey())).toBe('');
+    expect(mockMetadata.get(syncPullContinuationKey('t2'))).toBe(
+      continuation('t2'),
+    );
+    expect(mockMetadata.has(tripRevocationKey('t1'))).toBe(true);
+    expect(mockMetadata.get('last_sync_timestamp_trip_t1')).toBe(snapshot);
+  });
+  it('account-specific database metadata never resumes another account same scope token', async () => {
+    const alice = new Map<string, string>([
+      [syncPullContinuationKey('t1'), continuation('t1')],
+      ['last_sync_timestamp_trip_t1', watermark],
+    ]);
+    const bob = new Map<string, string>([
+      ['last_sync_timestamp_trip_t1', watermark],
+    ]);
+    let active = alice;
+    mockDb.getSyncMetadata.mockImplementation(
+      async key => active.get(key) ?? null,
+    );
+    mockDb.setSyncMetadata.mockImplementation(async (key, val) => {
+      active.set(key, val);
+    });
+    let finish!: (value: any) => void;
+    let started!: () => void;
+    const began = new Promise<void>(resolve => {
+      started = resolve;
+    });
+    mockPost.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          finish = resolve;
+          started();
+        }),
+    );
+    const pending = new SyncEngine().pullRemoteChanges('t1');
+    await began;
+    expect(mockPost.mock.calls[0][1].cursor).toBe('saved-cursor');
+    mockEpoch++;
+    active = bob;
+    finish(page({ hasMore: true, nextCursor: 'alice-next' }));
+    await expect(pending).rejects.toThrow('account changed');
+    expect(bob.has(syncPullContinuationKey('t1'))).toBe(false);
+    mockPost.mockResolvedValueOnce(page());
+    expect((await new SyncEngine().pullRemoteChanges('t1')).errors).toEqual([]);
+    expect(mockPost.mock.calls.at(-1)?.[1].cursor).toBeUndefined();
+    expect(alice.get(syncPullContinuationKey('t1'))).toBe(continuation('t1'));
+    mockDb.getSyncMetadata.mockImplementation(
+      async key => mockMetadata.get(key) ?? null,
+    );
+    mockDb.setSyncMetadata.mockImplementation(async (key, val) => {
+      mockMetadata.set(key, val);
+    });
   });
   it('refuses unrelated scoped rows and a missing sync endpoint without global fallback', async () => {
     mockMetadata.set('last_sync_timestamp_trip_t1', watermark);
@@ -435,8 +663,7 @@ describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Paginatio
         }),
     );
     const pending = new SyncEngine().pullRemoteChanges();
-    await Promise.resolve();
-    await Promise.resolve();
+    while (!finish) await Promise.resolve();
     mockEpoch++;
     finish(page({ trips: [{ _id: 'old-account' }] }));
     await expect(pending).rejects.toThrow('account changed');
@@ -448,9 +675,9 @@ describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Paginatio
           finish = resolve;
         }),
     );
+    const previousFinish = finish;
     const pending2 = new SyncEngine().pullRemoteChanges();
-    await Promise.resolve();
-    await Promise.resolve();
+    while (finish === previousFinish) await Promise.resolve();
     notifyTripRevocation();
     finish(page({ trips: [{ _id: 'old-membership' }] }));
     expect((await pending2).errors[0]).toContain('membership changed');

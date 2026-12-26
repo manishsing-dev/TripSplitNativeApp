@@ -17,6 +17,10 @@ import apiClient, {
   clearApiResponseCache,
 } from './api/client';
 import type { ITrip } from '../types/trip.types';
+import {
+  withSyncContinuationLock,
+  clearTripSyncContinuations,
+} from '../db/syncPullContinuation';
 import { generateUUID } from '../utils/uuid';
 
 function getLocalDatabase() {
@@ -95,29 +99,35 @@ export async function reauthorizeRevokedTrip(
   )
     throw revokedTripError();
 
-  return withTripAccessLock(epoch, target.id, async () => {
-    assertSessionEpoch(epoch);
-    const db = getLocalDatabase();
-    const marker = await db.getSyncMetadata(tripRevocationKey(target.id));
-    assertSessionEpoch(epoch);
-    const latestIds = currentAccountIds();
-    if (
-      revision !== getTripRevocationRevision() ||
-      marker !== target.marker ||
-      latestIds.size !== account.size ||
-      [...account].some(id => !latestIds.has(id))
-    )
-      throw revokedTripError();
-    // No local draft, conflict record, or queue entry is deleted or retried.
-    // Only the account's access marker transitions, after fresh membership.
-    // A newly authorized member may need historical children that predate
-    // the previous scoped cursor. Reset it before lifting the durable barrier.
-    await db.setSyncMetadata(`last_sync_timestamp_trip_${target.id}`, '');
-    assertSessionEpoch(epoch);
-    await db.setSyncMetadata(tripRevocationKey(target.id), '');
-    assertSessionEpoch(epoch);
-    notifyTripRevocation();
-    clearApiResponseCache();
-    return fresh;
-  });
+  return withTripAccessLock(epoch, target.id, async () =>
+    withSyncContinuationLock(epoch, async () => {
+      assertSessionEpoch(epoch);
+      const db = getLocalDatabase();
+      const marker = await db.getSyncMetadata(tripRevocationKey(target.id));
+      assertSessionEpoch(epoch);
+      const latestIds = currentAccountIds();
+      if (
+        revision !== getTripRevocationRevision() ||
+        marker !== target.marker ||
+        latestIds.size !== account.size ||
+        [...account].some(id => !latestIds.has(id))
+      )
+        throw revokedTripError();
+      // No local draft, conflict record, or queue entry is deleted or retried.
+      // Only the account's access marker transitions, after fresh membership.
+      await clearTripSyncContinuations(db, target.id, () =>
+        assertSessionEpoch(epoch),
+      );
+      assertSessionEpoch(epoch);
+      // A newly authorized member may need historical children that predate
+      // the previous scoped cursor. Reset it before lifting the durable barrier.
+      await db.setSyncMetadata(`last_sync_timestamp_trip_${target.id}`, '');
+      assertSessionEpoch(epoch);
+      await db.setSyncMetadata(tripRevocationKey(target.id), '');
+      assertSessionEpoch(epoch);
+      notifyTripRevocation();
+      clearApiResponseCache();
+      return fresh;
+    }),
+  );
 }
