@@ -170,112 +170,108 @@ describe('Phase 4B Mobile Checkout, Region & Vendor UI Fixes', () => {
     expect(formatAmount(minorStringToMajor('840000'), 'INR')).toBe('₹8.4K');
   });
 
-  it('authorizes sandbox escrow payment, invokes webhook, and saves voucher into MMKV offline vault', async () => {
+  it('synthetic or missing provider proof never opens or authorizes a gateway; verified pending intent shows exact denomination only', async () => {
     const onSuccess = jest.fn();
-    const { getByText } = render(
+    const booking = {
+      id: 'bk_in_123',
+      currency: 'KWD',
+      priceSnapshotMinor: 12345,
+      priceBreakdown: { currency: 'KWD', travelerPaysMinor: 12345 },
+    };
+    const base = {
+      bookingPayment: {
+        id: 'pay_in_1',
+        bookingRequestId: booking.id,
+        travelerUserId: 'synthetic-traveler',
+        paymentMode: 'ONLINE_ESCROW',
+        provider: 'razorpay',
+        providerOrderId: 'order_fixture123',
+        grossAmountMinor: 12345,
+        currency: 'KWD',
+        status: 'CREATED',
+      },
+      provider: 'razorpay',
+      orderId: 'order_fixture123',
+      amountMinor: 12345,
+      currency: 'KWD',
+      paymentMode: 'ONLINE_ESCROW',
+      requiresGatewayCheckout: true,
+    } as any;
+    const mockResult = {
+      ...base,
+      provider: 'mock',
+      orderId: 'order_mock_abc',
+      bookingPayment: {
+        ...base.bookingPayment,
+        provider: 'mock',
+        providerOrderId: 'order_mock_abc',
+      },
+    };
+    const { getByText, queryByText, unmount } = render(
       <PaymentGatewaySheet
-        visible={true}
-        bookingId="bk_in_123"
-        businessName="Himalayan Sanctum"
-        bookingReference="WK-9001"
-        checkoutResult={{
-          bookingPayment: {
-            id: 'pay_in_1',
-            paymentMode: 'ONLINE_ESCROW',
-            provider: 'mock',
-            providerOrderId: 'order_mock_abc123',
-            grossAmountMinor: 450000,
-            currency: 'INR',
-            status: 'CREATED',
-          },
-          provider: 'mock',
-          orderId: 'order_mock_abc123',
-          amountMinor: 450000,
-          currency: 'INR',
-          paymentMode: 'ONLINE_ESCROW',
-          requiresGatewayCheckout: true,
-        }}
-        onSuccess={onSuccess}
+        visible
+        bookingId={booking.id}
+        reviewedBooking={booking}
+        businessName="Synthetic venue"
+        checkoutResult={mockResult}
         onClose={jest.fn()}
+        onSuccess={onSuccess}
       />,
     );
-
-    expect(getByText('₹4.5K')).toBeTruthy();
-    fireEvent.press(getByText('Authorize Escrow Payment'));
-
-    await waitFor(() => {
-      expect(mockNotifyWebhook).toHaveBeenCalledWith(
-        'razorpay',
-        expect.objectContaining({ event: 'payment.captured' }),
-      );
-      expect(mockGetBookingDetail).toHaveBeenCalledWith('bk_in_123');
-      expect(onSuccess).toHaveBeenCalled();
-    });
-  });
-  it('old account checkout verification callback cannot write any voucher or report success after account switch', async () => {
-    const onSuccess = jest.fn();
-    let resolveOld: (data: any) => void = () => {};
-    mockGetBookingDetail.mockImplementationOnce(
-      () =>
-        new Promise(resolve => {
-          resolveOld = resolve;
-        }),
+    expect(getByText('Amount unavailable')).toBeTruthy();
+    expect(queryByText('Authorize Escrow Payment')).toBeNull();
+    expect(queryByText('Verify Payment Settlement')).toBeNull();
+    expect(mockNotifyWebhook).not.toHaveBeenCalled();
+    expect(mockGetBookingDetail).not.toHaveBeenCalled();
+    unmount();
+    const pending = render(
+      <PaymentGatewaySheet
+        visible
+        bookingId={booking.id}
+        reviewedBooking={booking}
+        businessName="Synthetic venue"
+        checkoutResult={base}
+        onClose={jest.fn()}
+        onSuccess={onSuccess}
+      />,
     );
+    expect(pending.getByText('KWD 12.345')).toBeTruthy();
+    expect(
+      pending.getByText('Online payment verification unavailable'),
+    ).toBeTruthy();
+    expect(
+      pending.getByText(/existing payment order requires review/),
+    ).toBeTruthy();
+    expect(pending.queryByText('Authorize Escrow Payment')).toBeNull();
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(mockNotifyWebhook).not.toHaveBeenCalled();
+    expect(mockGetBookingDetail).not.toHaveBeenCalled();
+  });
+
+  it('old account read-only checkout review disappears on switch, with no capture or vault callback', () => {
+    const onSuccess = jest.fn();
+    const booking = {
+      id: 'bk_in_123',
+      currency: 'INR',
+      priceSnapshotMinor: 12345,
+    };
     const { getByText, queryByText } = render(
       <PaymentGatewaySheet
         visible
-        bookingId="bk_in_123"
+        bookingId={booking.id}
+        reviewedBooking={booking}
         businessName="Synthetic venue"
-        checkoutResult={{
-          bookingPayment: {
-            id: 'pay_synthetic',
-            paymentMode: 'ONLINE_ESCROW',
-            provider: 'mock',
-            providerOrderId: 'order_mock_synthetic',
-            grossAmountMinor: 12345,
-            currency: 'INR',
-            status: 'CREATED',
-          },
-          provider: 'mock',
-          orderId: 'order_mock_synthetic',
-          amountMinor: 12345,
-          currency: 'INR',
-          paymentMode: 'ONLINE_ESCROW',
-          requiresGatewayCheckout: true,
-        }}
+        checkoutResult={null}
         onSuccess={onSuccess}
         onClose={jest.fn()}
       />,
     );
-    fireEvent.press(getByText('Authorize Escrow Payment'));
-    await waitFor(() =>
-      expect(mockGetBookingDetail).toHaveBeenCalledWith('bk_in_123'),
-    );
+    expect(getByText('INR 123.45')).toBeTruthy();
     act(() => bindSyncAccount('second-synthetic-traveler', true));
-    expect(queryByText('Authorize Escrow Payment')).toBeNull();
-    await act(async () =>
-      resolveOld({
-        success: true,
-        data: {
-          id: 'bk_in_123',
-          status: 'CONFIRMED',
-          reservation: {
-            id: 'res_synthetic',
-            bookingRequestId: 'bk_in_123',
-            status: 'CONFIRMED',
-            bookingReference: 'DUMMY-REF',
-            priceSnapshotMinor: 12345,
-            currency: 'INR',
-            fulfillmentPayload: {
-              mode: 'OTP_START_END',
-              rideStartOtp: 'DUMMY',
-            },
-          },
-        },
-      }),
-    );
+    expect(queryByText('Payment review')).toBeNull();
     expect(onSuccess).not.toHaveBeenCalled();
-    expect(offlineVoucherVault.getVoucher('DUMMY-REF')).toBeNull();
-    expect(offlineVoucherVault.getBookingDetail('bk_in_123')).toBeNull();
+    expect(mockNotifyWebhook).not.toHaveBeenCalled();
+    expect(mockGetBookingDetail).not.toHaveBeenCalled();
+    expect(offlineVoucherVault.getBookingDetail(booking.id)).toBeNull();
   });
 });

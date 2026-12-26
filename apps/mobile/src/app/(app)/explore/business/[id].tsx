@@ -1,3 +1,4 @@
+import { bookingSnapshotMoney } from '../../../../utils/bookingSnapshotMoney';
 import React, { useMemo, useState } from 'react';
 import {
   Linking,
@@ -252,53 +253,39 @@ export default function BusinessDetailScreen() {
     };
   }, [checkIn, checkOut, previewGuestCount, previewUnitsCount, verticalKind]);
 
-  const startingPriceMinor = useMemo(() => {
-    if (services.length > 0) {
-      return Math.min(
-        ...services.map(
-          s => s.basePriceMinor ?? s.priceMinor ?? business?.priceMinor ?? 0,
-        ),
-      );
-    }
-    return business?.priceMinor ?? 0;
-  }, [services, business?.priceMinor]);
-
-  const previewBreakdown = useMemo<BookingPriceBreakdown>(() => {
-    const unitPriceMinor =
-      primaryService?.basePriceMinor ??
-      primaryService?.priceMinor ??
-      startingPriceMinor ??
-      0;
-    const subtotalMinor =
-      unitPriceMinor * previewUnitsCount * selectionSummary.durationCount;
-    const taxRate =
-      typeof (primaryService as any)?.taxRatePercent === 'number'
-        ? (primaryService as any).taxRatePercent
-        : 12;
-    const taxMinor = Math.round((subtotalMinor * taxRate) / 100);
-    const totalMinor = subtotalMinor + taxMinor;
-
+  const previewBreakdown = useMemo<BookingPriceBreakdown | null>(() => {
+    const source = bookingSnapshotMoney(
+      primaryService
+        ? (primaryService.basePriceMinor ?? primaryService.priceMinor)
+        : business?.priceMinor,
+      primaryService ? primaryService.currency : business?.currency,
+    );
+    if (!source) return null;
+    const total = bookingSnapshotMoney(
+      source.minor * previewUnitsCount * selectionSummary.durationCount,
+      source.currency,
+    );
+    if (!total) return null;
+    // Local pre-hold estimate is not a server fee/tax quote.
     return {
-      unitPriceMinor,
+      unitPriceMinor: source.minor,
       unitLabel: selectionSummary.unitLabel,
       unitsCount: previewUnitsCount,
       durationCount: selectionSummary.durationCount,
       durationLabel: selectionSummary.durationLabel,
-      subtotalMinor,
-      taxMinor,
+      subtotalMinor: total.minor,
+      taxMinor: 0,
       discountMinor: 0,
-      platformFeeMinor: 0,
-      convenienceFeeMinor: 0,
-      totalMinor,
-      travelerPaysMinor: totalMinor,
-      currency: primaryService?.currency || business?.currency || 'INR',
+      totalMinor: total.minor,
+      travelerPaysMinor: total.minor,
+      currency: source.currency,
     };
   }, [
     primaryService,
-    startingPriceMinor,
+    business?.priceMinor,
+    business?.currency,
     previewUnitsCount,
     selectionSummary,
-    business?.currency,
   ]);
 
   const isStillLoadingBusiness =
@@ -644,10 +631,11 @@ export default function BusinessDetailScreen() {
           </View>
 
           {/* 3C. Expandable Pre-Hold Price Details Accordion */}
-          {previewBreakdown.subtotalMinor > 0 ? (
+          {previewBreakdown && previewBreakdown.subtotalMinor > 0 ? (
             <View style={styles.accordionWrap}>
               <PriceDetailsAccordion
                 breakdown={previewBreakdown}
+                isEstimate
                 defaultExpanded
               />
             </View>
@@ -747,12 +735,8 @@ export default function BusinessDetailScreen() {
       {/* 9. Floating Luxury Concierge & Reservation Bar */}
       <BusinessBottomBar
         insetsBottom={insets.bottom}
-        startingPriceMinor={
-          previewBreakdown.totalMinor > 0
-            ? previewBreakdown.totalMinor
-            : startingPriceMinor
-        }
-        currency={previewBreakdown.currency || business.currency || 'INR'}
+        startingPriceMinor={previewBreakdown?.totalMinor}
+        currency={previewBreakdown?.currency}
         isOwnListing={isOwnListing}
         isPreviewAsCustomer={isPreviewAsCustomer}
         isVendorPreview={isVendorPreview}

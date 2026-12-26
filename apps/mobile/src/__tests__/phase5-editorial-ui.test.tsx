@@ -592,10 +592,10 @@ describe('Phase 5 Editorial UI, Offline Vault & Vendor Controls', () => {
     );
 
     expect(getByText('Price Details')).toBeTruthy();
-    expect(getByText('Platform Fee: ₹0')).toBeTruthy();
+    expect(getByText('Platform Fee: INR 0.00')).toBeTruthy();
     expect(getByText('14:22')).toBeTruthy();
     expect(getByText('Locked Total')).toBeTruthy();
-    expect(getAllByText('₹11.2K').length).toBeGreaterThanOrEqual(1);
+    expect(getAllByText('INR 11,200.00').length).toBeGreaterThanOrEqual(1);
 
     fireEvent.press(getByLabelText('Toggle price details'));
     expect(queryByText('Taxes & GST')).toBeNull();

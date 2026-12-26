@@ -4,7 +4,10 @@ import { tabularNumbersStyle } from '@tripsplit/design-system';
 import { useTheme } from '../../providers/ThemeProvider';
 import { Badge } from '../ui/Badge';
 import AppIcon from '../common/AppIcon';
-import { formatAmount } from '../../utils/formatters';
+import {
+  formatBookingSnapshotMoney,
+  bookingSnapshotMoney,
+} from '../../utils/bookingSnapshotMoney';
 import { haptics } from '../../utils/haptics';
 import type { BookingPriceBreakdown } from '../../types/local.types';
 
@@ -12,6 +15,7 @@ interface PriceDetailsAccordionProps {
   breakdown: BookingPriceBreakdown;
   defaultExpanded?: boolean;
   isLockedHold?: boolean;
+  isEstimate?: boolean;
   holdCountdownText?: string | null;
 }
 
@@ -24,27 +28,29 @@ export function PriceDetailsAccordion({
   breakdown,
   defaultExpanded = false,
   isLockedHold = false,
+  isEstimate = false,
   holdCountdownText,
 }: PriceDetailsAccordionProps) {
   const theme = useTheme();
   const [expanded, setExpanded] = useState(defaultExpanded);
 
-  const currency = breakdown.currency || 'INR';
-  const unitPriceMinor =
-    breakdown.unitPriceMinor ?? breakdown.subtotalMinor ?? 0;
-  const unitsCount = Math.max(1, breakdown.unitsCount || 1);
-  const durationCount = Math.max(1, breakdown.durationCount || 1);
-  const subtotalMinor =
-    breakdown.subtotalMinor ?? unitPriceMinor * unitsCount * durationCount;
-  const taxMinor = breakdown.taxMinor ?? 0;
-  const discountMinor = breakdown.discountMinor ?? 0;
-  const platformFeeMinor = breakdown.platformFeeMinor ?? 0;
-  const convenienceFeeMinor = breakdown.convenienceFeeMinor ?? 0;
-  const totalMinor =
-    breakdown.travelerPaysMinor ??
-    breakdown.totalMinor ??
-    subtotalMinor + taxMinor;
-  const isZeroFee = platformFeeMinor === 0 && convenienceFeeMinor === 0;
+  const currency = breakdown.currency;
+  const unitPriceMinor = breakdown.unitPriceMinor;
+  const unitsCount = breakdown.unitsCount;
+  const durationCount = breakdown.durationCount;
+  const subtotalMinor = breakdown.subtotalMinor;
+  const taxMinor = breakdown.taxMinor;
+  const discountMinor = breakdown.discountMinor;
+  const platformFeeMinor = breakdown.platformFeeMinor;
+  const convenienceFeeMinor = breakdown.convenienceFeeMinor;
+  const totalMinor = breakdown.travelerPaysMinor ?? breakdown.totalMinor;
+  const feeMinor =
+    typeof platformFeeMinor === 'number' &&
+    typeof convenienceFeeMinor === 'number'
+      ? platformFeeMinor + convenienceFeeMinor
+      : undefined;
+  const isZeroFee =
+    !isEstimate && feeMinor === 0 && Boolean(bookingSnapshotMoney(0, currency));
 
   return (
     <View
@@ -70,7 +76,10 @@ export function PriceDetailsAccordion({
             Price Details
           </Text>
           {isZeroFee ? (
-            <Badge label="Platform Fee: ₹0" variant="success" />
+            <Badge
+              label={`Platform Fee: ${formatBookingSnapshotMoney(0, currency)}`}
+              variant="success"
+            />
           ) : null}
           {isLockedHold && holdCountdownText ? (
             <View
@@ -104,7 +113,7 @@ export function PriceDetailsAccordion({
               { color: theme.colors.textPrimary },
             ]}
           >
-            {formatAmount(Math.round(totalMinor / 100), currency)}
+            {formatBookingSnapshotMoney(totalMinor, currency)}
           </Text>
           <AppIcon
             name={expanded ? 'chevron-up' : 'chevron-down'}
@@ -124,7 +133,7 @@ export function PriceDetailsAccordion({
             <Text
               style={[styles.rowLabel, { color: theme.colors.textSecondary }]}
             >
-              {formatAmount(Math.round(unitPriceMinor / 100), currency)} ×{' '}
+              {formatBookingSnapshotMoney(unitPriceMinor, currency)} ×{' '}
               {unitsCount} {breakdown.unitLabel || 'unit'} × {durationCount}{' '}
               {breakdown.durationLabel || 'night'}
             </Text>
@@ -135,29 +144,31 @@ export function PriceDetailsAccordion({
                 { color: theme.colors.textPrimary },
               ]}
             >
-              {formatAmount(Math.round(subtotalMinor / 100), currency)}
+              {formatBookingSnapshotMoney(subtotalMinor, currency)}
             </Text>
           </View>
 
-          <View style={styles.row}>
-            <Text
-              style={[styles.rowLabel, { color: theme.colors.textSecondary }]}
-            >
-              Taxes & GST
-              {breakdown.sacHsnCode ? ` (SAC ${breakdown.sacHsnCode})` : ''}
-            </Text>
-            <Text
-              style={[
-                styles.rowVal,
-                TABULAR_NUMS,
-                { color: theme.colors.textPrimary },
-              ]}
-            >
-              {formatAmount(Math.round(taxMinor / 100), currency)}
-            </Text>
-          </View>
+          {!isEstimate && (
+            <View style={styles.row}>
+              <Text
+                style={[styles.rowLabel, { color: theme.colors.textSecondary }]}
+              >
+                Taxes & GST
+                {breakdown.sacHsnCode ? ` (SAC ${breakdown.sacHsnCode})` : ''}
+              </Text>
+              <Text
+                style={[
+                  styles.rowVal,
+                  TABULAR_NUMS,
+                  { color: theme.colors.textPrimary },
+                ]}
+              >
+                {formatBookingSnapshotMoney(taxMinor, currency)}
+              </Text>
+            </View>
+          )}
 
-          {discountMinor > 0 ? (
+          {!isEstimate && discountMinor > 0 ? (
             <View style={styles.row}>
               <Text style={[styles.rowLabel, { color: theme.colors.success }]}>
                 Promo / Direct Discount
@@ -169,36 +180,33 @@ export function PriceDetailsAccordion({
                   { color: theme.colors.success },
                 ]}
               >
-                -{formatAmount(Math.round(discountMinor / 100), currency)}
+                -{formatBookingSnapshotMoney(discountMinor, currency)}
               </Text>
             </View>
           ) : null}
 
-          <View style={styles.row}>
-            <Text
-              style={[styles.rowLabel, { color: theme.colors.textSecondary }]}
-            >
-              Platform Fee
-            </Text>
-            <Text
-              style={[
-                styles.rowVal,
-                TABULAR_NUMS,
-                {
-                  color: isZeroFee
-                    ? theme.colors.success
-                    : theme.colors.textPrimary,
-                },
-              ]}
-            >
-              {isZeroFee
-                ? `${currency === 'INR' ? '₹' : ''}0`
-                : formatAmount(
-                    Math.round((platformFeeMinor + convenienceFeeMinor) / 100),
-                    currency,
-                  )}
-            </Text>
-          </View>
+          {!isEstimate && (
+            <View style={styles.row}>
+              <Text
+                style={[styles.rowLabel, { color: theme.colors.textSecondary }]}
+              >
+                Platform Fee
+              </Text>
+              <Text
+                style={[
+                  styles.rowVal,
+                  TABULAR_NUMS,
+                  {
+                    color: isZeroFee
+                      ? theme.colors.success
+                      : theme.colors.textPrimary,
+                  },
+                ]}
+              >
+                {formatBookingSnapshotMoney(feeMinor, currency)}
+              </Text>
+            </View>
+          )}
 
           <View
             style={[styles.divider, { backgroundColor: theme.colors.border }]}
@@ -208,7 +216,11 @@ export function PriceDetailsAccordion({
             <Text
               style={[styles.totalLabel, { color: theme.colors.textPrimary }]}
             >
-              {isLockedHold ? 'Locked Total' : 'Estimated Total'}
+              {isEstimate
+                ? 'Estimated price before fees'
+                : isLockedHold
+                  ? 'Locked Total'
+                  : 'Saved Total'}
             </Text>
             <Text
               style={[
@@ -217,7 +229,7 @@ export function PriceDetailsAccordion({
                 { color: theme.colors.primary },
               ]}
             >
-              {formatAmount(Math.round(totalMinor / 100), currency)}
+              {formatBookingSnapshotMoney(totalMinor, currency)}
             </Text>
           </View>
         </View>

@@ -1,3 +1,4 @@
+import { onlineCheckoutUnavailable } from '../../../utils/bookingCheckoutReview';
 import apiClient from '../client';
 import {
   Business,
@@ -105,25 +106,17 @@ export const localDiscoverApi = {
       paymentMode: 'ONLINE_ESCROW' | 'PAY_AT_HOST';
       idempotencyKey?: string;
     },
-  ) =>
-    apiClient.post<{ success: boolean; data: BookingCheckoutResult }>(
+  ) => {
+    if (payload.paymentMode !== 'PAY_AT_HOST')
+      return Promise.reject(onlineCheckoutUnavailable());
+    return apiClient.post<{ success: boolean; data: BookingCheckoutResult }>(
       `/discover/bookings/${bookingRequestId}/checkout`,
       payload,
       payload.idempotencyKey
         ? { headers: { 'Idempotency-Key': payload.idempotencyKey } }
         : undefined,
-    ),
-
-  notifySandboxPaymentWebhook: (
-    provider: 'razorpay' | 'stripe',
-    payload: Record<string, any>,
-  ) =>
-    apiClient.post<{ success: boolean; data?: any }>(
-      provider === 'stripe'
-        ? '/discover/payments/webhook/stripe'
-        : '/discover/payments/webhook',
-      payload,
-    ),
+    );
+  },
 
   getBusinessServices: (id: string) =>
     apiClient.get<{ success: boolean; data: BusinessService[] }>(

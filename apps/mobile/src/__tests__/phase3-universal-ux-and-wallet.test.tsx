@@ -266,7 +266,7 @@ describe('Phase 3A: Universal Service UX, Booking Holds, Prefill & BigInt Wallet
     expect(Object.keys(valid)).toHaveLength(0);
   });
 
-  it('renders SectionRenderer TIME_SLOT seats, ROUTE_DISPATCH fields, and ₹0 Platform Fee breakdown', () => {
+  it('renders SectionRenderer TIME_SLOT seats, ROUTE_DISPATCH fields, and exact zero INR platform fee breakdown', () => {
     const onSelectSlot = jest.fn();
     const onChangePickup = jest.fn();
     const onChangeDrop = jest.fn();
@@ -343,8 +343,8 @@ describe('Phase 3A: Universal Service UX, Booking Holds, Prefill & BigInt Wallet
     expect(getByText('09:00 - 11:00')).toBeTruthy();
     expect(getByText('5 seats left')).toBeTruthy();
     expect(getByText('Full')).toBeTruthy();
-    expect(getByText('₹0 Platform Fee')).toBeTruthy();
-    expect(getByText('₹0 (Launch Offer)')).toBeTruthy();
+    expect(getByText('INR 0.00 Platform Fee')).toBeTruthy();
+    expect(getByText('INR 0.00')).toBeTruthy();
 
     fireEvent.press(getByText('09:00 - 11:00'));
     expect(onSelectSlot).toHaveBeenCalledWith(

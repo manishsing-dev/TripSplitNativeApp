@@ -1,3 +1,8 @@
+import {
+  onlineCheckoutUnavailable,
+  reviewBookingQuote,
+  verifiedPayAtHostReservation,
+} from '../utils/bookingCheckoutReview';
 import { useMemo, useCallback, useSyncExternalStore } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { queryKeys } from './queryKeys';
@@ -2627,25 +2632,41 @@ export function useReleaseServiceHold() {
 
 export function useCheckoutBooking() {
   const queryClient = useQueryClient();
-  const { epoch } = useTravelerScope();
+  const { epoch, owner } = useTravelerScope();
   return useMutation({
     onMutate: () => epoch,
     mutationFn: async ({
       bookingRequestId,
       paymentMode,
       idempotencyKey,
+      reviewedBooking,
     }: {
       bookingRequestId: string;
       paymentMode: 'ONLINE_ESCROW' | 'PAY_AT_HOST';
       idempotencyKey?: string;
+      reviewedBooking?: unknown;
     }) => {
       requireTravelerSession(epoch);
+      // Do not create online payment orders until an owned verified status
+      // and provider-mode contract exists.
+      if (paymentMode !== 'PAY_AT_HOST') throw onlineCheckoutUnavailable();
+      const quote = reviewBookingQuote(reviewedBooking, bookingRequestId);
+      if (!quote || !owner)
+        throw new Error(
+          'Review the exact saved booking amount before confirming pay at host.',
+        );
       const res = await localDiscoverApi.checkoutBooking(bookingRequestId, {
         paymentMode,
         idempotencyKey,
       });
       requireTravelerSession(epoch);
-      if (res?.success !== true) throw travelerUnavailable();
+      if (
+        res?.success !== true ||
+        !verifiedPayAtHostReservation(res.data, quote, owner)
+      )
+        throw new Error(
+          'Reservation confirmation not verified. Review your booking status before retrying.',
+        );
       return res;
     },
     onSuccess: (res, vars, epoch) => {
