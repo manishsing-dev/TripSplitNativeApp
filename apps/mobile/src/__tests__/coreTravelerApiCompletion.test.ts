@@ -316,7 +316,15 @@ describe('Core Traveler Remaining API Contracts & Hooks', () => {
         } as any)
         .mockResolvedValueOnce({
           success: true,
-          data: { settlement: { transactions: [] }, summary: {} },
+          data: {
+            settlement: {
+              tripId,
+              baseCurrency: 'INR',
+              isStale: false,
+              transactions: [],
+            },
+            summary: {},
+          },
         } as any);
       const { result } = renderHook(() => useSettlement(tripId), {
         wrapper: createWrapper(),

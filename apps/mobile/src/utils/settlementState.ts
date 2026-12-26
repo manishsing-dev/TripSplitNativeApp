@@ -10,3 +10,73 @@ export function isOutstandingSettlement(transaction: {
 export function canRevertSettlement(status?: string): boolean {
   return status === 'initiated' || status === 'disputed';
 }
+
+const settlementStatuses = new Set([
+  'pending',
+  'initiated',
+  'confirmed',
+  'disputed',
+  'rejected',
+]);
+
+export function settlementIdentity(value: unknown): string | null {
+  if (typeof value === 'string' && value.trim() === value && value.length > 0)
+    return value;
+  if (!value || typeof value !== 'object') return null;
+  const p = value as Record<string, unknown>;
+  for (const id of [p._id, p.id, p.userId, p.firebaseUid, p.uid]) {
+    if (typeof id === 'string' && id.trim() === id && id.length > 0) return id;
+  }
+  return null;
+}
+
+/** Names are display labels, never proof that a transfer belongs to the user. */
+export function matchesSettlementParticipant(
+  value: unknown,
+  aliases: ReadonlySet<string>,
+): boolean {
+  if (typeof value === 'string') return aliases.has(value);
+  if (!value || typeof value !== 'object') return false;
+  const p = value as Record<string, unknown>;
+  return [p._id, p.id, p.userId, p.firebaseUid, p.uid].some(
+    id => typeof id === 'string' && aliases.has(id),
+  );
+}
+
+/** Authoritative backend snapshots explicitly identify the trip and stale state.
+ * Reject malformed rows rather than interpreting them as zero or actionable claims. */
+export function isVerifiedSettlementSnapshot(
+  settlement: any,
+  tripId: string,
+): boolean {
+  if (
+    !settlement ||
+    settlementIdentity(settlement.tripId) !== tripId ||
+    settlement.isStale !== false ||
+    typeof settlement.baseCurrency !== 'string' ||
+    !/^[A-Za-z]{3}$/.test(settlement.baseCurrency) ||
+    !Array.isArray(settlement.transactions)
+  )
+    return false;
+  const ids = new Set<string>();
+  return settlement.transactions.every((t: any) => {
+    const id = typeof t?._id === 'string' ? settlementIdentity(t._id) : null;
+    const from =
+      typeof t?.from === 'string' ? settlementIdentity(t.from) : null;
+    const to = typeof t?.to === 'string' ? settlementIdentity(t.to) : null;
+    const valid =
+      id &&
+      !ids.has(id) &&
+      from &&
+      to &&
+      from !== to &&
+      settlementStatuses.has(t?.status) &&
+      typeof t.amountBase === 'number' &&
+      Number.isFinite(t.amountBase) &&
+      t.amountBase >= 0 &&
+      typeof t.baseCurrency === 'string' &&
+      t.baseCurrency.toUpperCase() === settlement.baseCurrency.toUpperCase();
+    if (valid) ids.add(id);
+    return !!valid;
+  });
+}

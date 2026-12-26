@@ -143,7 +143,18 @@ it('WAK-13 a successful rejection prevents a pre-action in-flight list read from
     data: {
       settlement: {
         tripId,
-        transactions: [{ _id: 'txn-1', status: 'pending', amountBase: 270 }],
+        baseCurrency: 'INR',
+        isStale: false,
+        transactions: [
+          {
+            _id: 'txn-1',
+            status: 'pending',
+            amountBase: 270,
+            baseCurrency: 'INR',
+            from: 'alice',
+            to: 'bob',
+          },
+        ],
       },
     },
   } as any);
@@ -260,7 +271,7 @@ it('WAK-02 / WAK-10 keeps confirmed historical amounts out of outstanding, keeps
     { _id: 'sent', status: 'initiated', amountBase: 125 },
     { _id: 'rejected', status: 'rejected', amountBase: 5 },
     { _id: 'disputed', status: 'disputed', amountBase: 10 },
-  ];
+  ].map(t => ({ ...t, from: 'alice', to: 'bob', baseCurrency: 'INR' }));
   expect(transactions.filter(isOutstandingSettlement).map(t => t._id)).toEqual([
     'residual',
     'sent',
@@ -278,11 +289,42 @@ it('WAK-02 / WAK-10 keeps confirmed historical amounts out of outstanding, keeps
   await applyCommittedSettlement(
     client,
     tripId,
-    { settlement: { tripId, transactions } },
+    {
+      settlement: { tripId, baseCurrency: 'INR', isStale: false, transactions },
+    },
     getSessionEpoch(),
   );
   expect(
     client.getQueryData<any>(queryKeys.settlements.detail(tripId)).settlement
       .transactions,
   ).toEqual(transactions);
+});
+
+it('WAK-13 never relabels an exact terminal withdrawn claim from a contradictory stale terminal response', () => {
+  const withdrawn = {
+    ...old,
+    isRead: true,
+    isActionable: false,
+    actionButtons: [],
+    data: {
+      ...old.data,
+      claimStatus: 'withdrawn',
+      resolvedAt: '2026-12-26T00:00:00Z',
+    },
+  };
+  reconcileClaimNotifications(client, list(withdrawn, newer));
+  const contradiction = {
+    ...withdrawn,
+    data: { ...withdrawn.data, claimStatus: 'confirmed' },
+  };
+  const patched = reconcileClaimNotifications(
+    client,
+    list(contradiction, newer),
+  );
+  expect(patched.notifications[0]).toMatchObject({
+    isActionable: false,
+    actionButtons: [],
+    data: { claimStatus: 'withdrawn' },
+  });
+  expect(isCurrentPaymentClaim(patched.notifications[1], client)).toBe(true);
 });

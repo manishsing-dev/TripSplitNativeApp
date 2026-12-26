@@ -53,6 +53,8 @@ import { showToast } from '../../../utils/toast';
 import {
   isOutstandingSettlement,
   canRevertSettlement,
+  matchesSettlementParticipant,
+  settlementIdentity,
 } from '../../../utils/settlementState';
 import { getSessionEpoch } from '../../../db/sessionEpoch';
 import type { Theme } from '../../../theme';
@@ -72,7 +74,7 @@ export default function SettlementScreen() {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const { tripId } = useLocalSearchParams<{ tripId: string }>();
-  const { user, firebaseUser } = useAuthStore();
+  const { user } = useAuthStore();
   const { subscribeToTrip, unsubscribeFromTrip } = useSocket();
 
   const isDesktop = width >= 860;
@@ -118,6 +120,8 @@ export default function SettlementScreen() {
     isLoading,
     isError: settlementError,
     isFetching: settlementFetching,
+    isPlaceholderData: settlementPlaceholder,
+    fetchStatus: settlementFetchStatus,
     refetch: refetchSettlement,
   } = useSettlement(tripId);
   const actionTripId = settlementData?.canonicalTripId || tripId;
@@ -230,59 +234,22 @@ export default function SettlementScreen() {
   const currentUids = useMemo(
     () =>
       new Set(
-        [
-          user?.firebaseUid,
-          user?._id,
-          (user as any)?.uid,
-          (user as any)?.id,
-          firebaseUser?.uid,
-        ]
+        [user?.firebaseUid, user?._id, (user as any)?.uid, (user as any)?.id]
           .filter(Boolean)
           .map(id => String(id).trim()),
       ),
-    [user, firebaseUser],
+    [user],
   );
 
-  const currentDisplayName = user?.displayName?.trim().toLowerCase() || '';
-
-  const getParticipantId = (p: any): string => {
-    if (!p) return '';
-    if (typeof p === 'string') return p.trim();
-    return String(
-      p.firebaseUid || p.userId || p._id || p.uid || p.id || '',
-    ).trim();
-  };
+  const getParticipantId = (p: unknown): string => settlementIdentity(p) || '';
 
   const isToMe = useCallback(
-    (t: any): boolean => {
-      const toId = getParticipantId(t.to);
-      if (toId && currentUids.has(toId)) return true;
-      if (
-        t.toName &&
-        currentDisplayName &&
-        String(t.toName).trim().toLowerCase() === currentDisplayName
-      ) {
-        return true;
-      }
-      return false;
-    },
-    [currentUids, currentDisplayName],
+    (t: any) => matchesSettlementParticipant(t.to, currentUids),
+    [currentUids],
   );
-
   const isFromMe = useCallback(
-    (t: any): boolean => {
-      const fromId = getParticipantId(t.from);
-      if (fromId && currentUids.has(fromId)) return true;
-      if (
-        t.fromName &&
-        currentDisplayName &&
-        String(t.fromName).trim().toLowerCase() === currentDisplayName
-      ) {
-        return true;
-      }
-      return false;
-    },
-    [currentUids, currentDisplayName],
+    (t: any) => matchesSettlementParticipant(t.from, currentUids),
+    [currentUids],
   );
 
   const youPay = useMemo(
@@ -322,11 +289,11 @@ export default function SettlementScreen() {
   const isTripAdmin = useMemo(() => {
     if (!trip || !currentUids.size) return false;
     const currentMember = trip.members?.find((m: any) =>
-      currentUids.has(getParticipantId(m.userId)),
+      matchesSettlementParticipant(m.userId, currentUids),
     );
     return (
       currentMember?.role === 'admin' ||
-      currentUids.has(getParticipantId(trip.createdBy))
+      matchesSettlementParticipant(trip.createdBy, currentUids)
     );
   }, [trip, currentUids]);
 
@@ -712,7 +679,7 @@ export default function SettlementScreen() {
     }
   };
 
-  if (isLoading) {
+  if (isLoading || settlementFetching || isCalculating) {
     return (
       <GlobalBackground>
         <View style={styles.loadingContainer}>
@@ -722,6 +689,7 @@ export default function SettlementScreen() {
             color={theme.colors.primary}
           />
           <Text
+            accessibilityRole="alert"
             style={[styles.loadingText, { color: theme.colors.textSecondary }]}
           >
             Computing debt-minimization settlement paths…
@@ -731,7 +699,13 @@ export default function SettlementScreen() {
     );
   }
 
-  if (settlementError || !settlementData || !settlementData.settlement) {
+  if (
+    settlementError ||
+    settlementPlaceholder ||
+    settlementFetchStatus === 'paused' ||
+    !settlementData ||
+    !settlementData.settlement
+  ) {
     return (
       <View style={{ padding: 24, alignItems: 'center', gap: 12 }}>
         <Text
@@ -2267,61 +2241,66 @@ function BentoPaymentCard({
             </>
           )}
 
-          {type === 'receive' && isInitiated && (
-            <>
-              <Pressable
-                onPress={onReject}
-                disabled={activeTxnId === txn._id}
-                style={({ pressed }) => [
-                  styles.actionBtnDanger,
-                  { borderColor: 'rgba(239,68,68,0.2)' },
-                  activeTxnId === txn._id && { opacity: 0.6 },
-                  pressed && { opacity: 0.8, transform: [{ scale: 0.98 }] },
-                ]}
-              >
-                <AppIcon name="x" size={13} color="#EF4444" />
-                <Text
-                  style={[styles.actionBtnDangerText, { color: '#EF4444' }]}
+          {type === 'receive' &&
+            isInitiated &&
+            typeof txn.claimId === 'string' &&
+            !!txn.claimId && (
+              <>
+                <Pressable
+                  onPress={onReject}
+                  disabled={activeTxnId === txn._id}
+                  style={({ pressed }) => [
+                    styles.actionBtnDanger,
+                    { borderColor: 'rgba(239,68,68,0.2)' },
+                    activeTxnId === txn._id && { opacity: 0.6 },
+                    pressed && { opacity: 0.8, transform: [{ scale: 0.98 }] },
+                  ]}
                 >
-                  Reject
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={onConfirm}
-                disabled={activeTxnId === txn._id}
-                style={({ pressed }) => [
-                  styles.actionBtnPrimary,
-                  { backgroundColor: '#10B981' },
-                  activeTxnId === txn._id && { opacity: 0.6 },
-                  pressed && { opacity: 0.8, transform: [{ scale: 0.98 }] },
-                ]}
-              >
-                {activeTxnId === txn._id && activeAction === 'confirm' ? (
-                  <View
-                    style={{
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 6,
-                    }}
+                  <AppIcon name="x" size={13} color="#EF4444" />
+                  <Text
+                    style={[styles.actionBtnDangerText, { color: '#EF4444' }]}
                   >
-                    <GlobalLoader
-                      variant="inline"
-                      size="small"
-                      color="#FFFFFF"
-                    />
-                    <Text style={styles.actionBtnPrimaryText}>Confirming…</Text>
-                  </View>
-                ) : (
-                  <>
-                    <AppIcon name="check" size={14} color="#FFFFFF" />
-                    <Text style={styles.actionBtnPrimaryText}>
-                      Confirm Received
-                    </Text>
-                  </>
-                )}
-              </Pressable>
-            </>
-          )}
+                    Reject
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={onConfirm}
+                  disabled={activeTxnId === txn._id}
+                  style={({ pressed }) => [
+                    styles.actionBtnPrimary,
+                    { backgroundColor: '#10B981' },
+                    activeTxnId === txn._id && { opacity: 0.6 },
+                    pressed && { opacity: 0.8, transform: [{ scale: 0.98 }] },
+                  ]}
+                >
+                  {activeTxnId === txn._id && activeAction === 'confirm' ? (
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 6,
+                      }}
+                    >
+                      <GlobalLoader
+                        variant="inline"
+                        size="small"
+                        color="#FFFFFF"
+                      />
+                      <Text style={styles.actionBtnPrimaryText}>
+                        Confirming…
+                      </Text>
+                    </View>
+                  ) : (
+                    <>
+                      <AppIcon name="check" size={14} color="#FFFFFF" />
+                      <Text style={styles.actionBtnPrimaryText}>
+                        Confirm Received
+                      </Text>
+                    </>
+                  )}
+                </Pressable>
+              </>
+            )}
         </View>
       )}
 

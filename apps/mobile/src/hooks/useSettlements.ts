@@ -1,4 +1,8 @@
 import {
+  isVerifiedSettlementSnapshot,
+  settlementIdentity,
+} from '../utils/settlementState';
+import {
   useQuery,
   useMutation,
   useQueryClient,
@@ -24,12 +28,13 @@ export async function applyCommittedSettlement(
   });
   assertSessionEpoch(epoch);
   if (
-    data?.settlement?.tripId === tripId &&
-    Array.isArray(data.settlement.transactions)
+    isVerifiedSettlementSnapshot(data?.settlement, tripId) &&
+    data?.summary?.isStale !== true
   ) {
     queryClient.setQueryData(queryKeys.settlements.detail(tripId), {
       settlement: data.settlement,
       summary: data.summary,
+      canonicalTripId: tripId,
     });
   }
 }
@@ -127,8 +132,8 @@ export function useSettlement(tripId: string) {
       }
       const settlement = response.data.settlement;
       if (
-        !Array.isArray(settlement?.transactions) ||
-        (settlement.tripId && settlement.tripId !== route.tripId)
+        !isVerifiedSettlementSnapshot(settlement, route.tripId) ||
+        response.data.summary?.isStale === true
       ) {
         throw new Error('Settlement balances are unavailable.');
       }
@@ -179,18 +184,28 @@ export function useCalculateSettlement() {
       assertSessionEpoch(epoch);
       if (
         !response.success ||
-        !Array.isArray(response.data?.settlement?.transactions) ||
-        (response.data.settlement.tripId &&
-          response.data.settlement.tripId !== route.tripId)
-      )
+        !response.data ||
+        !isVerifiedSettlementSnapshot(response.data.settlement, route.tripId)
+      ) {
         throw new Error(response.message || 'Could not calculate settlements.');
+      }
       return response.data.settlement;
     },
-    onSuccess: (data, tripId, epoch) => {
+    onSuccess: async (data, tripId, epoch) => {
       if (epoch !== getSessionEpoch()) return;
+      const canonical = settlementIdentity(data?.tripId);
+      if (canonical && !(data as any)?.localPreview) {
+        await applyCommittedSettlement(
+          queryClient,
+          canonical,
+          { settlement: data },
+          epoch,
+        );
+        if (epoch !== getSessionEpoch()) return;
+      }
       invalidateSettlementRelatedQueries(queryClient, tripId);
-      if (data?.tripId && data.tripId !== tripId)
-        invalidateSettlementRelatedQueries(queryClient, data.tripId);
+      if (canonical && canonical !== tripId)
+        invalidateSettlementRelatedQueries(queryClient, canonical);
     },
   });
 }
@@ -375,11 +390,19 @@ export function useSettleAll() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    onMutate: () => getSessionEpoch(),
     mutationFn: async ({ tripId }: { tripId: string }) => {
+      const epoch = getSessionEpoch();
       const response = await settlementsApi.settleAll(tripId);
+      assertSessionEpoch(epoch);
+      if (!response.success)
+        throw new Error(response.message || 'Payment action unavailable');
       return response.data;
     },
-    onSuccess: (data: any, { tripId }) => {
+    onSuccess: async (data: any, { tripId }, epoch) => {
+      if (epoch !== getSessionEpoch()) return;
+      await applyCommittedSettlement(queryClient, tripId, data, epoch);
+      if (epoch !== getSessionEpoch()) return;
       invalidateSettlementRelatedQueries(queryClient, tripId);
       showToast.success(
         'Transfers Marked as Sent 💸',
@@ -410,6 +433,7 @@ export function useSettleSelected() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    onMutate: () => getSessionEpoch(),
     mutationFn: async ({
       tripId,
       transactionIds,
@@ -417,13 +441,20 @@ export function useSettleSelected() {
       tripId: string;
       transactionIds: string[];
     }) => {
+      const epoch = getSessionEpoch();
       const response = await settlementsApi.settleSelected(
         tripId,
         transactionIds,
       );
+      assertSessionEpoch(epoch);
+      if (!response.success)
+        throw new Error(response.message || 'Payment action unavailable');
       return response.data;
     },
-    onSuccess: (data: any, { tripId }) => {
+    onSuccess: async (data: any, { tripId }, epoch) => {
+      if (epoch !== getSessionEpoch()) return;
+      await applyCommittedSettlement(queryClient, tripId, data, epoch);
+      if (epoch !== getSessionEpoch()) return;
       invalidateSettlementRelatedQueries(queryClient, tripId);
       showToast.success(
         'Payments Marked as Sent 💸',

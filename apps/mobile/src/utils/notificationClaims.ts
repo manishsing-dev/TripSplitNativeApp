@@ -109,10 +109,11 @@ export function reconcileClaimNotifications(
     const claim = notificationClaim(item);
     const status = terminalStatus(item?.data?.claimStatus);
     if (claim && status && item?.isActionable === false) {
-      closed.set(claimKey(claim), {
-        status,
-        resolvedAt: item.data.resolvedAt || item.readAt || '',
-      });
+      if (!closed.has(claimKey(claim)))
+        closed.set(claimKey(claim), {
+          status,
+          resolvedAt: item.data.resolvedAt || item.readAt || '',
+        });
     }
   }
   let unreadClosed = 0;
@@ -127,7 +128,7 @@ export function reconcileClaimNotifications(
       item.isRead === true &&
       Array.isArray(item.actionButtons) &&
       item.actionButtons.length === 0 &&
-      terminalStatus(item.data?.claimStatus)
+      terminalStatus(item.data?.claimStatus) === resolution.status
     )
       return item;
     if (!item.isRead) {
@@ -180,10 +181,12 @@ export async function closeKnownNotificationClaim(
   epoch: number,
 ) {
   assertSessionEpoch(epoch);
-  closures(client, epoch).set(claimKey(claim), {
-    status,
-    resolvedAt: new Date().toISOString(),
-  });
+  const closed = closures(client, epoch);
+  if (!closed.has(claimKey(claim)))
+    closed.set(claimKey(claim), {
+      status,
+      resolvedAt: new Date().toISOString(),
+    });
   await client.cancelQueries({ queryKey: ['notifications'] });
   assertSessionEpoch(epoch);
   const unread = new Set<string>();

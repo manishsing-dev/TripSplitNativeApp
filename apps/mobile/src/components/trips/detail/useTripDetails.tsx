@@ -137,11 +137,18 @@ export function useTripDetails() {
     unsubscribeFromTrip,
   ]);
 
-  const { data: settlementData, isError: settlementError } = useSettlement(
-    id as string,
-  );
+  const {
+    data: settlementData,
+    isError: settlementError,
+    isFetching: settlementFetching,
+    isPlaceholderData: settlementPlaceholder,
+    fetchStatus: settlementFetchStatus,
+  } = useSettlement(id as string);
   const settlementBalancesAvailable =
     !settlementError &&
+    !settlementFetching &&
+    !settlementPlaceholder &&
+    settlementFetchStatus !== 'paused' &&
     settlementData?.settlement?.localPreview !== true &&
     Array.isArray(settlementData?.settlement?.transactions);
 

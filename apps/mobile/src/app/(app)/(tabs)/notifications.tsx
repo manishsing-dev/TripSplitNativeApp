@@ -255,14 +255,28 @@ export default function NotificationsScreen() {
 
   const styles = useStyles(theme, isDesktop, columns, isGrid);
 
-  const { data, isLoading, isRefetching, isFetching, isError, refetch } =
-    useNotifications();
+  const {
+    data,
+    isLoading,
+    isRefetching,
+    isFetching,
+    isError,
+    isSuccess,
+    isPlaceholderData,
+    fetchStatus,
+    refetch,
+  } = useNotifications();
   useFocusEffect(
     useCallback(() => {
       void refetch();
     }, [refetch]),
   );
-  const paymentActionsAvailable = !isFetching && !isError;
+  const paymentActionsAvailable =
+    isSuccess &&
+    !isFetching &&
+    !isError &&
+    !isPlaceholderData &&
+    fetchStatus === 'idle';
   const canActOnNotification = useCallback(
     (item: any) =>
       isClaimNotification(item)

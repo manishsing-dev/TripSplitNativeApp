@@ -56,7 +56,15 @@ const Wrapper = ({ children }: { children: React.ReactNode }) => {
 };
 const response = (id: string) => ({
   success: true,
-  data: { settlement: { tripId: id, transactions: [] }, summary: {} },
+  data: {
+    settlement: {
+      tripId: id,
+      baseCurrency: 'INR',
+      isStale: false,
+      transactions: [],
+    },
+    summary: {},
+  },
 });
 beforeEach(() => {
   jest.clearAllMocks();

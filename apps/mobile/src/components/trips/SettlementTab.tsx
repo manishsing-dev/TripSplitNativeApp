@@ -1,4 +1,7 @@
-import { isOutstandingSettlement } from '../../utils/settlementState';
+import {
+  isOutstandingSettlement,
+  matchesSettlementParticipant,
+} from '../../utils/settlementState';
 import GlobalLoader from '../common/GlobalLoader';
 import AppIcon from '../common/AppIcon';
 // components/trips/SettlementTab.tsx
@@ -94,7 +97,6 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const { user } = useAuthStore();
-  const currentUserId = user?.firebaseUid || user?._id || '';
 
   const isWebDesktop = Platform.OS === 'web' && width > 768;
 
@@ -105,6 +107,8 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
     isLoading,
     isError: settlementError,
     isFetching: settlementFetching,
+    isPlaceholderData: settlementPlaceholder,
+    fetchStatus: settlementFetchStatus,
     refetch: retrySettlement,
   } = useSettlement(tripId);
   const actionTripId = settlementData?.canonicalTripId || tripId;
@@ -169,20 +173,19 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
 
   const myAliases = useMemo(
     () =>
-      [user?.firebaseUid, user?._id, (user as any)?.id].filter(
-        Boolean,
-      ) as string[],
+      new Set<string>(
+        [
+          user?.firebaseUid,
+          user?._id,
+          (user as any)?.id,
+          (user as any)?.uid,
+        ].filter(Boolean),
+      ),
     [user],
   );
   const isMe = useCallback(
-    (id?: string) =>
-      Boolean(
-        id &&
-        (myAliases.includes(id) ||
-          (currentUserId &&
-            String(id).toLowerCase() === String(currentUserId).toLowerCase())),
-      ),
-    [myAliases, currentUserId],
+    (id: unknown) => matchesSettlementParticipant(id, myAliases),
+    [myAliases],
   );
 
   const pendingTxns = useMemo(
@@ -422,7 +425,7 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
     }
   };
 
-  if (isLoading) {
+  if (isLoading || settlementFetching || isCalculating) {
     return (
       <View
         style={[
@@ -436,6 +439,7 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
           color={theme.colors.accent}
         />
         <Text
+          accessibilityRole="alert"
           style={[
             globalStyles.loadingText,
             { color: theme.colors.textSecondary },
@@ -447,7 +451,13 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
     );
   }
 
-  if (settlementError || !settlementData || !settlementData.settlement) {
+  if (
+    settlementError ||
+    settlementPlaceholder ||
+    settlementFetchStatus === 'paused' ||
+    !settlementData ||
+    !settlementData.settlement
+  ) {
     return (
       <View style={{ padding: 24, alignItems: 'center', gap: 12 }}>
         <Text
@@ -686,7 +696,8 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
                     onConfirm={() => handleConfirm(txn._id, txn.claimId)}
                     onDispute={() => handleDispute(txn._id)}
                     onPing={() => handlePing(txn)}
-                    currentUserId={currentUserId}
+                    currentUserIds={myAliases}
+                    baseCurrency={baseCurrency}
                     isProcessing={isProcessing}
                     index={idx}
                   />
@@ -726,7 +737,8 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
                     onConfirm={() => {}}
                     onDispute={() => {}}
                     onPing={() => {}}
-                    currentUserId={currentUserId}
+                    currentUserIds={myAliases}
+                    baseCurrency={baseCurrency}
                     isProcessing={isProcessing}
                     index={idx}
                   />
@@ -1020,7 +1032,8 @@ function PaymentRow({
   onConfirm,
   onDispute,
   onPing,
-  currentUserId,
+  currentUserIds,
+  baseCurrency,
   isProcessing,
   index,
 }: {
@@ -1033,7 +1046,8 @@ function PaymentRow({
   onConfirm: () => void;
   onDispute: () => void;
   onPing: () => void;
-  currentUserId: string;
+  currentUserIds: ReadonlySet<string>;
+  baseCurrency: string;
   isProcessing?: boolean;
   index: number;
 }) {
@@ -1049,19 +1063,8 @@ function PaymentRow({
   const isRejectedOrDisputed =
     txn.status === 'rejected' || txn.status === 'disputed';
 
-  // Use multi-alias check: currentUserId may be firebaseUid or _id depending on auth state.
-  // Build a small alias set just like the parent does, so the comparison is consistent.
-  const currentUserIds = [currentUserId].filter(Boolean);
-  const idMatchesMe = (id?: string) =>
-    Boolean(
-      id &&
-      currentUserIds.some(
-        uid => String(uid).toLowerCase() === String(id).toLowerCase(),
-      ),
-    );
-
-  const amIPaying = idMatchesMe(txn.from);
-  const amIReceiving = idMatchesMe(txn.to);
+  const amIPaying = matchesSettlementParticipant(txn.from, currentUserIds);
+  const amIReceiving = matchesSettlementParticipant(txn.to, currentUserIds);
 
   const handlePressIn = () => {
     cardScale.value = withSpring(0.98);
@@ -1118,14 +1121,14 @@ function PaymentRow({
                     { color: theme.colors.danger },
                   ]}
                 >
-                  {txn.fromName.charAt(0).toUpperCase()}
+                  {(txn.fromName || 'Traveler').charAt(0).toUpperCase()}
                 </Text>
               </View>
               <Text
                 style={[styles.graphName, { color: theme.colors.textPrimary }]}
                 numberOfLines={1}
               >
-                {amIPaying ? 'You' : txn.fromName.split(' ')[0]}
+                {amIPaying ? 'You' : (txn.fromName || 'Traveler').split(' ')[0]}
               </Text>
             </View>
 
@@ -1133,7 +1136,10 @@ function PaymentRow({
               <Text
                 style={[styles.flowAmount, { color: theme.colors.textPrimary }]}
               >
-                ₹{txn.amountBase.toLocaleString()}
+                {formatCurrency(
+                  txn.amountBase,
+                  txn.baseCurrency || baseCurrency,
+                )}
               </Text>
               <View style={styles.flowLine}>
                 <View
@@ -1164,14 +1170,16 @@ function PaymentRow({
                     { color: theme.colors.success },
                   ]}
                 >
-                  {txn.toName.charAt(0).toUpperCase()}
+                  {(txn.toName || 'Traveler').charAt(0).toUpperCase()}
                 </Text>
               </View>
               <Text
                 style={[styles.graphName, { color: theme.colors.textPrimary }]}
                 numberOfLines={1}
               >
-                {amIReceiving ? 'You' : txn.toName.split(' ')[0]}
+                {amIReceiving
+                  ? 'You'
+                  : (txn.toName || 'Traveler').split(' ')[0]}
               </Text>
             </View>
           </View>
@@ -1250,18 +1258,23 @@ function PaymentRow({
                 </Pressable>
               )}
 
-              {amIReceiving && isInitiated && (
-                <Pressable
-                  style={[
-                    styles.primaryButton,
-                    { backgroundColor: theme.colors.success },
-                  ]}
-                  onPress={onConfirm}
-                  disabled={isProcessing}
-                >
-                  <Text style={styles.primaryButtonText}>Confirm Receipt</Text>
-                </Pressable>
-              )}
+              {amIReceiving &&
+                isInitiated &&
+                typeof txn.claimId === 'string' &&
+                !!txn.claimId && (
+                  <Pressable
+                    style={[
+                      styles.primaryButton,
+                      { backgroundColor: theme.colors.success },
+                    ]}
+                    onPress={onConfirm}
+                    disabled={isProcessing}
+                  >
+                    <Text style={styles.primaryButtonText}>
+                      Confirm Receipt
+                    </Text>
+                  </Pressable>
+                )}
             </View>
           )}
 
@@ -1322,7 +1335,7 @@ function PaymentRow({
                       { color: theme.colors.textPrimary },
                     ]}
                   >
-                    ₹{item.amount.toLocaleString()}
+                    {formatCurrency(item.amount, baseCurrency)}
                   </Text>
                 </View>
               ))}

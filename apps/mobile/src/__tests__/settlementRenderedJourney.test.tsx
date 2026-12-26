@@ -1,0 +1,433 @@
+import React from 'react';
+import { View } from 'react-native';
+import { QueryClientProvider } from '@tanstack/react-query';
+import {
+  render,
+  screen,
+  within,
+  waitFor,
+  act,
+} from '@testing-library/react-native';
+import { createTestQueryClient } from '../../test-utils/queryClient';
+import { bindSyncAccount } from '../db/sessionEpoch';
+import { queryKeys } from '../hooks/queryKeys';
+import SettlementTab from '../components/trips/SettlementTab';
+import SettlementScreen from '../app/(app)/settlements/[tripId]';
+import { isVerifiedSettlementSnapshot } from '../utils/settlementState';
+
+const tripId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+const mockGetSettlement = jest.fn();
+let mockUser: any;
+let mockExpense: any;
+let mockCalculating = false;
+const mockAction = jest.fn();
+const mockRefetch = jest.fn(async () => ({}));
+const mockNoop = jest.fn();
+const mockTrip = {
+  _id: tripId,
+  title: 'Synthetic trip',
+  baseCurrency: 'INR',
+  createdBy: 'admin',
+  members: [
+    {
+      userId: 'owner',
+      role: 'member',
+      isActive: true,
+      displayName: 'Same Name',
+    },
+    { userId: 'member', role: 'member', isActive: true, displayName: 'Member' },
+    {
+      userId: 'admin',
+      role: 'admin',
+      isActive: true,
+      displayName: 'Same Name',
+    },
+  ],
+  stops: [],
+};
+jest.mock('../services/api', () => ({
+  settlementsApi: {
+    getSettlement: (...args: any[]) => mockGetSettlement(...args),
+  },
+}));
+jest.mock('../services/api/settlements.api', () => ({
+  settlementsApi: { exportSettlement: jest.fn() },
+}));
+jest.mock('../repositories/settlement.repository', () => ({
+  settlementRepository: { reconcileServerSettlement: jest.fn(async () => {}) },
+}));
+jest.mock('../utils/notificationClaims', () => ({
+  closeKnownNotificationClaim: jest.fn(),
+}));
+jest.mock('../hooks', () => {
+  const { useSettlement } = require('../hooks/useSettlements');
+  const mutation = () => ({ mutate: mockAction, isPending: false });
+  return {
+    useSettlement,
+    useCalculateSettlement: () => ({
+      mutate: mockAction,
+      isPending: mockCalculating,
+    }),
+    usePaymentLink: mutation,
+    useConfirmPayment: mutation,
+    useConfirmTransaction: mutation,
+    useDisputePayment: mutation,
+    useSettleSingle: mutation,
+    useRejectPayment: mutation,
+    useRevertPayment: mutation,
+    useRemindPayer: mutation,
+    useSettleAll: mutation,
+    useTrip: () => ({ data: mockTrip }),
+    useTripSummary: () => ({ data: { members: [] }, refetch: mockRefetch }),
+    useInfiniteTripExpenses: () => ({
+      data: { pages: [{ expenses: mockExpense ? [mockExpense] : [] }] },
+      refetch: mockRefetch,
+      hasNextPage: false,
+      fetchNextPage: mockNoop,
+    }),
+    useSettlementHistory: () => ({ data: [], refetch: mockRefetch }),
+  };
+});
+jest.mock('../hooks/useReminders', () => ({
+  useCreateSettlementReminder: () => ({ mutate: mockAction, isPending: false }),
+}));
+jest.mock('../hooks/useSocket', () => ({
+  useSocket: () => ({
+    subscribeToTrip: mockNoop,
+    unsubscribeFromTrip: mockNoop,
+  }),
+}));
+jest.mock('../hooks/useGlobalStyles', () => ({ useGlobalStyles: () => ({}) }));
+jest.mock('../stores/auth.store', () => ({
+  useAuthStore: () => ({ user: mockUser }),
+}));
+jest.mock('../providers/ThemeProvider', () => ({
+  useTheme: () => ({
+    colors: new Proxy({}, { get: () => '#555555' }),
+    spacing: {},
+    isDark: false,
+  }),
+}));
+jest.mock('../utils/dialog', () => ({
+  appAlert: jest.fn(),
+  showConfirmDialog: jest.fn(),
+}));
+jest.mock('../utils/haptics', () => ({
+  haptics: { selection: jest.fn(), warning: jest.fn(), success: jest.fn() },
+}));
+jest.mock('../utils/upi', () => ({ openUPIApp: jest.fn() }));
+jest.mock('../utils/toast', () => ({
+  showToast: { info: jest.fn(), success: jest.fn(), fromError: jest.fn() },
+}));
+jest.mock('expo-router', () => ({
+  router: { back: jest.fn(), push: jest.fn() },
+  useLocalSearchParams: () => ({ tripId: 'aaaaaaaaaaaaaaaaaaaaaaaa' }),
+}));
+jest.mock('react-native-safe-area-context', () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+}));
+jest.mock('react-native-reanimated', () => {
+  const { View, Pressable } = require('react-native');
+  const animation: any = {};
+  for (const name of ['duration', 'delay', 'springify', 'damping'])
+    animation[name] = () => animation;
+  return {
+    __esModule: true,
+    default: { View, createAnimatedComponent: (_c: unknown) => Pressable },
+    FadeIn: animation,
+    FadeInDown: animation,
+    Layout: animation,
+    useSharedValue: (value: unknown) => ({ value }),
+    withSpring: (value: unknown) => value,
+  };
+});
+jest.mock('expo-linear-gradient', () => ({
+  LinearGradient: ({ children }: any) => children,
+}));
+jest.mock('../components/common/GlobalLoader', () => () => null);
+jest.mock('../components/common/AppIcon', () => () => null);
+jest.mock('../components/ui/GlobalBackground', () => ({
+  GlobalBackground: ({ children }: any) => children,
+}));
+jest.mock('../components/ui/Card', () => ({
+  Card: ({ children }: any) => children,
+}));
+jest.mock('../components/ui/BottomSheet', () => ({ BottomSheet: () => null }));
+jest.mock('../components/ui/CenterDialog', () => ({
+  CenterDialog: () => null,
+}));
+jest.mock('../components/ui/Avatar', () => ({ Avatar: () => null }));
+jest.mock('../components/ui/Badge', () => ({
+  Badge: ({ label }: any) => {
+    const { Text } = require('react-native');
+    return <Text>{label}</Text>;
+  },
+}));
+jest.mock('../components/ui/EmptyState', () => ({
+  EmptyState: ({ title, description }: any) => {
+    const { Text, View: V } = require('react-native');
+    return (
+      <V>
+        <Text>{title}</Text>
+        <Text>{description}</Text>
+      </V>
+    );
+  },
+}));
+
+const txn = (amount: number, status = 'pending') => ({
+  _id: 'txn',
+  id: 'txn',
+  from: 'member',
+  to: 'owner',
+  fromName: 'Member',
+  toName: 'Same Name',
+  amountBase: amount,
+  baseCurrency: 'INR',
+  status,
+  claimId: status === 'initiated' ? 'claim-fixture' : null,
+  version: 1,
+});
+const snapshot = (transactions: any[], isStale = false) => ({
+  tripId,
+  baseCurrency: 'INR',
+  isStale,
+  transactions,
+});
+const response = (transactions: any[], isStale = false) => ({
+  success: true,
+  data: { settlement: snapshot(transactions, isStale), summary: { isStale } },
+});
+const pair = (client: ReturnType<typeof createTestQueryClient>) => (
+  <QueryClientProvider client={client}>
+    <View testID="embedded">
+      <SettlementTab tripId={tripId} />
+    </View>
+    <View testID="standalone">
+      <SettlementScreen />
+    </View>
+  </QueryClientProvider>
+);
+const pane = (id: string) => within(screen.getByTestId(id));
+const client = () =>
+  createTestQueryClient({ defaultOptions: { queries: { retry: false } } });
+beforeEach(() => {
+  bindSyncAccount('owner', true);
+  mockUser = {
+    _id: 'owner',
+    firebaseUid: 'owner-fb',
+    displayName: 'Same Name',
+  };
+  mockExpense = null;
+  mockCalculating = false;
+  mockGetSettlement.mockReset();
+  mockAction.mockClear();
+});
+afterEach(() => bindSyncAccount(null, true));
+
+it('WAK-SET-LOADING-001 exact ₹900 70/30 stale verified empty: both rendered panels show loading until ₹270, true empty only after successful fresh response', async () => {
+  const qc = client();
+  qc.setQueryData(queryKeys.settlements.detail(tripId), {
+    ...response([]).data,
+    canonicalTripId: tripId,
+  });
+  mockExpense = {
+    _id: 'expense-900',
+    title: 'Synthetic Transport',
+    category: 'transport',
+    amountBase: 900,
+    paidBy: 'owner',
+    date: '2026-12-26T10:00:00.000Z',
+    splits: [
+      { userId: 'owner', amountBase: 630, isPaid: true },
+      { userId: 'member', amountBase: 270, isPaid: false },
+    ],
+  };
+  let resolve!: (v: any) => void;
+  mockGetSettlement.mockImplementationOnce(
+    () =>
+      new Promise(r => {
+        resolve = r;
+      }),
+  );
+  // Same invalidated query as an expense save triggers. No actual expense/payment is sent.
+  await qc.invalidateQueries({
+    queryKey: queryKeys.settlements.detail(tripId),
+  });
+  render(pair(qc));
+  await waitFor(() => expect(resolve).toBeDefined());
+  expect(
+    pane('embedded').getByText('Calculating optimal settlements...'),
+  ).toBeTruthy();
+  expect(
+    pane('standalone').getByText(
+      'Computing debt-minimization settlement paths…',
+    ),
+  ).toBeTruthy();
+  expect(screen.queryByText('Everyone is Settled!')).toBeNull();
+  expect(screen.queryByText('All Balances Settled')).toBeNull();
+  await act(async () => resolve(response([txn(270)])));
+  await waitFor(() =>
+    expect(pane('embedded').getAllByText(/₹\s*270/).length).toBeGreaterThan(0),
+  );
+  expect(pane('standalone').getAllByText(/₹\s*270/).length).toBeGreaterThan(0);
+  expect(pane('embedded').getByText('1 settlements remain.')).toBeTruthy();
+  expect(screen.queryByText('All Balances Settled')).toBeNull();
+  mockGetSettlement.mockResolvedValueOnce(response([]));
+  await act(async () => {
+    await qc.invalidateQueries({
+      queryKey: queryKeys.settlements.detail(tripId),
+    });
+  });
+  await waitFor(() =>
+    expect(pane('embedded').getByText('Everyone is Settled!')).toBeTruthy(),
+  );
+  expect(pane('standalone').getByText('All Balances Settled')).toBeTruthy();
+  expect(mockAction).not.toHaveBeenCalled();
+  qc.clear();
+});
+
+it('WAK-02 ₹200 equal split renders ₹100 pending, then sent, then completed with no pending action for payer', async () => {
+  mockUser = { _id: 'member', firebaseUid: 'member-fb', displayName: 'Member' };
+  bindSyncAccount('member', true);
+  const qc = client();
+  mockGetSettlement.mockResolvedValueOnce(response([txn(100)]));
+  render(pair(qc));
+  await waitFor(() =>
+    expect(pane('embedded').getByText('Pending')).toBeTruthy(),
+  );
+  expect(pane('embedded').getByText('1 settlements remain.')).toBeTruthy();
+  expect(
+    pane('standalone').getByText('YOUR OUTGOING PAYMENTS (1)'),
+  ).toBeTruthy();
+  mockGetSettlement.mockResolvedValueOnce(response([txn(100, 'initiated')]));
+  await act(async () => {
+    await qc.invalidateQueries({
+      queryKey: queryKeys.settlements.detail(tripId),
+    });
+  });
+  await waitFor(() => expect(pane('embedded').getByText('Sent')).toBeTruthy());
+  expect(
+    pane('standalone').getByText('Sent (Pending Confirmation)'),
+  ).toBeTruthy();
+  expect(pane('standalone').getByText('Undo')).toBeTruthy();
+  mockGetSettlement.mockResolvedValueOnce(response([txn(100, 'confirmed')]));
+  await act(async () => {
+    await qc.invalidateQueries({
+      queryKey: queryKeys.settlements.detail(tripId),
+    });
+  });
+  await waitFor(() =>
+    expect(
+      pane('standalone').getByText('COMPLETED TRANSFERS (1)'),
+    ).toBeTruthy(),
+  );
+  expect(pane('embedded').getAllByText('Completed').length).toBeGreaterThan(0);
+  expect(screen.queryByText('Undo')).toBeNull();
+  expect(screen.queryByText('Confirm Receipt')).toBeNull();
+  expect(screen.queryByText('1 settlements remain.')).toBeNull();
+  expect(mockAction).not.toHaveBeenCalled();
+  qc.clear();
+});
+
+it.each([
+  ['owner', true],
+  ['admin', false],
+])(
+  'WAK-02/10 role %s exact canonical identity despite same display name, confirmed hides actions',
+  async (id, canReceive) => {
+    mockUser = { _id: id, firebaseUid: id + '-fb', displayName: 'Same Name' };
+    bindSyncAccount(id, true);
+    const qc = client();
+    mockGetSettlement.mockResolvedValueOnce(response([txn(100, 'initiated')]));
+    render(pair(qc));
+    await waitFor(() =>
+      expect(pane('embedded').getByText('Sent')).toBeTruthy(),
+    );
+    expect(!!pane('embedded').queryByText('Confirm Receipt')).toBe(canReceive);
+    expect(
+      !!pane('standalone').queryByText(/INCOMING PAYMENTS TO CONFIRM/),
+    ).toBe(canReceive);
+    mockGetSettlement.mockResolvedValueOnce(response([txn(100, 'confirmed')]));
+    await act(async () => {
+      await qc.invalidateQueries({
+        queryKey: queryKeys.settlements.detail(tripId),
+      });
+    });
+    await waitFor(() =>
+      expect(
+        pane('standalone').getByText('COMPLETED TRANSFERS (1)'),
+      ).toBeTruthy(),
+    );
+    expect(screen.queryByText('Confirm Receipt')).toBeNull();
+    expect(screen.queryByText('Undo')).toBeNull();
+    expect(screen.queryByText('Revert')).toBeNull();
+    expect(mockAction).not.toHaveBeenCalled();
+    qc.clear();
+  },
+);
+it('a stale successful empty or malformed row cannot be shown as verified zero, and populated trip identity is accepted', async () => {
+  expect(
+    isVerifiedSettlementSnapshot(
+      { ...snapshot([]), tripId: { _id: tripId, title: 'fixture' } },
+      tripId,
+    ),
+  ).toBe(true);
+  expect(isVerifiedSettlementSnapshot(snapshot([], true), tripId)).toBe(false);
+  expect(
+    isVerifiedSettlementSnapshot(
+      snapshot([{ ...txn(270), amountBase: NaN }]),
+      tripId,
+    ),
+  ).toBe(false);
+  expect(
+    isVerifiedSettlementSnapshot(
+      snapshot([{ ...txn(270), status: 'unknown' }]),
+      tripId,
+    ),
+  ).toBe(false);
+  expect(
+    isVerifiedSettlementSnapshot(
+      snapshot([{ ...txn(270), from: undefined }]),
+      tripId,
+    ),
+  ).toBe(false);
+  const qc = client();
+  mockGetSettlement.mockResolvedValueOnce(response([], true));
+  render(pair(qc));
+  await waitFor(() =>
+    expect(
+      screen.getAllByText(
+        'Settlement balances are unavailable. They are not confirmed as zero.',
+      ),
+    ).toHaveLength(2),
+  );
+  expect(screen.queryByText('Everyone is Settled!')).toBeNull();
+  expect(screen.queryByText('All Balances Settled')).toBeNull();
+  qc.clear();
+});
+
+it('explicit calculate pending with a cached verified empty cannot render settled claims', () => {
+  const qc = client();
+  qc.setQueryData(queryKeys.settlements.detail(tripId), {
+    ...response([]).data,
+    canonicalTripId: tripId,
+  });
+  mockCalculating = true;
+  const rendered = render(pair(qc));
+  expect(
+    pane('embedded').getByText('Calculating optimal settlements...'),
+  ).toBeTruthy();
+  expect(
+    pane('standalone').getByText(
+      'Computing debt-minimization settlement paths…',
+    ),
+  ).toBeTruthy();
+  expect(screen.queryByText('Everyone is Settled!')).toBeNull();
+  mockCalculating = false;
+  rendered.rerender(pair(qc));
+  expect(pane('embedded').getByText('Everyone is Settled!')).toBeTruthy();
+  expect(pane('standalone').getByText('All Balances Settled')).toBeTruthy();
+  expect(mockAction).not.toHaveBeenCalled();
+  qc.clear();
+});
