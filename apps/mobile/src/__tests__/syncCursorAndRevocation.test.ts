@@ -24,7 +24,7 @@ const mockDb = {
   deleteTrip: jest.fn(async () => {}),
   getExpenses: jest.fn(async () => [] as any[]),
   getExpenseById: jest.fn(async () => null),
-  saveExpense: jest.fn(async () => {}),
+  saveExpense: jest.fn(async (_expense: any) => {}),
   updateExpense: jest.fn(async () => {}),
   deleteExpense: jest.fn(async () => {}),
   saveSettlement: jest.fn(async () => {}),
@@ -57,7 +57,7 @@ jest.mock('../sync/conflictResolver', () => ({
   },
 }));
 
-import { SyncEngine } from '../sync/syncEngine';
+import { SyncEngine, SYNC_PULL_ACTION_MAX_SLICES } from '../sync/syncEngine';
 import {
   syncPullContinuationKey,
   readSyncPullContinuation,
@@ -733,6 +733,364 @@ describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Paginatio
     expect(mockDb.saveTrip).not.toHaveBeenCalled();
     expect(mockDb.setSyncMetadata).not.toHaveBeenCalled();
   });
+  const volumeRows = (start: number, count: number, trip = 't1') =>
+    Array.from({ length: count }, (_, offset) => ({
+      _id: `volume-exp-${start + offset}`,
+      tripId: trip,
+      stopId: 'synthetic-stop',
+      title: 'Synthetic volume row',
+      amountLocal: 1,
+      amountBase: 1,
+      localCurrency: 'INR',
+      baseCurrency: 'INR',
+      exchangeRateUsed: 1,
+      updatedAt: watermark,
+      createdAt: watermark,
+      date: '2026-12-17',
+    }));
+  const stopIdleTimer = (engine: SyncEngine) => {
+    const timer = (engine as any).idleNotifyTimer;
+    if (timer) clearTimeout(timer);
+  };
+  const pushOnce = (engine: SyncEngine) =>
+    jest
+      .spyOn(engine, 'pushPendingChanges')
+      .mockResolvedValue({ pushedCount: 0, conflicts: 0, errors: [] });
+
+  it.each([100, 1000, 10000])(
+    'consumes %i synthetic initial rows with bounded exact pages and terminal-only global checkpoint',
+    async size => {
+      let cursor = 0;
+      mockPost.mockImplementation(async (_route, req) => {
+        expect(req.limit).toBe(100);
+        expect(req.sinceTimestamp).toBe('1970-01-01T00:00:00.000Z');
+        expect(mockMetadata.has('last_sync_timestamp')).toBe(false);
+        expect(req.cursor).toBe(cursor === 0 ? undefined : `initial-${cursor}`);
+        const rows = volumeRows(cursor, Math.min(100, size - cursor));
+        cursor += rows.length;
+        return page({
+          expenses: rows,
+          hasMore: cursor < size,
+          nextCursor: cursor < size ? `initial-${cursor}` : null,
+        });
+      });
+      const result = await new SyncEngine().pullRemoteChanges();
+      expect(result).toEqual({ pulledCount: size, errors: [] });
+      expect(mockPost).toHaveBeenCalledTimes(Math.ceil(size / 100));
+      expect(mockDb.saveExpense).toHaveBeenCalledTimes(size);
+      expect(
+        new Set(mockDb.saveExpense.mock.calls.map(([row]) => row.id)).size,
+      ).toBe(size);
+      expect(mockMetadata.get('last_sync_timestamp')).toBe(snapshot);
+    },
+    30000,
+  );
+
+  it.each([100, 1000, 10000])(
+    'consumes %i synthetic incremental scoped rows without advancing unrelated global checkpoint',
+    async size => {
+      mockMetadata.set('last_sync_timestamp_trip_t1', watermark);
+      mockMetadata.set('last_sync_timestamp', '2026-12-17T01:00:00.000Z');
+      let cursor = 0;
+      mockPost.mockImplementation(async (_route, req) => {
+        expect(req.limit).toBe(100);
+        expect(req.tripId).toBe('t1');
+        expect(req.sinceTimestamp).toBe(watermark);
+        expect(mockMetadata.get('last_sync_timestamp_trip_t1')).toBe(watermark);
+        expect(req.cursor).toBe(
+          cursor === 0 ? undefined : `incremental-${cursor}`,
+        );
+        const rows = volumeRows(cursor, Math.min(100, size - cursor));
+        cursor += rows.length;
+        return page({
+          expenses: rows,
+          hasMore: cursor < size,
+          nextCursor: cursor < size ? `incremental-${cursor}` : null,
+        });
+      });
+      const result = await new SyncEngine().pullRemoteChanges('t1');
+      expect(result).toEqual({ pulledCount: size, errors: [] });
+      expect(mockPost).toHaveBeenCalledTimes(Math.ceil(size / 100));
+      expect(
+        new Set(mockDb.saveExpense.mock.calls.map(([row]) => row.id)).size,
+      ).toBe(size);
+      expect(mockMetadata.get('last_sync_timestamp_trip_t1')).toBe(snapshot);
+      expect(mockMetadata.get('last_sync_timestamp')).toBe(
+        '2026-12-17T01:00:00.000Z',
+      );
+    },
+    30000,
+  );
+
+  it('continues 205 pages/20,500 actual synthetic rows automatically in one action without repeated push or skipped/repeated records', async () => {
+    mockMetadata.set('last_sync_timestamp_trip_t1', watermark);
+    mockMetadata.set('last_sync_timestamp', '2026-12-17T01:00:00.000Z');
+    let cursor = 0;
+    const engine = new SyncEngine();
+    const push = pushOnce(engine);
+    mockPost.mockImplementation(async (_route, req) => {
+      expect(req.tripId).toBe('t1');
+      expect(req.sinceTimestamp).toBe(watermark);
+      expect(mockMetadata.get('last_sync_timestamp_trip_t1')).toBe(watermark);
+      expect(req.cursor).toBe(cursor === 0 ? undefined : `full-${cursor}`);
+      if (cursor === 20000) {
+        const saved = readSyncPullContinuation(
+          mockMetadata.get(syncPullContinuationKey('t1'))!,
+          't1',
+          watermark,
+        );
+        expect(saved).toMatchObject({
+          originalSince: watermark,
+          fixedUpper: snapshot,
+          nextCursor: 'full-20000',
+        });
+        expect(saved?.seenCursors).toHaveLength(200);
+      }
+      const rows = volumeRows(cursor, 100);
+      cursor += 100;
+      return page({
+        expenses: rows,
+        hasMore: cursor < 20500,
+        nextCursor: cursor < 20500 ? `full-${cursor}` : null,
+      });
+    });
+    try {
+      const result = await engine.sync('t1');
+      expect(result).toMatchObject({ pulledCount: 20500, errors: [] });
+      expect(push).toHaveBeenCalledTimes(1);
+      expect(mockPost).toHaveBeenCalledTimes(205);
+      expect(mockDb.saveExpense).toHaveBeenCalledTimes(20500);
+      expect(
+        new Set(mockDb.saveExpense.mock.calls.map(([row]) => row.id)).size,
+      ).toBe(20500);
+      expect(mockMetadata.get('last_sync_timestamp_trip_t1')).toBe(snapshot);
+      expect(mockMetadata.get('last_sync_timestamp')).toBe(
+        '2026-12-17T01:00:00.000Z',
+      );
+      expect(mockMetadata.get(syncPullContinuationKey('t1'))).toBe('');
+      expect(mockDb.deleteExpense).not.toHaveBeenCalled();
+      expect(mockDb.deleteTrip).not.toHaveBeenCalled();
+    } finally {
+      stopIdleTimer(engine);
+    }
+  }, 30000);
+
+  it('rejects combined over-limit array cardinality before any row or revocation writes', async () => {
+    mockMetadata.set('last_sync_timestamp', watermark);
+    mockPost.mockResolvedValueOnce(
+      page({
+        trips: Array.from({ length: 50 }, (_, i) => ({ _id: `trip-${i}` })),
+        expenses: volumeRows(0, 50),
+        revokedTripIds: ['revoked-too-many'],
+      }),
+    );
+    const result = await new SyncEngine().pullRemoteChanges();
+    expect(result.errors[0]).toContain('Invalid');
+    expect(mockDb.saveTrip).not.toHaveBeenCalled();
+    expect(mockDb.saveExpense).not.toHaveBeenCalled();
+    expect(mockDb.setSyncMetadata).not.toHaveBeenCalled();
+    expect(mockMetadata.get('last_sync_timestamp')).toBe(watermark);
+  });
+
+  it('stops at the soft time budget only after a fully written page and its continuation are durable', async () => {
+    mockMetadata.set('last_sync_timestamp', watermark);
+    mockPost.mockResolvedValueOnce(
+      page({
+        expenses: volumeRows(0, 100),
+        hasMore: true,
+        nextCursor: 'time-after-100',
+      }),
+    );
+    const result = await new SyncEngine().pullRemoteChanges(undefined, {
+      deadlineAt: Date.now() - 1,
+    });
+    expect(result.pulledCount).toBe(100);
+    expect(result.resume?.reason).toBe('time_budget');
+    expect(result.errors[0]).toContain('time budget');
+    expect(mockDb.saveExpense).toHaveBeenCalledTimes(100);
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    expect(result.resume?.progression).toBe(
+      mockMetadata.get(syncPullContinuationKey()),
+    );
+    expect(mockMetadata.get('last_sync_timestamp')).toBe(watermark);
+  });
+
+  const cappedRows = async (_route: any, req: any) => {
+    const n = req.cursor ? Number(String(req.cursor).replace('cap-', '')) : 0;
+    return page({
+      expenses: volumeRows(n, 1),
+      hasMore: true,
+      nextCursor: `cap-${n + 1}`,
+    });
+  };
+  it('ends at the hard four-slice cap with exact durable cursor and old watermark, not a second push', async () => {
+    mockMetadata.set('last_sync_timestamp', watermark);
+    mockPost.mockImplementation(cappedRows);
+    const engine = new SyncEngine(),
+      push = pushOnce(engine);
+    try {
+      const result = await engine.sync();
+      expect(result.pulledCount).toBe(200 * SYNC_PULL_ACTION_MAX_SLICES);
+      expect(result.errors[0]).toContain('page limit');
+      expect(push).toHaveBeenCalledTimes(1);
+      expect(mockPost).toHaveBeenCalledTimes(200 * SYNC_PULL_ACTION_MAX_SLICES);
+      expect(
+        JSON.parse(mockMetadata.get(syncPullContinuationKey())!).nextCursor,
+      ).toBe(`cap-${200 * SYNC_PULL_ACTION_MAX_SLICES}`);
+      expect(mockMetadata.get('last_sync_timestamp')).toBe(watermark);
+    } finally {
+      stopIdleTimer(engine);
+    }
+  }, 30000);
+
+  it('does not auto-continue an actual denied response following a clean persisted capped slice', async () => {
+    mockMetadata.set('last_sync_timestamp', watermark);
+    mockPost.mockImplementation(async (route, req) => {
+      if (req.cursor === 'cap-200')
+        throw Object.assign(new Error('Forbidden'), { statusCode: 403 });
+      return cappedRows(route, req);
+    });
+    const engine = new SyncEngine(),
+      push = pushOnce(engine);
+    try {
+      const result = await engine.sync();
+      expect(result.pulledCount).toBe(200);
+      expect(result.errors).toEqual(['Forbidden']);
+      expect(push).toHaveBeenCalledTimes(1);
+      expect(mockPost).toHaveBeenCalledTimes(201);
+      expect(mockMetadata.get('last_sync_timestamp')).toBe(watermark);
+      expect(
+        JSON.parse(mockMetadata.get(syncPullContinuationKey())!).nextCursor,
+      ).toBe('cap-200');
+    } finally {
+      stopIdleTimer(engine);
+    }
+  }, 30000);
+
+  it('keeps old watermark and exact persisted cursor when resumed page row write fails; a later explicit sync resumes that row', async () => {
+    mockMetadata.set('last_sync_timestamp', watermark);
+    let fail = true;
+    mockPost.mockImplementation(async (route, req) => {
+      if (req.cursor === 'cap-200')
+        return page({ expenses: volumeRows(200, 1) });
+      return cappedRows(route, req);
+    });
+    mockDb.saveExpense.mockImplementation(async row => {
+      if (row.id === 'volume-exp-200' && fail) {
+        fail = false;
+        throw new Error('local row write unavailable');
+      }
+    });
+    const engine = new SyncEngine(),
+      push = pushOnce(engine);
+    try {
+      const result = await engine.sync();
+      expect(result.pulledCount).toBe(200);
+      expect(result.errors).toEqual(['local row write unavailable']);
+      expect(mockMetadata.get('last_sync_timestamp')).toBe(watermark);
+      expect(
+        JSON.parse(mockMetadata.get(syncPullContinuationKey())!).nextCursor,
+      ).toBe('cap-200');
+      expect(mockPost).toHaveBeenCalledTimes(201);
+      const again = await engine.sync();
+      expect(again).toMatchObject({ pulledCount: 1, errors: [] });
+      expect(push).toHaveBeenCalledTimes(2);
+      expect(mockPost.mock.calls.at(-1)?.[1].cursor).toBe('cap-200');
+      expect(mockMetadata.get('last_sync_timestamp')).toBe(snapshot);
+    } finally {
+      stopIdleTimer(engine);
+      mockDb.saveExpense.mockImplementation(async () => {});
+    }
+  }, 30000);
+
+  it.each(['account', 'membership', 'continuation'] as const)(
+    'stops before another remote page when %s changes between clean slices',
+    async change => {
+      mockMetadata.set('last_sync_timestamp', watermark);
+      mockPost.mockImplementation(cappedRows);
+      const engine = new SyncEngine(),
+        push = pushOnce(engine);
+      mockDb.setSyncMetadata.mockImplementation(async (key, val) => {
+        mockMetadata.set(key, val);
+        if (
+          key === syncPullContinuationKey() &&
+          val &&
+          JSON.parse(val).nextCursor === 'cap-200'
+        ) {
+          setTimeout(() => {
+            if (change === 'account') mockEpoch++;
+            else if (change === 'membership') notifyTripRevocation();
+            else mockMetadata.set(key, '');
+          }, 0);
+        }
+      });
+      try {
+        const result = await engine.sync();
+        expect(result.pulledCount).toBe(200);
+        expect(result.errors.length).toBeGreaterThan(0);
+        expect(mockPost).toHaveBeenCalledTimes(200);
+        expect(push).toHaveBeenCalledTimes(1);
+        expect(mockMetadata.get('last_sync_timestamp')).toBe(watermark);
+      } finally {
+        stopIdleTimer(engine);
+        mockDb.setSyncMetadata.mockImplementation(async (key, val) => {
+          mockMetadata.set(key, val);
+        });
+      }
+    },
+    30000,
+  );
+  it('does not restart automatically after the backend explicitly rejects the resumed signed cursor', async () => {
+    mockMetadata.set('last_sync_timestamp', watermark);
+    mockPost.mockImplementation(async (route, req) => {
+      if (req.cursor === 'cap-200')
+        throw Object.assign(new Error('Invalid cursor'), {
+          statusCode: 400,
+          code: 'SYNC_CURSOR_INVALID',
+        });
+      return cappedRows(route, req);
+    });
+    const engine = new SyncEngine(),
+      push = pushOnce(engine);
+    try {
+      const result = await engine.sync();
+      expect(result.pulledCount).toBe(200);
+      expect(result.errors).toEqual(['Invalid cursor']);
+      expect(mockPost).toHaveBeenCalledTimes(201);
+      expect(push).toHaveBeenCalledTimes(1);
+      expect(mockMetadata.get('last_sync_timestamp')).toBe(watermark);
+      expect(mockMetadata.get(syncPullContinuationKey())).toBe('');
+    } finally {
+      stopIdleTimer(engine);
+    }
+  }, 30000);
+
+  it('keeps the clean cap pending rather than automatically resuming after an actual push error', async () => {
+    mockMetadata.set('last_sync_timestamp', watermark);
+    mockPost.mockImplementation(cappedRows);
+    const engine = new SyncEngine();
+    const push = jest
+      .spyOn(engine, 'pushPendingChanges')
+      .mockResolvedValue({
+        pushedCount: 0,
+        conflicts: 0,
+        errors: ['Push unavailable'],
+      });
+    try {
+      const result = await engine.sync();
+      expect(result.pulledCount).toBe(200);
+      expect(result.errors[0]).toBe('Push unavailable');
+      expect(result.errors[1]).toContain('page limit');
+      expect(push).toHaveBeenCalledTimes(1);
+      expect(mockPost).toHaveBeenCalledTimes(200);
+      expect(mockMetadata.get('last_sync_timestamp')).toBe(watermark);
+      expect(
+        JSON.parse(mockMetadata.get(syncPullContinuationKey())!).nextCursor,
+      ).toBe('cap-200');
+    } finally {
+      stopIdleTimer(engine);
+    }
+  }, 30000);
 });
 
 describe('BE-QA-008: same-account sync request scheduling', () => {
@@ -775,13 +1133,21 @@ describe('BE-QA-008: same-account sync request scheduling', () => {
     const duplicate = engine.sync('A');
     const global = engine.sync(undefined, true);
     const b = engine.sync('B');
-    expect(pull.mock.calls).toEqual([['A']]);
+    expect(pull.mock.calls.map(([scope]) => scope)).toEqual(['A']);
+    expect(pull.mock.calls[0][1]?.deadlineAt).toEqual(expect.any(Number));
     a.resolve(pullResult(1));
     await expect(scoped).resolves.toMatchObject({ pulledCount: 1 });
     await expect(duplicate).resolves.toMatchObject({ pulledCount: 1 });
     await expect(global).resolves.toMatchObject({ pulledCount: 2 });
     await expect(b).resolves.toMatchObject({ pulledCount: 3 });
-    expect(pull.mock.calls).toEqual([['A'], [undefined], ['B']]);
+    expect(pull.mock.calls.map(([scope]) => scope)).toEqual([
+      'A',
+      undefined,
+      'B',
+    ]);
+    expect(
+      pull.mock.calls.every(([, opts]) => Number.isFinite(opts?.deadlineAt)),
+    ).toBe(true);
     expect(push.mock.calls).toEqual([[false], [true], [false]]);
     const { queryClient } = require('../providers/QueryProvider');
     expect(
@@ -822,7 +1188,7 @@ describe('BE-QA-008: same-account sync request scheduling', () => {
     await expect(forced).resolves.toMatchObject({ pulledCount: 2 });
     await expect(duplicateForce).resolves.toMatchObject({ pulledCount: 2 });
     await expect(fresh).resolves.toMatchObject({ pulledCount: 3 });
-    expect(pull.mock.calls).toEqual([['A'], ['A'], ['A']]);
+    expect(pull.mock.calls.map(([scope]) => scope)).toEqual(['A', 'A', 'A']);
     expect(push.mock.calls).toEqual([[false], [true], [false]]);
   });
 
@@ -855,7 +1221,7 @@ describe('BE-QA-008: same-account sync request scheduling', () => {
       errors: ['Sync stopped because the account changed'],
     });
     await expect(engine.sync('B')).resolves.toMatchObject({ pulledCount: 3 });
-    expect(pull.mock.calls).toEqual([['A'], ['A'], ['B']]);
+    expect(pull.mock.calls.map(([scope]) => scope)).toEqual(['A', 'A', 'B']);
     expect(push.mock.calls).toEqual([[false], [false], [false]]);
   });
 });

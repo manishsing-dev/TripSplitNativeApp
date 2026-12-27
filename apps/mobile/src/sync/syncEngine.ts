@@ -46,6 +46,27 @@ const getTripRepository = () =>
 const getExpenseRepository = () =>
   require('../repositories/expense.repository').expenseRepository;
 
+// Keep each traversal slice bounded even when a legitimate large history
+// needs several slices. The action deadline is a soft limit checked at a
+// fully applied and durably recorded page; an in-flight network call may run
+// through it, but no additional page starts after the checkpoint boundary.
+const SYNC_PULL_PAGE_SIZE = 100;
+const SYNC_PULL_SLICE_PAGES = 200;
+export const SYNC_PULL_ACTION_MAX_SLICES = 4;
+export const SYNC_PULL_ACTION_BUDGET_MS = 120_000;
+
+type PullSliceResult = {
+  pulledCount: number;
+  errors: string[];
+  // Internal evidence of the exact durable continuation, never a terminal
+  // watermark or a claim that this action finished.
+  resume?: { reason: 'page_limit' | 'time_budget'; progression: string };
+};
+type PullSliceOptions = {
+  deadlineAt?: number;
+  expectedContinuation?: string;
+};
+
 export interface SyncResult {
   pushedCount: number;
   pulledCount: number;
@@ -768,7 +789,8 @@ export class SyncEngine {
    */
   async pullRemoteChanges(
     tripId?: string,
-  ): Promise<{ pulledCount: number; errors: string[] }> {
+    options: PullSliceOptions = {},
+  ): Promise<PullSliceResult> {
     if (!hasSyncAccount()) return { pulledCount: 0, errors: [] };
     const epoch = getSessionEpoch();
     let membershipRevision = getTripRevocationRevision();
@@ -821,6 +843,13 @@ export class SyncEngine {
         const raw = await this.db.getSyncMetadata(progressKey);
         assertPullSession();
         expectedProgress = raw || null;
+        if (
+          options.expectedContinuation !== undefined &&
+          expectedProgress !== options.expectedContinuation
+        )
+          throw new Error(
+            'Sync continuation changed; resume from the current account checkpoint on a later sync',
+          );
         const progress = readSyncPullContinuation(
           expectedProgress,
           tripId,
@@ -830,6 +859,10 @@ export class SyncEngine {
           nextCursor = progress.nextCursor;
           snapshotTimestamp = progress.fixedUpper;
           progress.seenCursors.forEach(token => seenCursors.add(token));
+        } else if (options.expectedContinuation !== undefined) {
+          throw new Error(
+            'Persisted sync continuation is no longer valid; retry sync later',
+          );
         } else if (expectedProgress) {
           // A crash after terminal checkpoint but before progress cleanup, or a
           // malformed local value, must replay from the unchanged terminal lower.
@@ -844,7 +877,7 @@ export class SyncEngine {
         const response: any = await apiClient.post('/sync/pull', {
           sinceTimestamp,
           tripId,
-          limit: 100,
+          limit: SYNC_PULL_PAGE_SIZE,
           ...(nextCursor ? { cursor: nextCursor } : {}),
         });
         assertPullSession();
@@ -880,6 +913,11 @@ export class SyncEngine {
           !Array.isArray(expenses) ||
           !Array.isArray(settlements) ||
           !Array.isArray(revokedTripIds) ||
+          trips.length +
+            expenses.length +
+            settlements.length +
+            revokedTripIds.length >
+            SYNC_PULL_PAGE_SIZE ||
           trips.some(t => {
             const id = t?._id || t?.id;
             return !validId(id) || (!!tripId && id !== tripId);
@@ -1179,10 +1217,26 @@ export class SyncEngine {
             assertPullSession();
             expectedProgress = encoded;
           });
-          if (pageCount >= 200)
-            throw new Error(
-              'Sync pull page limit reached; resume pending on next sync',
-            );
+          // The page and its exact opaque cursor/history are durable. Only
+          // this clean boundary may be continued automatically by runSync.
+          const reason =
+            pageCount >= SYNC_PULL_SLICE_PAGES
+              ? 'page_limit'
+              : options.deadlineAt !== undefined &&
+                  Date.now() >= options.deadlineAt
+                ? 'time_budget'
+                : null;
+          if (reason) {
+            return {
+              pulledCount,
+              errors: [
+                reason === 'page_limit'
+                  ? 'Sync pull page limit reached; resume pending on next sync'
+                  : 'Sync pull time budget reached; resume pending on next sync',
+              ],
+              resume: { reason, progression: encoded },
+            };
+          }
         }
       } while (nextCursor);
 
@@ -1320,10 +1374,45 @@ export class SyncEngine {
         result.conflictsCount = pushRes.conflicts;
         result.errors.push(...pushRes.errors);
 
-        const pullRes = await this.pullRemoteChanges(tripId);
-        assertSession(epoch);
-        result.pulledCount = pullRes.pulledCount;
-        result.errors.push(...pullRes.errors);
+        const deadlineAt = Date.now() + SYNC_PULL_ACTION_BUDGET_MS;
+        const membershipAtPullStart = getTripRevocationRevision();
+        let expectedContinuation: string | undefined;
+        for (let slice = 0; slice < SYNC_PULL_ACTION_MAX_SLICES; slice++) {
+          assertSession(epoch);
+          const pullRes = await this.pullRemoteChanges(tripId, {
+            deadlineAt,
+            ...(expectedContinuation !== undefined
+              ? { expectedContinuation }
+              : {}),
+          });
+          assertSession(epoch);
+          result.pulledCount += pullRes.pulledCount;
+          // Only a verified clean persisted continuation is eligible. Actual
+          // errors, denied/invalid responses, membership changes and exhausted
+          // time/slice budgets stop this action, leaving its old watermark.
+          const canResume =
+            pullRes.resume?.reason === 'page_limit' &&
+            pullRes.errors.length === 1 &&
+            pushRes.errors.length === 0 &&
+            slice + 1 < SYNC_PULL_ACTION_MAX_SLICES &&
+            Date.now() < deadlineAt &&
+            getTripRevocationRevision() === membershipAtPullStart;
+          if (!canResume || !pullRes.resume) {
+            result.errors.push(...pullRes.errors);
+            break;
+          }
+          expectedContinuation = pullRes.resume.progression;
+          // Let account and membership events run between bounded slices.
+          await new Promise<void>(resolve => setTimeout(resolve, 0));
+          assertSession(epoch);
+          if (
+            getTripRevocationRevision() !== membershipAtPullStart ||
+            Date.now() >= deadlineAt
+          ) {
+            result.errors.push(...pullRes.errors);
+            break;
+          }
+        }
 
         // Refresh Android home-screen widgets with fresh local data
         await getWidgetService()
