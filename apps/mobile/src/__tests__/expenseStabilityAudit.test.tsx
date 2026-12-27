@@ -104,6 +104,7 @@ import apiClient, { clearApiResponseCache } from '../services/api/client';
 import { locationApi } from '../services/api/location.api';
 import {
   sanitizeMoneyInput,
+  parsePercentageInput,
   validateExpenseAmount,
   validateAndBuildSplitPayload,
   captureCurrentExpenseLocation,
@@ -138,6 +139,60 @@ describe('TripSplit Stability, Validation & Sync Regression Suite', () => {
   });
 
   afterEach(() => bindSyncAccount(null));
+
+  describe('Account-scoped reconciliation', () => {
+    it('does not continue a trip batch into a new account after a delayed queue read fails', async () => {
+      const repo = new TripRepository();
+      const db = {
+        getPendingSyncQueue: jest.fn(async () => {
+          await Promise.resolve();
+          bindSyncAccount('different-trip-account');
+          throw new Error('Offline account changed');
+        }),
+        saveTrip: jest.fn(),
+        saveTripMembers: jest.fn(),
+      };
+      (repo as any).db = db;
+      await expect(
+        repo.reconcileServerTrips([
+          { _id: 'old-account-trip', title: 'Synthetic trip', stops: [{}] },
+        ] as any),
+      ).rejects.toThrow('Offline account changed');
+      expect(db.saveTrip).not.toHaveBeenCalled();
+      expect(db.saveTripMembers).not.toHaveBeenCalled();
+    });
+
+    it('does not write the second expense in a batch after the first leased write changes account', async () => {
+      const repo = new ExpenseRepository();
+      const db = {
+        saveExpense: jest.fn(async () => {
+          await Promise.resolve();
+          bindSyncAccount('different-expense-account');
+        }),
+      };
+      (repo as any).db = db;
+      const expense = {
+        tripId: 'old-account-trip',
+        title: 'Synthetic expense',
+        amountLocal: 10,
+        amountBase: 10,
+        localCurrency: 'INR',
+        baseCurrency: 'INR',
+        splits: [],
+      };
+      await expect(
+        repo.reconcileServerExpenses('old-account-trip', [
+          { ...expense, _id: 'first-expense' },
+          { ...expense, _id: 'second-expense' },
+        ] as any),
+      ).rejects.toThrow('Offline account changed');
+      expect(db.saveExpense).toHaveBeenCalledTimes(1);
+      expect(db.saveExpense).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'first-expense' }),
+        [],
+      );
+    });
+  });
 
   describe('1. Toast Warning Configuration & Error Normalization', () => {
     it('defines custom handlers for success, error, warning, and info in toastConfig', () => {
@@ -244,6 +299,81 @@ describe('TripSplit Stability, Validation & Sync Regression Suite', () => {
       if (good.valid) {
         expect(good.split.members).toHaveLength(2);
       }
+    });
+
+    it.each([
+      [-10, 110],
+      [70, 20],
+      [90, 90],
+      [99.99, 0],
+      [100.01, 0],
+      [Number.NaN, 100],
+      [Infinity, 0],
+      [33.333, 66.667],
+    ])('blocks invalid percentage pair %s / %s', (left, right) => {
+      expect(
+        validateAndBuildSplitPayload({
+          splitMethod: 'percentage',
+          amountLocal: 100,
+          members: [
+            { userId: 'a', percentage: left },
+            { userId: 'b', percentage: right },
+          ],
+        }).valid,
+      ).toBe(false);
+    });
+
+    it.each([
+      [70, 30],
+      [33.33, 66.67],
+    ])(
+      'accepts exact percentage pair %s / %s and strips draft text',
+      (left, right) => {
+        const result = validateAndBuildSplitPayload({
+          splitMethod: 'percentage',
+          amountLocal: 100,
+          members: [
+            { userId: 'a', percentageInput: String(left) },
+            { userId: 'b', percentageInput: String(right) },
+          ],
+        });
+        expect(result).toEqual({
+          valid: true,
+          split: {
+            method: 'percentage',
+            members: [
+              { userId: 'a', percentage: left },
+              { userId: 'b', percentage: right },
+            ],
+          },
+        });
+      },
+    );
+
+    it('preserves decimal text and rejects invalid pasted input rather than clamping or truncating it', () => {
+      for (const raw of [
+        '-10',
+        '110',
+        '100.01',
+        '33.333',
+        '40abc',
+        '',
+        '33.',
+      ]) {
+        expect(parsePercentageInput(raw)).toBeUndefined();
+        expect(
+          validateAndBuildSplitPayload({
+            splitMethod: 'percentage',
+            amountLocal: 100,
+            members: [
+              { userId: 'a', percentageInput: raw, percentage: 0 },
+              { userId: 'b', percentage: 100 },
+            ],
+          }).valid,
+        ).toBe(false);
+      }
+      expect(parsePercentageInput('33.33')).toBe(33.33);
+      expect(parsePercentageInput('66.67')).toBe(66.67);
     });
 
     it('validates exact split amounts against total minor units', () => {
@@ -365,6 +495,9 @@ describe('TripSplit Stability, Validation & Sync Regression Suite', () => {
         baseCurrency: 'INR',
         totalBudgetMinor: 100000,
         totalSpentMinor: 0,
+        rawJson: JSON.stringify({
+          stops: [{ _id: 'stop-goa', currency: 'INR', currentExchangeRate: 1 }],
+        }),
         syncStatus: 'SYNCED',
         updatedAt: new Date().toISOString(),
       });
@@ -411,6 +544,13 @@ describe('TripSplit Stability, Validation & Sync Regression Suite', () => {
         {
           tripId: 'trip-1',
           title: 'Seafood Dinner',
+          stopId: 'stop-goa',
+          currency: 'INR',
+          expectedStopRate: {
+            localCurrency: 'INR',
+            baseCurrency: 'INR',
+            exchangeRate: 1,
+          },
           category: 'food',
           amountLocal: 300,
           paidBy: 'u1',
@@ -498,6 +638,13 @@ describe('TripSplit Stability, Validation & Sync Regression Suite', () => {
         payloadJson: JSON.stringify({
           tripId: '507f1f77bcf86cd799439011',
           title: '',
+          stopId: '65f000000000000000000777',
+          currency: 'INR',
+          expectedStopRate: {
+            localCurrency: 'INR',
+            baseCurrency: 'INR',
+            exchangeRate: 1,
+          },
           amountLocal: 100,
         }),
       });
@@ -651,6 +798,242 @@ describe('TripSplit Stability, Validation & Sync Regression Suite', () => {
       spyMarkSyncing.mockRestore();
     });
 
+    it('retains exact reviewed foreign expense, preserves historical edits and conflict receipt without repricing', async () => {
+      const db = new WebDatabaseAdapter(`tripsplit_review_${fixture}.db`);
+      await db.clearUserData();
+      await db.initialize();
+      const stopId = '65f000000000000000000777';
+      const tripId = '65f000000000000000000778';
+      const raw = (rate: number) =>
+        JSON.stringify({
+          _id: tripId,
+          baseCurrency: 'INR',
+          stops: [{ _id: stopId, currency: 'IDR', currentExchangeRate: rate }],
+        });
+      await db.saveTrip({
+        id: tripId,
+        title: 'Synthetic',
+        status: 'active',
+        baseCurrency: 'INR',
+        totalBudgetMinor: 99999,
+        totalSpentMinor: 0,
+        syncStatus: 'SYNCED',
+        updatedAt: new Date().toISOString(),
+        rawJson: raw(0.005),
+      });
+      await db.saveTripMembers(
+        tripId,
+        ['u1', 'u2'].map(userId => ({
+          tripId,
+          userId,
+          displayName: userId,
+          role: 'member',
+          isActive: true,
+          totalPaidMinor: 0,
+          totalOwesMinor: 0,
+        })),
+      );
+      const repo = new ExpenseRepository();
+      (repo as any).db = db;
+      const enqueue = jest
+        .spyOn(SyncQueueManager.prototype, 'enqueue')
+        .mockImplementation(
+          (
+            clientOperationId,
+            entityType,
+            entityId,
+            operationType,
+            payload,
+            parentId,
+          ) =>
+            db.enqueueSync({
+              clientOperationId,
+              entityType,
+              entityId,
+              operationType,
+              payloadJson: JSON.stringify(payload),
+              parentId,
+            }),
+        );
+      const mark = jest
+        .spyOn(SyncQueueManager.prototype, 'markConflict')
+        .mockImplementation((id, lastError) =>
+          db.updateSyncQueueItem(id, { status: 'CONFLICT', lastError }),
+        );
+      try {
+        const data = {
+          tripId,
+          stopId,
+          title: 'Synthetic foreign',
+          category: 'food',
+          amountLocal: 20000,
+          currency: 'IDR',
+          expectedStopRate: {
+            localCurrency: 'IDR',
+            baseCurrency: 'INR',
+            exchangeRate: 0.005,
+          },
+          paidBy: 'u1',
+          date: new Date().toISOString(),
+          split: { method: 'equal', memberIds: ['u1', 'u2'] },
+        };
+        await expect(
+          repo.createExpenseLocally(
+            {
+              ...data,
+              expectedStopRate: { ...data.expectedStopRate, exchangeRate: 1 },
+            },
+            false,
+          ),
+        ).rejects.toMatchObject({ code: 'EXPENSE_RATE_REVIEW_REQUIRED' });
+        expect(await db.getExpenses(tripId)).toHaveLength(0);
+        expect(await db.getPendingSyncQueue(true)).toHaveLength(0);
+        const created = await repo.createExpenseLocally(data, false);
+        expect(created).toMatchObject({
+          localCurrency: 'IDR',
+          baseCurrency: 'INR',
+          exchangeRateUsed: 0.005,
+          amountLocal: 20000,
+          amountBase: 100,
+        });
+        const item = (await db.getPendingSyncQueue(true))[0]!;
+        const payload = JSON.parse(item.payloadJson);
+        expect(payload).toMatchObject({
+          stopId,
+          expectedStopRate: data.expectedStopRate,
+          currency: 'IDR',
+        });
+        expect(payload).not.toHaveProperty('baseCurrency');
+        expect(payload).not.toHaveProperty('exchangeRateUsed');
+        await db.saveTrip({ id: tripId, rawJson: raw(0.006) });
+        await repo.updateExpenseLocally(
+          created._id,
+          { notes: 'Notes only' },
+          { enqueueSync: false },
+        );
+        expect(await db.getExpenseById(created._id)).toMatchObject({
+          amountMinor: 2000000,
+          amountBaseMinor: 10000,
+          exchangeRateUsed: 0.005,
+        });
+        await repo.updateExpenseLocally(
+          created._id,
+          { amountLocal: 10000 },
+          { enqueueSync: false },
+        );
+        expect(await db.getExpenseById(created._id)).toMatchObject({
+          amountMinor: 1000000,
+          amountBaseMinor: 5000,
+          exchangeRateUsed: 0.005,
+        });
+        await db.updateExpense(created._id, { exchangeRateUsed: 1 });
+        await expect(
+          repo.updateExpenseLocally(
+            created._id,
+            { amountLocal: 20000 },
+            { enqueueSync: false },
+          ),
+        ).rejects.toMatchObject({ code: 'EXPENSE_RATE_REVIEW_REQUIRED' });
+        await repo.updateExpenseLocally(
+          created._id,
+          { notes: 'Legacy note' },
+          { enqueueSync: false },
+        );
+        expect(await db.getExpenseById(created._id)).toMatchObject({
+          amountBaseMinor: 5000,
+          exchangeRateUsed: 1,
+        });
+        await repo.flagExpenseRateConflict(created._id, item.clientOperationId);
+        const conflict = (await db.getConflictSyncQueue())[0]!;
+        expect(conflict.payloadJson).toBe(item.payloadJson);
+        expect(conflict.lastError).toMatch(/^EXPENSE_RATE_REVIEW_REQUIRED:/);
+        expect(await db.getExpenseById(created._id)).toMatchObject({
+          syncStatus: 'CONFLICT',
+        });
+        await expect(
+          repo.getDashboardExpenses(tripId, new Set(['u1'])),
+        ).rejects.toThrow('requires review');
+      } finally {
+        enqueue.mockRestore();
+        mark.mockRestore();
+      }
+    });
+
+    it('requires an explicit foreign initial/added stop rate, preserves verified rate on local edits', async () => {
+      const db = new WebDatabaseAdapter(`tripsplit_fx_${fixture}.db`);
+      await db.clearUserData();
+      await db.initialize();
+      const repo = new TripRepository();
+      (repo as any).db = db;
+      await expect(
+        repo.createTripLocally(
+          {
+            title: 'Synthetic mixed',
+            baseCurrency: 'INR',
+            initialStop: { currency: 'IDR' },
+          },
+          false,
+        ),
+      ).rejects.toThrow('initial stop exchange rate');
+      const created = await repo.createTripLocally(
+        {
+          title: 'Synthetic mixed',
+          baseCurrency: 'INR',
+          initialStop: { currency: 'IDR', currentExchangeRate: 0.005 },
+        },
+        false,
+      );
+      expect(JSON.parse(created.rawJson!).stops[0]).toMatchObject({
+        currency: 'IDR',
+        currentExchangeRate: 0.005,
+      });
+      await expect(
+        repo.addStopLocally(created.id, {
+          currency: 'USD',
+          name: 'Foreign',
+        }),
+      ).rejects.toThrow('stop exchange rate');
+      await expect(
+        repo.addStopLocally(created.id, {
+          currency: 'INR',
+          name: 'Invalid same',
+          currentExchangeRate: 2,
+        }),
+      ).rejects.toThrow('stop exchange rate');
+      const { stop } = await repo.addStopLocally(
+        created.id,
+        {
+          currency: 'USD',
+          name: 'Foreign',
+          currentExchangeRate: 83.5,
+        },
+        { enqueueSync: false },
+      );
+      expect(stop.currentExchangeRate).toBe(83.5);
+      await expect(
+        repo.updateStopLocally(
+          created.id,
+          stop._id,
+          {
+            currency: 'JPY',
+          },
+          { enqueueSync: true },
+        ),
+      ).rejects.toThrow('stop exchange rate');
+      const unchanged = await repo.updateStopLocally(
+        created.id,
+        stop._id,
+        {
+          notes: 'Synthetic note',
+        },
+        { enqueueSync: false },
+      );
+      expect(unchanged).toMatchObject({
+        currency: 'USD',
+        currentExchangeRate: 83.5,
+      });
+    });
+
     it('syncs Stop CREATE before Expense CREATE, remaps temp stopId onto expense payload, and preserves cached stops on summary reconcile', async () => {
       const db = new WebDatabaseAdapter(`tripsplit_fixture${fixture}.db`);
       await db.clearUserData();
@@ -687,6 +1070,12 @@ describe('TripSplit Stability, Validation & Sync Regression Suite', () => {
           tripId: 'trip_srv_1',
           stopId: stop._id,
           title: 'Scooter Rental',
+          currency: 'INR',
+          expectedStopRate: {
+            localCurrency: 'INR',
+            baseCurrency: 'INR',
+            exchangeRate: 1,
+          },
           amountLocal: 500,
           split: { method: 'equal', memberIds: ['u1'] },
         }),
@@ -704,6 +1093,7 @@ describe('TripSplit Stability, Validation & Sync Regression Suite', () => {
       const createExpenseSpy = jest
         .spyOn(expensesApi, 'create')
         .mockResolvedValue({
+          success: true,
           data: {
             expense: {
               _id: '65f000000000000000000888',
@@ -711,6 +1101,10 @@ describe('TripSplit Stability, Validation & Sync Regression Suite', () => {
               stopId: '65f000000000000000000777',
               title: 'Scooter Rental',
               amountLocal: 500,
+              amountBase: 500,
+              localCurrency: 'INR',
+              baseCurrency: 'INR',
+              exchangeRateUsed: 1,
             },
           },
         } as any);
@@ -755,6 +1149,12 @@ describe('TripSplit Stability, Validation & Sync Regression Suite', () => {
           tripId: 'trip_srv_1',
           stopId: 'stop_temp_123',
           title: 'Scooter Rental',
+          currency: 'INR',
+          expectedStopRate: {
+            localCurrency: 'INR',
+            baseCurrency: 'INR',
+            exchangeRate: 1,
+          },
           amountLocal: 500,
           split: { method: 'equal', memberIds: ['u1'] },
         }),

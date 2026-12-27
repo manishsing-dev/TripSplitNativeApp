@@ -6,6 +6,11 @@ import { render, fireEvent } from '@testing-library/react-native';
 const mockRouterPush = jest.fn();
 const mockRouterBack = jest.fn();
 const mockToastWarning = jest.fn();
+const mockCreateExpense = jest.fn();
+const mockUpdateExpense = jest.fn();
+const mockConfirm = jest.fn();
+let mockRouteParams: any = {};
+let mockExpense: any;
 
 jest.mock('expo-router', () => ({
   router: {
@@ -18,7 +23,7 @@ jest.mock('expo-router', () => ({
     replace: jest.fn(),
     back: (...args: any[]) => (mockRouterBack as any)(...args),
   }),
-  useLocalSearchParams: () => ({}),
+  useLocalSearchParams: () => mockRouteParams,
 }));
 
 jest.mock('react-native-reanimated', () => {
@@ -106,9 +111,16 @@ jest.mock('../hooks', () => ({
     isLoading: false,
   }),
   useCreateExpense: () => ({
-    mutate: jest.fn(),
+    mutate: mockCreateExpense,
     isPending: false,
   }),
+  useUpdateExpense: () => ({ mutate: mockUpdateExpense, isPending: false }),
+  useExpense: () => ({ data: mockExpense, isLoading: false }),
+}));
+
+jest.mock('../utils/dialog', () => ({
+  showConfirmDialog: (...args: any[]) => mockConfirm(...args),
+  appAlert: jest.fn(),
 }));
 
 jest.mock('../utils/toast', () => ({
@@ -198,6 +210,7 @@ jest.mock('expo-image-picker', () => ({
 
 import AddExpenseScreen from '../app/(app)/trips/[id]/add-expense';
 import QuickActionsScreen from '../app/(app)/quick-actions';
+import EditExpenseScreen from '../app/(app)/trips/[id]/edit-expense';
 
 function renderWithQuery(ui: React.ReactElement) {
   const client = createTestQueryClient({
@@ -211,6 +224,8 @@ function renderWithQuery(ui: React.ReactElement) {
 describe('Add Expense Trip Selector & Quick Actions Fixes', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockRouteParams = {};
+    mockExpense = undefined;
     mockTripsList = [
       mockTripDetailsMap.trip_in_1,
       mockTripDetailsMap.trip_us_2,
@@ -276,6 +291,191 @@ describe('Add Expense Trip Selector & Quick Actions Fixes', () => {
       'Please enter what this expense was for.',
     );
     expect(queryByText('How do you want to split it?')).toBeNull();
+  });
+
+  it('renders IDR 20,000 → INR 100 and sends one explicit current stop review', () => {
+    const foreign = {
+      ...mockTripDetailsMap.trip_in_1,
+      _id: 'foreign-trip',
+      stops: [
+        {
+          _id: '65f000000000000000000777',
+          name: 'Bali',
+          currency: 'IDR',
+          currentExchangeRate: 0.005,
+        },
+      ],
+    };
+    mockTripDetailsMap[foreign._id] = foreign;
+    mockTripsList = [foreign];
+    const ui = renderWithQuery(
+      <AddExpenseScreen initialTripId={foreign._id} />,
+    );
+    fireEvent.changeText(ui.getByPlaceholderText('0.00'), '20000');
+    fireEvent.changeText(
+      ui.getByPlaceholderText('e.g., Desert Safari, Hotel Taj'),
+      'Synthetic fare',
+    );
+    expect(ui.queryByText(/100 INR/)).toBeTruthy();
+    fireEvent.press(ui.getByText('Continue'));
+    fireEvent.press(ui.getByText('Continue'));
+    fireEvent.press(ui.getByText('Save Expense'));
+    expect(mockCreateExpense).toHaveBeenCalledTimes(1);
+    const payload = mockCreateExpense.mock.calls[0][0];
+    expect(payload).toMatchObject({
+      tripId: foreign._id,
+      stopId: foreign.stops[0]._id,
+      amountLocal: 20000,
+      currency: 'IDR',
+      expectedStopRate: {
+        localCurrency: 'IDR',
+        baseCurrency: 'INR',
+        exchangeRate: 0.005,
+      },
+    });
+    expect(payload).not.toHaveProperty('baseCurrency');
+    expect(payload).not.toHaveProperty('exchangeRateUsed');
+  });
+
+  it('blocks old foreign parity before review and does not silently create an expense', () => {
+    const foreign = {
+      ...mockTripDetailsMap.trip_in_1,
+      _id: 'ambiguous-trip',
+      stops: [
+        {
+          _id: '65f000000000000000000777',
+          name: 'Bali',
+          currency: 'IDR',
+          currentExchangeRate: 1,
+        },
+      ],
+    };
+    mockTripDetailsMap[foreign._id] = foreign;
+    mockTripsList = [foreign];
+    const ui = renderWithQuery(
+      <AddExpenseScreen initialTripId={foreign._id} />,
+    );
+    fireEvent.changeText(ui.getByPlaceholderText('0.00'), '20000');
+    fireEvent.changeText(
+      ui.getByPlaceholderText('e.g., Desert Safari, Hotel Taj'),
+      'Synthetic fare',
+    );
+    expect(ui.queryByText(/Base amount unavailable/)).toBeTruthy();
+    fireEvent.press(ui.getByText('Continue'));
+    expect(mockConfirm).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Review the stored 1:1 rate' }),
+    );
+    expect(mockCreateExpense).not.toHaveBeenCalled();
+    expect(ui.queryByText('Save Expense')).toBeNull();
+  });
+
+  it('historical notes-only edit omits amount, payer and split even when the stop rate changed', () => {
+    const foreign = {
+      ...mockTripDetailsMap.trip_in_1,
+      _id: 'historical-trip',
+      stops: [
+        {
+          _id: '65f000000000000000000777',
+          name: 'Bali',
+          currency: 'IDR',
+          currentExchangeRate: 0.006,
+        },
+      ],
+    };
+    mockTripDetailsMap[foreign._id] = foreign;
+    mockRouteParams = { id: foreign._id, expenseId: 'historical-expense' };
+    mockExpense = {
+      _id: 'historical-expense',
+      tripId: foreign._id,
+      stopId: foreign.stops[0]._id,
+      title: 'Original fare',
+      category: 'food',
+      amountLocal: 20000,
+      amountBase: 100,
+      localCurrency: 'IDR',
+      baseCurrency: 'INR',
+      exchangeRateUsed: 0.005,
+      paidBy: 'user_1',
+      date: '2026-12-24T00:00:00Z',
+      splitMethod: 'equal',
+      splits: [{ userId: 'user_1' }, { userId: 'user_2' }],
+    };
+    const ui = renderWithQuery(<EditExpenseScreen />);
+    expect(ui.queryByText(/Original 100 INR/)).toBeTruthy();
+    fireEvent.changeText(
+      ui.getByPlaceholderText('Add any extra details...'),
+      'Synthetic note',
+    );
+    fireEvent.press(ui.getByText('Continue'));
+    fireEvent.press(ui.getByText('Continue'));
+    fireEvent.press(ui.getByText('Save Expense'));
+    const payload = mockUpdateExpense.mock.calls[0][0].data;
+    expect(payload.notes).toBe('Synthetic note');
+    expect(payload).not.toHaveProperty('amountLocal');
+    expect(payload).not.toHaveProperty('paidBy');
+    expect(payload).not.toHaveProperty('split');
+  });
+
+  it('booking draft only prefills actual matching stop denomination and clears on a currency switch', () => {
+    const bookingTrip = {
+      ...mockTripDetailsMap.trip_in_1,
+      _id: 'booking-trip',
+      stops: [
+        {
+          _id: '65f000000000000000000777',
+          name: 'Goa',
+          currency: 'INR',
+          currentExchangeRate: 1,
+        },
+        {
+          _id: '65f000000000000000000778',
+          name: 'Bali',
+          currency: 'IDR',
+          currentExchangeRate: 0.005,
+        },
+      ],
+    };
+    mockTripDetailsMap[bookingTrip._id] = bookingTrip;
+    mockTripsList = [bookingTrip];
+    mockRouteParams = {
+      id: bookingTrip._id,
+      presetTitle: 'Synthetic booking',
+      bookingDraft: 'true',
+      bookingCurrency: 'IDR',
+      bookingAmountMinor: '2000000',
+    };
+    const ui = renderWithQuery(<AddExpenseScreen />);
+    expect(ui.getByPlaceholderText('0.00').props.value).toBe('');
+    expect(ui.queryByText(/Saved booking currency is IDR/)).toBeTruthy();
+    fireEvent.press(ui.getByLabelText('Bali · IDR'));
+    expect(ui.getByPlaceholderText('0.00').props.value).toBe('20000.00');
+    expect(ui.queryByText(/100 INR/)).toBeTruthy();
+    fireEvent.press(ui.getByLabelText('Goa · INR'));
+    expect(ui.getByPlaceholderText('0.00').props.value).toBe('');
+    expect(mockCreateExpense).not.toHaveBeenCalled();
+  });
+
+  it('unlabelled legacy preset amount or unsupported booking currency never becomes a nominal expense', () => {
+    mockRouteParams = {
+      id: 'trip_in_1',
+      presetTitle: 'Old booking',
+      presetAmount: '200',
+    };
+    const legacy = renderWithQuery(<AddExpenseScreen />);
+    expect(legacy.getByPlaceholderText('0.00').props.value).toBe('');
+    expect(
+      legacy.queryByText(/Booking price or currency unavailable/),
+    ).toBeTruthy();
+    legacy.unmount();
+    mockRouteParams = {
+      id: 'trip_in_1',
+      presetTitle: 'Unknown booking',
+      bookingDraft: 'true',
+      bookingCurrency: 'ZZZ',
+      bookingAmountMinor: '2000000',
+    };
+    const unknown = renderWithQuery(<AddExpenseScreen />);
+    expect(unknown.getByPlaceholderText('0.00').props.value).toBe('');
   });
 
   it('routes Quick Actions Preferences -> /appearance, Privacy -> /privacy, and Add Expense -> /expenses/create', () => {

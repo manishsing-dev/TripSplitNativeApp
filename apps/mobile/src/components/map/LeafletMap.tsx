@@ -8,7 +8,13 @@ import React, {
   useState,
   useCallback,
 } from 'react';
-import { StyleSheet, View, Platform, TouchableOpacity } from 'react-native';
+import {
+  StyleSheet,
+  View,
+  Platform,
+  TouchableOpacity,
+  TextInput,
+} from 'react-native';
 import { WebView } from 'react-native-webview';
 
 const WebViewComponent: any = WebView;
@@ -18,6 +24,11 @@ import { Card } from '../ui/Card';
 import { InteractiveWrapper } from '../ui/InteractiveWrapper';
 import { haptics } from '../../utils/haptics';
 import GlobalLoader from '../common/GlobalLoader';
+import {
+  MAP_READY_TIMEOUT_MS,
+  parseMapCoordinates,
+  TILE_LIFECYCLE_SCRIPT,
+} from './mapFailure';
 
 // --- Types ---
 export interface LeafletMarker {
@@ -720,6 +731,17 @@ function buildHtml(
       }
 
       <script>
+        (function() {
+        function postToHost(payload) {
+          var msg = JSON.stringify(payload);
+          if (window.ReactNativeWebView) { window.ReactNativeWebView.postMessage(msg); }
+          else { window.parent.postMessage(msg, '*'); }
+        }
+        if (!window.L) {
+          postToHost({ type: 'error', reason: 'library' });
+          return;
+        }
+        try {
         var isDark = ${isDark};
 
         var map = L.map('map', {
@@ -753,41 +775,7 @@ function buildHtml(
           attribution: '&copy; Esri'
         });
 
-        // Fallback to OpenStreetMap if any tile network issue
-        streetLayer.on('tileerror', function(error, tile) {
-          if (tile && tile.src && !tile.src.includes('openstreetmap.org')) {
-            var coords = error.coords;
-            if (coords) {
-              tile.src = 'https://tile.openstreetmap.org/' + coords.z + '/' + coords.x + '/' + coords.y + '.png';
-            }
-          }
-        });
-
-        // Set initial layer
-        var currentLayer = isDark ? darkLayer : streetLayer;
-        currentLayer.addTo(map);
-
-        window.switchLayer = function(layerName) {
-          map.removeLayer(streetLayer);
-          map.removeLayer(darkLayer);
-          map.removeLayer(satelliteLayer);
-
-          document.querySelectorAll('.layer-btn').forEach(function(b) { b.classList.remove('active'); });
-
-          if (layerName === 'satellite') {
-            satelliteLayer.addTo(map);
-            var btn = document.getElementById('btn-satellite');
-            if (btn) btn.classList.add('active');
-          } else if (layerName === 'dark') {
-            darkLayer.addTo(map);
-            var btn = document.getElementById('btn-dark');
-            if (btn) btn.classList.add('active');
-          } else {
-            streetLayer.addTo(map);
-            var btn = document.getElementById('btn-streets');
-            if (btn) btn.classList.add('active');
-          }
-        };
+        ${TILE_LIFECYCLE_SCRIPT}
 
         window.map = map;
 
@@ -799,7 +787,7 @@ function buildHtml(
 
         // --- Groups ---
         var stopsGroup = L.featureGroup().addTo(map);
-        var expenseCluster = L.markerClusterGroup({
+        var expenseCluster = (typeof L.markerClusterGroup === 'function' ? L.markerClusterGroup({
           maxClusterRadius: 40,
           spiderfyOnMaxZoom: true,
           showCoverageOnHover: false,
@@ -813,17 +801,11 @@ function buildHtml(
               iconAnchor: [size/2, size/2]
             });
           }
-        }).addTo(map);
+        }) : L.featureGroup()).addTo(map);
 
         var userGroup = L.featureGroup().addTo(map);
         var routeLayer = null;
         var markersMap = {};
-
-        function postToHost(payload) {
-          var msg = JSON.stringify(payload);
-          if (window.ReactNativeWebView) { window.ReactNativeWebView.postMessage(msg); }
-          else { window.parent.postMessage(msg, '*'); }
-        }
 
         function buildMarker(m) {
           var marker;
@@ -1040,9 +1022,13 @@ function buildHtml(
         }
 
         setTimeout(function() {
-          window.fitToMarkers();
-          postToHost({ type: 'ready' });
+          try {
+            window.fitToMarkers();
+            markMapSetupDone();
+          } catch (_) { postToHost({ type: 'error', reason: 'setup' }); }
         }, 300);
+        } catch (_) { postToHost({ type: 'error', reason: 'setup' }); }
+        })();
       </script>
     </body>
     </html>
@@ -1082,24 +1068,65 @@ export const LeafletMap = forwardRef<LeafletMapRef, LeafletMapProps>(
     const theme = useTheme();
     const webViewRef = useRef<WebView>(null);
     const isReadyRef = useRef(false);
+    const failedRef = useRef(false);
+    const attemptRef = useRef(0);
+    const iframeRef = useRef<HTMLIFrameElement>(null);
+    const onErrorRef = useRef(onError);
+    onErrorRef.current = onError;
     const isDark = darkMode || theme.isDark;
     const [isLoading, setIsLoading] = useState(true);
     const [mapError, setMapError] = useState<string | null>(null);
+    const [attempt, setAttempt] = useState(0);
+    const [manualLat, setManualLat] = useState('');
+    const [manualLng, setManualLng] = useState('');
+    const [manualError, setManualError] = useState(false);
+    const [manualSelected, setManualSelected] = useState(false);
 
-    const mergedControls: Required<MapControls> = {
-      showZoom: controls?.showZoom ?? DEFAULT_CONTROLS.showZoom,
-      showFullscreen:
-        controls?.showFullscreen ?? DEFAULT_CONTROLS.showFullscreen,
-      showLocate: controls?.showLocate ?? DEFAULT_CONTROLS.showLocate,
-      showLegend: controls?.showLegend ?? DEFAULT_CONTROLS.showLegend,
-      showAttribution:
-        controls?.showAttribution ??
-        showAttribution ??
-        DEFAULT_CONTROLS.showAttribution,
-      showScale: controls?.showScale ?? DEFAULT_CONTROLS.showScale,
-      showLayerToggle:
-        controls?.showLayerToggle ?? DEFAULT_CONTROLS.showLayerToggle,
-    };
+    const failMap = useCallback((message: string, failedAttempt: number) => {
+      if (attemptRef.current !== failedAttempt || failedRef.current) return;
+      failedRef.current = true;
+      isReadyRef.current = false;
+      setIsLoading(false);
+      setMapError(message);
+      onErrorRef.current?.(new Error(message));
+    }, []);
+
+    useEffect(() => {
+      if (!isLoading || mapError) return;
+      const timer = setTimeout(
+        () =>
+          failMap('Map unavailable. Check your connection and retry.', attempt),
+        MAP_READY_TIMEOUT_MS,
+      );
+      return () => clearTimeout(timer);
+    }, [attempt, isLoading, mapError, failMap]);
+
+    const mergedControls: Required<MapControls> = useMemo(
+      () => ({
+        showZoom: controls?.showZoom ?? DEFAULT_CONTROLS.showZoom,
+        showFullscreen:
+          controls?.showFullscreen ?? DEFAULT_CONTROLS.showFullscreen,
+        showLocate: controls?.showLocate ?? DEFAULT_CONTROLS.showLocate,
+        showLegend: controls?.showLegend ?? DEFAULT_CONTROLS.showLegend,
+        showAttribution:
+          controls?.showAttribution ??
+          showAttribution ??
+          DEFAULT_CONTROLS.showAttribution,
+        showScale: controls?.showScale ?? DEFAULT_CONTROLS.showScale,
+        showLayerToggle:
+          controls?.showLayerToggle ?? DEFAULT_CONTROLS.showLayerToggle,
+      }),
+      [
+        controls?.showZoom,
+        controls?.showFullscreen,
+        controls?.showLocate,
+        controls?.showLegend,
+        controls?.showAttribution,
+        showAttribution,
+        controls?.showScale,
+        controls?.showLayerToggle,
+      ],
+    );
 
     const htmlContent = useMemo(() => {
       let html = buildHtml(
@@ -1129,11 +1156,21 @@ export const LeafletMap = forwardRef<LeafletMapRef, LeafletMapProps>(
       enableClustering,
     ]);
 
+    const previousHtml = useRef(htmlContent);
+    useEffect(() => {
+      if (previousHtml.current === htmlContent) return;
+      previousHtml.current = htmlContent;
+      attemptRef.current++;
+      setAttempt(attemptRef.current);
+      failedRef.current = false;
+      isReadyRef.current = false;
+      setMapError(null);
+      setIsLoading(true);
+    }, [htmlContent]);
+
     const runScript = useCallback((script: string) => {
       if (Platform.OS === 'web') {
-        const iframe = document.getElementById(
-          'leaflet-map-iframe',
-        ) as HTMLIFrameElement;
+        const iframe = iframeRef.current;
         if (iframe?.contentWindow) {
           iframe.contentWindow.postMessage({ type: 'eval', script }, '*');
         }
@@ -1197,11 +1234,16 @@ export const LeafletMap = forwardRef<LeafletMapRef, LeafletMapProps>(
 
     const handleIncomingMessage = useCallback(
       (raw: string) => {
+        if (attemptRef.current !== attempt || failedRef.current) return;
         try {
           const data = JSON.parse(raw);
           if (data.type === 'ready') {
+            if (isReadyRef.current) return;
             isReadyRef.current = true;
             setIsLoading(false);
+            runScript(
+              `if (window.setMarkers) { window.setMarkers(${markersKey}, false); } if (window.setPolyline) { window.setPolyline(${polylinesKey}); } true;`,
+            );
             onMapReady?.();
             haptics?.light?.();
           } else if (data.type === 'markerPress' && onMarkerPress) {
@@ -1212,12 +1254,25 @@ export const LeafletMap = forwardRef<LeafletMapRef, LeafletMapProps>(
             onMarkerLongPress(data.id);
           } else if (data.type === 'mapPress' && onMapPress) {
             haptics?.light?.();
-            onMapPress({ latitude: data.latitude, longitude: data.longitude });
+            if (
+              typeof data.latitude === 'number' &&
+              typeof data.longitude === 'number' &&
+              Number.isFinite(data.latitude) &&
+              Number.isFinite(data.longitude) &&
+              Math.abs(data.latitude) <= 90 &&
+              Math.abs(data.longitude) <= 180
+            )
+              onMapPress({
+                latitude: data.latitude,
+                longitude: data.longitude,
+              });
           } else if (data.type === 'clusterClick' && onClusterClick) {
             onClusterClick(data.cluster);
           } else if (data.type === 'error') {
-            setMapError(data.message || 'Map error');
-            onError?.(new Error(data.message));
+            failMap(
+              'Map unavailable. Check your connection and retry.',
+              attempt,
+            );
           }
         } catch (e) {}
       },
@@ -1227,14 +1282,22 @@ export const LeafletMap = forwardRef<LeafletMapRef, LeafletMapProps>(
         onMapPress,
         onClusterClick,
         onMapReady,
-        onError,
+        attempt,
+        failMap,
+        markersKey,
+        polylinesKey,
+        runScript,
       ],
     );
 
     useEffect(() => {
       if (Platform.OS !== 'web') return;
       const handleWebMessage = (event: MessageEvent) => {
-        if (typeof event.data === 'string') handleIncomingMessage(event.data);
+        if (
+          event.source === iframeRef.current?.contentWindow &&
+          typeof event.data === 'string'
+        )
+          handleIncomingMessage(event.data);
       };
       window.addEventListener('message', handleWebMessage);
       return () => window.removeEventListener('message', handleWebMessage);
@@ -1243,11 +1306,8 @@ export const LeafletMap = forwardRef<LeafletMapRef, LeafletMapProps>(
     const handleMessage = (event: any) =>
       handleIncomingMessage(event.nativeEvent.data);
 
-    const handleError = (error: any) => {
-      setIsLoading(false);
-      setMapError(error.message || 'Failed to load map');
-      onError?.(error);
-    };
+    const handleError = () =>
+      failMap('Map unavailable. Check your connection and retry.', attempt);
 
     const localStyles = StyleSheet.create({
       container: {
@@ -1304,7 +1364,7 @@ export const LeafletMap = forwardRef<LeafletMapRef, LeafletMapProps>(
             style={localStyles.errorContainer}
           >
             <View style={localStyles.errorIcon}>
-              <Typography variant="h1">âš ï¸</Typography>
+              <Typography variant="h1">⚠️</Typography>
             </View>
             <Typography
               variant="body"
@@ -1319,6 +1379,10 @@ export const LeafletMap = forwardRef<LeafletMapRef, LeafletMapProps>(
                 { backgroundColor: theme.colors.accent },
               ]}
               onPress={() => {
+                attemptRef.current++;
+                setAttempt(attemptRef.current);
+                failedRef.current = false;
+                isReadyRef.current = false;
                 setMapError(null);
                 setIsLoading(true);
               }}
@@ -1331,6 +1395,72 @@ export const LeafletMap = forwardRef<LeafletMapRef, LeafletMapProps>(
                 Retry
               </Typography>
             </TouchableOpacity>
+            {interactive && onMapPress && (
+              <View style={{ width: '100%', gap: 6, marginTop: 8 }}>
+                <Typography variant="caption" color="textPrimary">
+                  Enter coordinates manually
+                </Typography>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <TextInput
+                    accessibilityLabel="Latitude"
+                    placeholder="Latitude"
+                    keyboardType="numbers-and-punctuation"
+                    value={manualLat}
+                    onChangeText={value => {
+                      setManualLat(value);
+                      setManualSelected(false);
+                    }}
+                    style={{
+                      flex: 1,
+                      borderWidth: 1,
+                      borderColor: theme.colors.border,
+                      padding: 6,
+                      color: theme.colors.textPrimary,
+                    }}
+                  />
+                  <TextInput
+                    accessibilityLabel="Longitude"
+                    placeholder="Longitude"
+                    keyboardType="numbers-and-punctuation"
+                    value={manualLng}
+                    onChangeText={value => {
+                      setManualLng(value);
+                      setManualSelected(false);
+                    }}
+                    style={{
+                      flex: 1,
+                      borderWidth: 1,
+                      borderColor: theme.colors.border,
+                      padding: 6,
+                      color: theme.colors.textPrimary,
+                    }}
+                  />
+                </View>
+                {manualError && (
+                  <Typography variant="caption" color="textPrimary">
+                    Enter valid latitude and longitude.
+                  </Typography>
+                )}
+                {manualSelected && (
+                  <Typography variant="caption" color="textPrimary">
+                    Coordinates selected. Confirm in the location form.
+                  </Typography>
+                )}
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  onPress={() => {
+                    const coord = parseMapCoordinates(manualLat, manualLng);
+                    setManualError(!coord);
+                    setManualSelected(Boolean(coord));
+                    if (coord) onMapPress(coord);
+                  }}
+                >
+                  <Typography variant="caption" color="accent">
+                    Use coordinates
+                  </Typography>
+                </TouchableOpacity>
+              </View>
+            )}
           </Card>
         </View>
       );
@@ -1340,39 +1470,39 @@ export const LeafletMap = forwardRef<LeafletMapRef, LeafletMapProps>(
       <View style={[localStyles.container, style]}>
         {Platform.OS === 'web' ? (
           <iframe
-            id="leaflet-map-iframe"
+            ref={iframeRef}
+            key={attempt}
             srcDoc={htmlContent}
             style={{ width: '100%', height: '100%', border: 'none' }}
             title="TripSplit Map"
           />
         ) : (
           <WebViewComponent
+            key={attempt}
             ref={webViewRef}
             originWhitelist={['*']}
             source={{ html: htmlContent }}
             style={localStyles.webview}
             onMessage={handleMessage}
             onError={handleError}
-            onLoadEnd={() => setIsLoading(false)}
-            renderLoading={() => (
-              <View style={localStyles.loading}>
-                <GlobalLoader variant="inline" size="large" color="#EA580C" />
-                <Typography
-                  variant="caption"
-                  color="textTertiary"
-                  style={localStyles.loadingText}
-                >
-                  {loadingMessage}
-                </Typography>
-              </View>
-            )}
-            startInLoadingState
             javaScriptEnabled
             domStorageEnabled
             allowsInlineMediaPlayback
             scrollEnabled={false}
             bounces={false}
           />
+        )}
+        {isLoading && (
+          <View style={localStyles.loading}>
+            <GlobalLoader variant="inline" size="large" color="#EA580C" />
+            <Typography
+              variant="caption"
+              color="textTertiary"
+              style={localStyles.loadingText}
+            >
+              {loadingMessage}
+            </Typography>
+          </View>
         )}
       </View>
     );

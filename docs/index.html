@@ -1,743 +1,1169 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en" class="scroll-smooth dark">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>TripSplit (Wakeru) — The All-in-One Social Travel Operating System</title>
-  <meta name="description" content="TripSplit bridges collaborative multi-day itinerary planning, line-item AI receipt splitting, direct local stay booking, and encrypted digital room-key passes into one social travel platform.">
-  
-  <!-- Favicon -->
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%236366F1'><path d='M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5'/></svg>">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>TripSplit (Wakeru) — The All-in-One Social Travel Operating System</title>
+    <meta
+      name="description"
+      content="TripSplit bridges collaborative multi-day itinerary planning, line-item AI receipt splitting, direct local stay booking, and encrypted digital room-key passes into one social travel platform."
+    />
 
-  <!-- Google Fonts: Inter & Outfit -->
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Outfit:wght@500;600;700;800;900&display=swap" rel="stylesheet">
+    <!-- Favicon -->
+    <link
+      rel="icon"
+      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%236366F1'><path d='M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5'/></svg>"
+    />
 
-  <!-- Tailwind CSS CDN -->
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['Inter', 'sans-serif'],
-            display: ['Outfit', 'sans-serif'],
+    <!-- Google Fonts: Inter & Outfit -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Outfit:wght@500;600;700;800;900&display=swap"
+      rel="stylesheet"
+    />
+
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+      tailwind.config = {
+        darkMode: 'class',
+        theme: {
+          extend: {
+            fontFamily: {
+              sans: ['Inter', 'sans-serif'],
+              display: ['Outfit', 'sans-serif'],
+            },
+            colors: {
+              brand: {
+                50: '#EEF2FF',
+                100: '#E0E7FF',
+                400: '#818CF8',
+                500: '#6366F1',
+                600: '#4F46E5',
+                700: '#4338CA',
+              },
+              gold: {
+                400: '#FBBF24',
+                500: '#F59E0B',
+                600: '#D97706',
+              },
+              emerald: {
+                400: '#34D399',
+                500: '#10B981',
+                600: '#059669',
+              },
+            },
           },
-          colors: {
-            brand: {
-              50: '#EEF2FF',
-              100: '#E0E7FF',
-              400: '#818CF8',
-              500: '#6366F1',
-              600: '#4F46E5',
-              700: '#4338CA',
-            },
-            gold: {
-              400: '#FBBF24',
-              500: '#F59E0B',
-              600: '#D97706',
-            },
-            emerald: {
-              400: '#34D399',
-              500: '#10B981',
-              600: '#059669',
-            }
-          }
-        }
+        },
+      };
+    </script>
+
+    <!-- Lucide Icons CDN -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+
+    <style>
+      /* Custom Glass & Gradient Utilities */
+      .glass-card {
+        background: rgba(15, 23, 42, 0.75);
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
+        border: 1px solid rgba(255, 255, 255, 0.08);
       }
-    }
-  </script>
-
-  <!-- Lucide Icons CDN -->
-  <script src="https://unpkg.com/lucide@latest"></script>
-
-  <style>
-    /* Custom Glass & Gradient Utilities */
-    .glass-card {
-      background: rgba(15, 23, 42, 0.75);
-      backdrop-filter: blur(16px);
-      -webkit-backdrop-filter: blur(16px);
-      border: 1px solid rgba(255, 255, 255, 0.08);
-    }
-    .glass-card-hover {
-      transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
-    }
-    .glass-card-hover:hover {
-      border-color: rgba(99, 102, 241, 0.4);
-      transform: translateY(-2px);
-      box-shadow: 0 12px 30px -10px rgba(99, 102, 241, 0.15);
-    }
-    .glow-indigo {
-      box-shadow: 0 0 50px -10px rgba(99, 102, 241, 0.3);
-    }
-    .glow-gold {
-      box-shadow: 0 0 50px -10px rgba(245, 158, 11, 0.25);
-    }
-  </style>
-</head>
-<body class="bg-slate-950 text-slate-100 font-sans selection:bg-brand-500 selection:text-white min-h-[100dvh] flex flex-col antialiased relative overflow-x-hidden">
-
-  <!-- Ambient Glow Canvas -->
-  <div class="fixed inset-0 pointer-events-none z-0">
-    <div class="absolute -top-40 left-1/2 -translate-x-1/2 w-[40rem] sm:w-[60rem] h-[30rem] bg-gradient-to-b from-brand-600/20 via-purple-600/10 to-transparent blur-3xl rounded-full"></div>
-    <div class="absolute top-[40%] -left-32 w-96 h-96 bg-emerald-500/10 blur-3xl rounded-full"></div>
-    <div class="absolute top-[70%] -right-32 w-96 h-96 bg-gold-500/10 blur-3xl rounded-full"></div>
-  </div>
-
-  <!-- Sticky Top Navigation -->
-  <header class="sticky top-0 z-50 backdrop-blur-xl bg-slate-950/80 border-b border-slate-800/80">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
-      <!-- Brand Logo -->
-      <a href="#" class="flex items-center gap-3 group">
-        <div class="w-10 h-10 rounded-xl bg-gradient-to-tr from-brand-600 to-purple-500 p-0.5 shadow-lg shadow-brand-500/20 group-hover:scale-105 transition-transform">
-          <div class="w-full h-full bg-slate-950 rounded-[10px] flex items-center justify-center">
-            <i data-lucide="plane" class="w-5 h-5 text-brand-400 -rotate-45"></i>
-          </div>
-        </div>
-        <div>
-          <span class="font-display font-black text-xl tracking-tight text-white flex items-center gap-1.5">
-            TripSplit <span class="text-xs px-2 py-0.5 rounded-full font-sans font-semibold bg-brand-500/20 text-brand-400 border border-brand-500/30">v1.0.9</span>
-          </span>
-          <span class="block text-[10px] font-medium text-slate-400 tracking-wider uppercase -mt-0.5">Wakeru Ecosystem</span>
-        </div>
-      </a>
-
-      <!-- Desktop Nav Links -->
-      <nav class="hidden md:flex items-center gap-7 text-sm font-medium text-slate-300">
-        <a href="#pillars" class="hover:text-white transition-colors">Core Pillars</a>
-        <a href="#interactive" class="hover:text-white transition-colors">Interactive Demos</a>
-        <a href="#catalog" class="hover:text-white transition-colors">A–Z Catalog</a>
-        <a href="#pitch" class="hover:text-white transition-colors">Investment Pitch</a>
-        <a href="#faq" class="hover:text-white transition-colors">Due Diligence FAQ</a>
-      </nav>
-
-      <!-- CTA Action Buttons -->
-      <div class="flex items-center gap-3">
-        <a href="https://tmpfiles.org/dl/wWAyMhQhF1Zl/tripsplit-release-v1.0.9.zip" target="_blank" class="hidden sm:inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors">
-          <i data-lucide="download" class="w-3.5 h-3.5 text-brand-400"></i>
-          <span>Download APK v1.0.9</span>
-        </a>
-        <a href="#pitch" class="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold bg-brand-600 hover:bg-brand-500 text-white shadow-lg shadow-brand-600/30 transition-all hover:scale-[1.02]">
-          <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
-          <span>View Seed Deck</span>
-        </a>
-      </div>
+      .glass-card-hover {
+        transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+      }
+      .glass-card-hover:hover {
+        border-color: rgba(99, 102, 241, 0.4);
+        transform: translateY(-2px);
+        box-shadow: 0 12px 30px -10px rgba(99, 102, 241, 0.15);
+      }
+      .glow-indigo {
+        box-shadow: 0 0 50px -10px rgba(99, 102, 241, 0.3);
+      }
+      .glow-gold {
+        box-shadow: 0 0 50px -10px rgba(245, 158, 11, 0.25);
+      }
+    </style>
+  </head>
+  <body
+    class="bg-slate-950 text-slate-100 font-sans selection:bg-brand-500 selection:text-white min-h-[100dvh] flex flex-col antialiased relative overflow-x-hidden"
+  >
+    <!-- Ambient Glow Canvas -->
+    <div class="fixed inset-0 pointer-events-none z-0">
+      <div
+        class="absolute -top-40 left-1/2 -translate-x-1/2 w-[40rem] sm:w-[60rem] h-[30rem] bg-gradient-to-b from-brand-600/20 via-purple-600/10 to-transparent blur-3xl rounded-full"
+      ></div>
+      <div
+        class="absolute top-[40%] -left-32 w-96 h-96 bg-emerald-500/10 blur-3xl rounded-full"
+      ></div>
+      <div
+        class="absolute top-[70%] -right-32 w-96 h-96 bg-gold-500/10 blur-3xl rounded-full"
+      ></div>
     </div>
-  </header>
 
-  <!-- Main Content Container -->
-  <main class="flex-grow z-10">
-
-    <!-- HERO SECTION -->
-    <section class="relative pt-16 sm:pt-24 pb-20 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto text-center">
-      <!-- Live Badge -->
-      <div class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-900 border border-slate-800 shadow-inner mb-6 animate-pulse">
-        <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
-        <span class="text-xs font-semibold text-slate-300">Target Raise: $1,500,000 USD Seed Round • K-Factor 1.456</span>
-      </div>
-
-      <!-- Main Headline -->
-      <h1 class="text-4xl sm:text-6xl lg:text-7xl font-display font-black tracking-tight text-white max-w-4xl mx-auto leading-[1.1]">
-        The Operating System for <span class="bg-gradient-to-r from-brand-400 via-purple-400 to-pink-400 bg-clip-text text-transparent">Group Travel</span> & Social Fintech
-      </h1>
-
-      <!-- Subtitle -->
-      <p class="mt-6 text-lg sm:text-xl text-slate-400 max-w-2xl mx-auto font-normal leading-relaxed">
-        Replaces 5 disconnected apps. Plan multi-day itineraries with Tinder-style consensus, book verified local stays directly with 0% predatory fees, unlock digital key passes, and split receipts with on-device AI.
-      </p>
-
-      <!-- Hero Buttons -->
-      <div class="mt-8 flex flex-wrap items-center justify-center gap-4">
-        <a href="https://tmpfiles.org/dl/wWAyMhQhF1Zl/tripsplit-release-v1.0.9.zip" target="_blank" class="inline-flex items-center gap-2.5 px-6 py-3.5 rounded-xl font-bold text-sm bg-gradient-to-r from-brand-600 to-indigo-600 text-white shadow-xl shadow-brand-500/25 hover:shadow-brand-500/40 transition-all hover:scale-[1.02]">
-          <i data-lucide="smartphone" class="w-4 h-4"></i>
-          <span>Get Production APK (v1.0.9)</span>
+    <!-- Sticky Top Navigation -->
+    <header class="sticky top-0 z-50 backdrop-blur-xl bg-slate-950/80 border-b border-slate-800/80">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+        <!-- Brand Logo -->
+        <a href="#" class="flex items-center gap-3 group">
+          <div
+            class="w-10 h-10 rounded-xl bg-gradient-to-tr from-brand-600 to-purple-500 p-0.5 shadow-lg shadow-brand-500/20 group-hover:scale-105 transition-transform"
+          >
+            <div class="w-full h-full bg-slate-950 rounded-[10px] flex items-center justify-center">
+              <i data-lucide="plane" class="w-5 h-5 text-brand-400 -rotate-45"></i>
+            </div>
+          </div>
+          <div>
+            <span
+              class="font-display font-black text-xl tracking-tight text-white flex items-center gap-1.5"
+            >
+              TripSplit
+              <span
+                class="text-xs px-2 py-0.5 rounded-full font-sans font-semibold bg-brand-500/20 text-brand-400 border border-brand-500/30"
+                >v1.0.9</span
+              >
+            </span>
+            <span
+              class="block text-[10px] font-medium text-slate-400 tracking-wider uppercase -mt-0.5"
+              >Wakeru Ecosystem</span
+            >
+          </div>
         </a>
-        <a href="#interactive" class="inline-flex items-center gap-2.5 px-6 py-3.5 rounded-xl font-bold text-sm bg-slate-900/80 hover:bg-slate-800 text-slate-200 border border-slate-800 transition-all hover:border-slate-700">
-          <i data-lucide="play-circle" class="w-4 h-4 text-emerald-400"></i>
-          <span>Try Interactive Demos</span>
-        </a>
-      </div>
 
-      <!-- Key Metrics Row -->
-      <div class="mt-16 grid grid-cols-2 md:grid-cols-4 gap-4 max-w-4xl mx-auto">
-        <div class="glass-card p-5 rounded-2xl text-left">
-          <span class="text-xs font-semibold text-slate-400 uppercase tracking-wider block">Organic Virality</span>
-          <span class="text-2xl sm:text-3xl font-display font-black text-brand-400 mt-1 block">K = 1.456</span>
-          <span class="text-[11px] text-slate-500 mt-0.5 block">1 Organizer invites 5.2 peers</span>
-        </div>
-        <div class="glass-card p-5 rounded-2xl text-left">
-          <span class="text-xs font-semibold text-slate-400 uppercase tracking-wider block">LTV : CAC Ratio</span>
-          <span class="text-2xl sm:text-3xl font-display font-black text-emerald-400 mt-1 block">163 : 1</span>
-          <span class="text-[11px] text-slate-500 mt-0.5 block">$68.50 LTV vs $0.42 CAC</span>
-        </div>
-        <div class="glass-card p-5 rounded-2xl text-left">
-          <span class="text-xs font-semibold text-slate-400 uppercase tracking-wider block">Merchant Fee</span>
-          <span class="text-2xl sm:text-3xl font-display font-black text-gold-400 mt-1 block">3% – 5%</span>
-          <span class="text-[11px] text-slate-500 mt-0.5 block">vs 20% on Airbnb/Booking</span>
-        </div>
-        <div class="glass-card p-5 rounded-2xl text-left">
-          <span class="text-xs font-semibold text-slate-400 uppercase tracking-wider block">Platform Stack</span>
-          <span class="text-2xl sm:text-3xl font-display font-black text-purple-400 mt-1 block">Native</span>
-          <span class="text-[11px] text-slate-500 mt-0.5 block">React Native 0.86 / Neon PG</span>
-        </div>
-      </div>
-    </section>
+        <!-- Desktop Nav Links -->
+        <nav class="hidden md:flex items-center gap-7 text-sm font-medium text-slate-300">
+          <a href="#pillars" class="hover:text-white transition-colors">Core Pillars</a>
+          <a href="#interactive" class="hover:text-white transition-colors">Interactive Demos</a>
+          <a href="#catalog" class="hover:text-white transition-colors">A–Z Catalog</a>
+          <a href="#pitch" class="hover:text-white transition-colors">Investment Pitch</a>
+          <a href="#faq" class="hover:text-white transition-colors">Due Diligence FAQ</a>
+        </nav>
 
-    <!-- SECTION: THE 6 CORE PILLARS -->
-    <section id="pillars" class="py-20 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto border-t border-slate-900">
-      <div class="text-center max-w-3xl mx-auto mb-16">
-        <span class="text-xs font-bold uppercase tracking-widest text-brand-400 block mb-2">Core Product Architecture</span>
-        <h2 class="text-3xl sm:text-4xl font-display font-black text-white tracking-tight">The 6 Pillars Powering TripSplit</h2>
-        <p class="text-slate-400 text-sm sm:text-base mt-3">An integrated stack replacing fragmented single-purpose tools with one synchronized social graph.</p>
-      </div>
-
-      <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        <!-- Pillar 1 -->
-        <div class="glass-card glass-card-hover p-6 rounded-2xl">
-          <div class="w-12 h-12 rounded-xl bg-brand-500/10 border border-brand-500/20 flex items-center justify-center text-brand-400 mb-5">
-            <i data-lucide="git-merge" class="w-6 h-6"></i>
-          </div>
-          <h3 class="text-lg font-display font-bold text-white">1. Graph Debt Minimizer</h3>
-          <p class="text-sm text-slate-400 mt-2 leading-relaxed">
-            Greedy flow network algorithm that reduces complex group balances into the absolute minimum financial transactions, cutting settlement friction by up to 75%.
-          </p>
-          <div class="mt-4 pt-4 border-t border-slate-800/80 flex items-center gap-2 text-xs font-medium text-slate-300">
-            <i data-lucide="check" class="w-4 h-4 text-emerald-400"></i>
-            <span>Exact, %, shares & multi-payer bills</span>
-          </div>
-        </div>
-
-        <!-- Pillar 2 -->
-        <div class="glass-card glass-card-hover p-6 rounded-2xl">
-          <div class="w-12 h-12 rounded-xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center text-purple-400 mb-5">
-            <i data-lucide="sparkles" class="w-6 h-6"></i>
-          </div>
-          <h3 class="text-lg font-display font-bold text-white">2. GroupMatch Swiping Deck</h3>
-          <p class="text-sm text-slate-400 mt-2 leading-relaxed">
-            Eliminates group chat indecision. Companions swipe Right or Left on recommendations. When consensus matches, confetti triggers and the stop auto-schedules.
-          </p>
-          <div class="mt-4 pt-4 border-t border-slate-800/80 flex items-center gap-2 text-xs font-medium text-slate-300">
-            <i data-lucide="check" class="w-4 h-4 text-emerald-400"></i>
-            <span>Day-by-day stops + transit times</span>
-          </div>
-        </div>
-
-        <!-- Pillar 3 -->
-        <div class="glass-card glass-card-hover p-6 rounded-2xl">
-          <div class="w-12 h-12 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 mb-5">
-            <i data-lucide="store" class="w-6 h-6"></i>
-          </div>
-          <h3 class="text-lg font-display font-bold text-white">3. Hyperlocal Marketplace</h3>
-          <p class="text-sm text-slate-400 mt-2 leading-relaxed">
-            1:N multi-shop portal allowing boutique villas, scooter rentals, and guides to list inventory directly with 0% upfront fees and only 3%–5% booking take-rate.
-          </p>
-          <div class="mt-4 pt-4 border-t border-slate-800/80 flex items-center gap-2 text-xs font-medium text-slate-300">
-            <i data-lucide="check" class="w-4 h-4 text-emerald-400"></i>
-            <span>1-Tap dual traveler/vendor switcher</span>
-          </div>
-        </div>
-
-        <!-- Pillar 4 -->
-        <div class="glass-card glass-card-hover p-6 rounded-2xl">
-          <div class="w-12 h-12 rounded-xl bg-gold-500/10 border border-gold-500/20 flex items-center justify-center text-gold-400 mb-5">
-            <i data-lucide="key" class="w-6 h-6"></i>
-          </div>
-          <h3 class="text-lg font-display font-bold text-white">4. Digital Room Key Vault</h3>
-          <p class="text-sm text-slate-400 mt-2 leading-relaxed">
-            Encrypted property voucher with dynamic time-locked decryption. Room PINs, gate lockbox codes, and Wi-Fi credentials decrypt only upon host confirmation.
-          </p>
-          <div class="mt-4 pt-4 border-t border-slate-800/80 flex items-center gap-2 text-xs font-medium text-slate-300">
-            <i data-lucide="check" class="w-4 h-4 text-emerald-400"></i>
-            <span>Boarding pass aesthetics + QR check-in</span>
-          </div>
-        </div>
-
-        <!-- Pillar 5 -->
-        <div class="glass-card glass-card-hover p-6 rounded-2xl">
-          <div class="w-12 h-12 rounded-xl bg-pink-500/10 border border-pink-500/20 flex items-center justify-center text-pink-400 mb-5">
-            <i data-lucide="scan-line" class="w-6 h-6"></i>
-          </div>
-          <h3 class="text-lg font-display font-bold text-white">5. Camera AI Receipt OCR</h3>
-          <p class="text-sm text-slate-400 mt-2 leading-relaxed">
-            On-device edge AI and resilient cloud OCR that parses receipts in sub-second time. Automatically distributes line-item food orders with proportional tax & tip.
-          </p>
-          <div class="mt-4 pt-4 border-t border-slate-800/80 flex items-center gap-2 text-xs font-medium text-slate-300">
-            <i data-lucide="check" class="w-4 h-4 text-emerald-400"></i>
-            <span>$0 marginal cloud compute cost</span>
-          </div>
-        </div>
-
-        <!-- Pillar 6 -->
-        <div class="glass-card glass-card-hover p-6 rounded-2xl">
-          <div class="w-12 h-12 rounded-xl bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center text-cyan-400 mb-5">
-            <i data-lucide="palette" class="w-6 h-6"></i>
-          </div>
-          <h3 class="text-lg font-display font-bold text-white">6. Adaptive Design System</h3>
-          <p class="text-sm text-slate-400 mt-2 leading-relaxed">
-            WCAG AAA contrast engine with real-time luminance checking. 14 signature dark/light palettes, frosted glass physics slider, and 5 typography hierarchies.
-          </p>
-          <div class="mt-4 pt-4 border-t border-slate-800/80 flex items-center gap-2 text-xs font-medium text-slate-300">
-            <i data-lucide="check" class="w-4 h-4 text-emerald-400"></i>
-            <span>30 Curated 4K wallpapers + repositioning</span>
-          </div>
+        <!-- CTA Action Buttons -->
+        <div class="flex items-center gap-3">
+          <a
+            href="https://github.com/manishsing-dev/TripSplitNativeApp/releases"
+            target="_blank"
+            class="hidden sm:inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors"
+          >
+            <i data-lucide="download" class="w-3.5 h-3.5 text-brand-400"></i>
+            <span>View APK releases</span>
+          </a>
+          <a
+            href="#pitch"
+            class="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold bg-brand-600 hover:bg-brand-500 text-white shadow-lg shadow-brand-600/30 transition-all hover:scale-[1.02]"
+          >
+            <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
+            <span>View Seed Deck</span>
+          </a>
         </div>
       </div>
-    </section>
+    </header>
 
-    <!-- SECTION: INTERACTIVE DEMOS -->
-    <section id="interactive" class="py-20 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto border-t border-slate-900">
-      <div class="text-center max-w-3xl mx-auto mb-16">
-        <span class="text-xs font-bold uppercase tracking-widest text-emerald-400 block mb-2">Hands-On Micro-Widgets</span>
-        <h2 class="text-3xl sm:text-4xl font-display font-black text-white tracking-tight">Interactive Product Experience</h2>
-        <p class="text-slate-400 text-sm sm:text-base mt-3">Test TripSplit's core proprietary mechanisms live in your browser.</p>
-      </div>
+    <!-- Main Content Container -->
+    <main class="flex-grow z-10">
+      <!-- HERO SECTION -->
+      <section
+        class="relative pt-16 sm:pt-24 pb-20 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto text-center"
+      >
+        <!-- Live Badge -->
+        <div
+          class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-900 border border-slate-800 shadow-inner mb-6 animate-pulse"
+        >
+          <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+          <span class="text-xs font-semibold text-slate-300"
+            >Target Raise: $1,500,000 USD Seed Round • K-Factor 1.456</span
+          >
+        </div>
 
-      <div class="grid grid-cols-1 lg:grid-cols-2 gap-8 items-start">
-        
-        <!-- WIDGET 1: Interactive Quick Split & Debt Minimizer -->
-        <div class="glass-card p-6 sm:p-8 rounded-3xl border border-brand-500/20 relative overflow-hidden">
-          <div class="flex items-center justify-between mb-6">
-            <div class="flex items-center gap-3">
-              <div class="w-10 h-10 rounded-xl bg-brand-500/20 text-brand-400 flex items-center justify-center">
-                <i data-lucide="calculator" class="w-5 h-5"></i>
-              </div>
-              <div>
-                <h3 class="font-display font-bold text-white text-base">Instant Bill Splitter</h3>
-                <span class="text-xs text-slate-400">Live dynamic per-person calculation</span>
-              </div>
+        <!-- Main Headline -->
+        <h1
+          class="text-4xl sm:text-6xl lg:text-7xl font-display font-black tracking-tight text-white max-w-4xl mx-auto leading-[1.1]"
+        >
+          The Operating System for
+          <span
+            class="bg-gradient-to-r from-brand-400 via-purple-400 to-pink-400 bg-clip-text text-transparent"
+            >Group Travel</span
+          >
+          & Social Fintech
+        </h1>
+
+        <!-- Subtitle -->
+        <p
+          class="mt-6 text-lg sm:text-xl text-slate-400 max-w-2xl mx-auto font-normal leading-relaxed"
+        >
+          Replaces 5 disconnected apps. Plan multi-day itineraries with Tinder-style consensus, book
+          verified local stays directly with 0% predatory fees, unlock digital key passes, and split
+          receipts with on-device AI.
+        </p>
+
+        <!-- Hero Buttons -->
+        <div class="mt-8 flex flex-wrap items-center justify-center gap-4">
+          <a
+            href="https://github.com/manishsing-dev/TripSplitNativeApp/releases"
+            target="_blank"
+            class="inline-flex items-center gap-2.5 px-6 py-3.5 rounded-xl font-bold text-sm bg-gradient-to-r from-brand-600 to-indigo-600 text-white shadow-xl shadow-brand-500/25 hover:shadow-brand-500/40 transition-all hover:scale-[1.02]"
+          >
+            <i data-lucide="smartphone" class="w-4 h-4"></i>
+            <span>View Android releases</span>
+          </a>
+          <a
+            href="#interactive"
+            class="inline-flex items-center gap-2.5 px-6 py-3.5 rounded-xl font-bold text-sm bg-slate-900/80 hover:bg-slate-800 text-slate-200 border border-slate-800 transition-all hover:border-slate-700"
+          >
+            <i data-lucide="play-circle" class="w-4 h-4 text-emerald-400"></i>
+            <span>Try Interactive Demos</span>
+          </a>
+        </div>
+
+        <!-- Key Metrics Row -->
+        <div class="mt-16 grid grid-cols-2 md:grid-cols-4 gap-4 max-w-4xl mx-auto">
+          <div class="glass-card p-5 rounded-2xl text-left">
+            <span class="text-xs font-semibold text-slate-400 uppercase tracking-wider block"
+              >Organic Virality</span
+            >
+            <span class="text-2xl sm:text-3xl font-display font-black text-brand-400 mt-1 block"
+              >K = 1.456</span
+            >
+            <span class="text-[11px] text-slate-500 mt-0.5 block"
+              >1 Organizer invites 5.2 peers</span
+            >
+          </div>
+          <div class="glass-card p-5 rounded-2xl text-left">
+            <span class="text-xs font-semibold text-slate-400 uppercase tracking-wider block"
+              >LTV : CAC Ratio</span
+            >
+            <span class="text-2xl sm:text-3xl font-display font-black text-emerald-400 mt-1 block"
+              >163 : 1</span
+            >
+            <span class="text-[11px] text-slate-500 mt-0.5 block">$68.50 LTV vs $0.42 CAC</span>
+          </div>
+          <div class="glass-card p-5 rounded-2xl text-left">
+            <span class="text-xs font-semibold text-slate-400 uppercase tracking-wider block"
+              >Merchant Fee</span
+            >
+            <span class="text-2xl sm:text-3xl font-display font-black text-gold-400 mt-1 block"
+              >3% – 5%</span
+            >
+            <span class="text-[11px] text-slate-500 mt-0.5 block">vs 20% on Airbnb/Booking</span>
+          </div>
+          <div class="glass-card p-5 rounded-2xl text-left">
+            <span class="text-xs font-semibold text-slate-400 uppercase tracking-wider block"
+              >Platform Stack</span
+            >
+            <span class="text-2xl sm:text-3xl font-display font-black text-purple-400 mt-1 block"
+              >Native</span
+            >
+            <span class="text-[11px] text-slate-500 mt-0.5 block">React Native 0.86 / Neon PG</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION: THE 6 CORE PILLARS -->
+      <section
+        id="pillars"
+        class="py-20 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto border-t border-slate-900"
+      >
+        <div class="text-center max-w-3xl mx-auto mb-16">
+          <span class="text-xs font-bold uppercase tracking-widest text-brand-400 block mb-2"
+            >Core Product Architecture</span
+          >
+          <h2 class="text-3xl sm:text-4xl font-display font-black text-white tracking-tight">
+            The 6 Pillars Powering TripSplit
+          </h2>
+          <p class="text-slate-400 text-sm sm:text-base mt-3">
+            An integrated stack replacing fragmented single-purpose tools with one synchronized
+            social graph.
+          </p>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          <!-- Pillar 1 -->
+          <div class="glass-card glass-card-hover p-6 rounded-2xl">
+            <div
+              class="w-12 h-12 rounded-xl bg-brand-500/10 border border-brand-500/20 flex items-center justify-center text-brand-400 mb-5"
+            >
+              <i data-lucide="git-merge" class="w-6 h-6"></i>
             </div>
-            <span class="text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">Live Simulation</span>
+            <h3 class="text-lg font-display font-bold text-white">1. Graph Debt Minimizer</h3>
+            <p class="text-sm text-slate-400 mt-2 leading-relaxed">
+              Greedy flow network algorithm that reduces complex group balances into the absolute
+              minimum financial transactions, cutting settlement friction by up to 75%.
+            </p>
+            <div
+              class="mt-4 pt-4 border-t border-slate-800/80 flex items-center gap-2 text-xs font-medium text-slate-300"
+            >
+              <i data-lucide="check" class="w-4 h-4 text-emerald-400"></i>
+              <span>Exact, %, shares & multi-payer bills</span>
+            </div>
           </div>
 
-          <div class="space-y-4">
-            <div>
-              <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1">Total Bill Amount ($ USD)</label>
-              <input type="number" id="calcBill" value="240" min="1" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white font-bold text-lg focus:outline-none focus:border-brand-500 transition-colors">
+          <!-- Pillar 2 -->
+          <div class="glass-card glass-card-hover p-6 rounded-2xl">
+            <div
+              class="w-12 h-12 rounded-xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center text-purple-400 mb-5"
+            >
+              <i data-lucide="sparkles" class="w-6 h-6"></i>
             </div>
-
-            <div class="grid grid-cols-2 gap-4">
-              <div>
-                <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1">Friends Count: <span id="friendsCountLabel" class="text-brand-400 font-bold">4</span></label>
-                <input type="range" id="calcFriends" min="2" max="10" value="4" class="w-full accent-brand-500 cursor-pointer">
-              </div>
-              <div>
-                <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1">Tip / Gratuity: <span id="tipLabel" class="text-brand-400 font-bold">15%</span></label>
-                <input type="range" id="calcTip" min="0" max="30" step="5" value="15" class="w-full accent-brand-500 cursor-pointer">
-              </div>
+            <h3 class="text-lg font-display font-bold text-white">2. GroupMatch Swiping Deck</h3>
+            <p class="text-sm text-slate-400 mt-2 leading-relaxed">
+              Eliminates group chat indecision. Companions swipe Right or Left on recommendations.
+              When consensus matches, confetti triggers and the stop auto-schedules.
+            </p>
+            <div
+              class="mt-4 pt-4 border-t border-slate-800/80 flex items-center gap-2 text-xs font-medium text-slate-300"
+            >
+              <i data-lucide="check" class="w-4 h-4 text-emerald-400"></i>
+              <span>Day-by-day stops + transit times</span>
             </div>
+          </div>
 
-            <!-- Result Box -->
-            <div class="p-4 rounded-2xl bg-slate-900/90 border border-slate-800 mt-4 flex items-center justify-between">
-              <div>
-                <span class="text-xs font-medium text-slate-400 block">Total With Tip</span>
-                <span id="calcTotalBill" class="text-xl font-display font-black text-white">$276.00</span>
-              </div>
-              <div class="text-right">
-                <span class="text-xs font-medium text-emerald-400 block font-semibold">Each Friend Pays</span>
-                <span id="calcPerPerson" class="text-2xl font-display font-black text-emerald-400">$69.00</span>
-              </div>
+          <!-- Pillar 3 -->
+          <div class="glass-card glass-card-hover p-6 rounded-2xl">
+            <div
+              class="w-12 h-12 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 mb-5"
+            >
+              <i data-lucide="store" class="w-6 h-6"></i>
+            </div>
+            <h3 class="text-lg font-display font-bold text-white">3. Hyperlocal Marketplace</h3>
+            <p class="text-sm text-slate-400 mt-2 leading-relaxed">
+              1:N multi-shop portal allowing boutique villas, scooter rentals, and guides to list
+              inventory directly with 0% upfront fees and only 3%–5% booking take-rate.
+            </p>
+            <div
+              class="mt-4 pt-4 border-t border-slate-800/80 flex items-center gap-2 text-xs font-medium text-slate-300"
+            >
+              <i data-lucide="check" class="w-4 h-4 text-emerald-400"></i>
+              <span>1-Tap dual traveler/vendor switcher</span>
+            </div>
+          </div>
+
+          <!-- Pillar 4 -->
+          <div class="glass-card glass-card-hover p-6 rounded-2xl">
+            <div
+              class="w-12 h-12 rounded-xl bg-gold-500/10 border border-gold-500/20 flex items-center justify-center text-gold-400 mb-5"
+            >
+              <i data-lucide="key" class="w-6 h-6"></i>
+            </div>
+            <h3 class="text-lg font-display font-bold text-white">4. Digital Room Key Vault</h3>
+            <p class="text-sm text-slate-400 mt-2 leading-relaxed">
+              Encrypted property voucher with dynamic time-locked decryption. Room PINs, gate
+              lockbox codes, and Wi-Fi credentials decrypt only upon host confirmation.
+            </p>
+            <div
+              class="mt-4 pt-4 border-t border-slate-800/80 flex items-center gap-2 text-xs font-medium text-slate-300"
+            >
+              <i data-lucide="check" class="w-4 h-4 text-emerald-400"></i>
+              <span>Boarding pass aesthetics + QR check-in</span>
+            </div>
+          </div>
+
+          <!-- Pillar 5 -->
+          <div class="glass-card glass-card-hover p-6 rounded-2xl">
+            <div
+              class="w-12 h-12 rounded-xl bg-pink-500/10 border border-pink-500/20 flex items-center justify-center text-pink-400 mb-5"
+            >
+              <i data-lucide="scan-line" class="w-6 h-6"></i>
+            </div>
+            <h3 class="text-lg font-display font-bold text-white">5. Camera AI Receipt OCR</h3>
+            <p class="text-sm text-slate-400 mt-2 leading-relaxed">
+              On-device edge AI and resilient cloud OCR that parses receipts in sub-second time.
+              Automatically distributes line-item food orders with proportional tax & tip.
+            </p>
+            <div
+              class="mt-4 pt-4 border-t border-slate-800/80 flex items-center gap-2 text-xs font-medium text-slate-300"
+            >
+              <i data-lucide="check" class="w-4 h-4 text-emerald-400"></i>
+              <span>$0 marginal cloud compute cost</span>
+            </div>
+          </div>
+
+          <!-- Pillar 6 -->
+          <div class="glass-card glass-card-hover p-6 rounded-2xl">
+            <div
+              class="w-12 h-12 rounded-xl bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center text-cyan-400 mb-5"
+            >
+              <i data-lucide="palette" class="w-6 h-6"></i>
+            </div>
+            <h3 class="text-lg font-display font-bold text-white">6. Adaptive Design System</h3>
+            <p class="text-sm text-slate-400 mt-2 leading-relaxed">
+              WCAG AAA contrast engine with real-time luminance checking. 14 signature dark/light
+              palettes, frosted glass physics slider, and 5 typography hierarchies.
+            </p>
+            <div
+              class="mt-4 pt-4 border-t border-slate-800/80 flex items-center gap-2 text-xs font-medium text-slate-300"
+            >
+              <i data-lucide="check" class="w-4 h-4 text-emerald-400"></i>
+              <span>30 Curated 4K wallpapers + repositioning</span>
             </div>
           </div>
         </div>
+      </section>
 
-        <!-- WIDGET 2: Interactive Digital Room Key Vault Pass -->
-        <div class="glass-card p-6 sm:p-8 rounded-3xl border border-gold-500/20 relative overflow-hidden">
-          <div class="flex items-center justify-between mb-6">
-            <div class="flex items-center gap-3">
-              <div class="w-10 h-10 rounded-xl bg-gold-500/20 text-gold-400 flex items-center justify-center">
-                <i data-lucide="shield-check" class="w-5 h-5"></i>
+      <!-- SECTION: INTERACTIVE DEMOS -->
+      <section
+        id="interactive"
+        class="py-20 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto border-t border-slate-900"
+      >
+        <div class="text-center max-w-3xl mx-auto mb-16">
+          <span class="text-xs font-bold uppercase tracking-widest text-emerald-400 block mb-2"
+            >Hands-On Micro-Widgets</span
+          >
+          <h2 class="text-3xl sm:text-4xl font-display font-black text-white tracking-tight">
+            Interactive Product Experience
+          </h2>
+          <p class="text-slate-400 text-sm sm:text-base mt-3">
+            Test TripSplit's core proprietary mechanisms live in your browser.
+          </p>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-8 items-start">
+          <!-- WIDGET 1: Interactive Quick Split & Debt Minimizer -->
+          <div
+            class="glass-card p-6 sm:p-8 rounded-3xl border border-brand-500/20 relative overflow-hidden"
+          >
+            <div class="flex items-center justify-between mb-6">
+              <div class="flex items-center gap-3">
+                <div
+                  class="w-10 h-10 rounded-xl bg-brand-500/20 text-brand-400 flex items-center justify-center"
+                >
+                  <i data-lucide="calculator" class="w-5 h-5"></i>
+                </div>
+                <div>
+                  <h3 class="font-display font-bold text-white text-base">Instant Bill Splitter</h3>
+                  <span class="text-xs text-slate-400">Live dynamic per-person calculation</span>
+                </div>
               </div>
+              <span
+                class="text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30"
+                >Live Simulation</span
+              >
+            </div>
+
+            <div class="space-y-4">
               <div>
-                <h3 class="font-display font-bold text-white text-base">Digital Room Key Vault</h3>
-                <span class="text-xs text-slate-400">Time-locked credential decryption</span>
+                <label
+                  class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1"
+                  >Total Bill Amount ($ USD)</label
+                >
+                <input
+                  type="number"
+                  id="calcBill"
+                  value="240"
+                  min="1"
+                  class="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white font-bold text-lg focus:outline-none focus:border-brand-500 transition-colors"
+                />
+              </div>
+
+              <div class="grid grid-cols-2 gap-4">
+                <div>
+                  <label
+                    class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1"
+                    >Friends Count:
+                    <span id="friendsCountLabel" class="text-brand-400 font-bold">4</span></label
+                  >
+                  <input
+                    type="range"
+                    id="calcFriends"
+                    min="2"
+                    max="10"
+                    value="4"
+                    class="w-full accent-brand-500 cursor-pointer"
+                  />
+                </div>
+                <div>
+                  <label
+                    class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1"
+                    >Tip / Gratuity:
+                    <span id="tipLabel" class="text-brand-400 font-bold">15%</span></label
+                  >
+                  <input
+                    type="range"
+                    id="calcTip"
+                    min="0"
+                    max="30"
+                    step="5"
+                    value="15"
+                    class="w-full accent-brand-500 cursor-pointer"
+                  />
+                </div>
+              </div>
+
+              <!-- Result Box -->
+              <div
+                class="p-4 rounded-2xl bg-slate-900/90 border border-slate-800 mt-4 flex items-center justify-between"
+              >
+                <div>
+                  <span class="text-xs font-medium text-slate-400 block">Total With Tip</span>
+                  <span id="calcTotalBill" class="text-xl font-display font-black text-white"
+                    >$276.00</span
+                  >
+                </div>
+                <div class="text-right">
+                  <span class="text-xs font-medium text-emerald-400 block font-semibold"
+                    >Each Friend Pays</span
+                  >
+                  <span id="calcPerPerson" class="text-2xl font-display font-black text-emerald-400"
+                    >$69.00</span
+                  >
+                </div>
               </div>
             </div>
-            <button id="toggleVaultBtn" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-brand-600 hover:bg-brand-500 text-white transition-colors">
-              Simulate Host Approval
-            </button>
           </div>
 
-          <!-- Boarding Pass Mockup Card -->
-          <div class="p-5 rounded-2xl bg-gradient-to-b from-slate-900 to-slate-950 border border-slate-800 relative">
-            <div class="flex items-start justify-between border-b border-slate-800 pb-4">
-              <div>
-                <span class="text-[11px] font-bold text-brand-400 uppercase tracking-widest block">Palm Grove Villa • Deluxe Pool Suite</span>
-                <span class="text-lg font-display font-extrabold text-white">Anjuna Beach, Goa</span>
+          <!-- WIDGET 2: Interactive Digital Room Key Vault Pass -->
+          <div
+            class="glass-card p-6 sm:p-8 rounded-3xl border border-gold-500/20 relative overflow-hidden"
+          >
+            <div class="flex items-center justify-between mb-6">
+              <div class="flex items-center gap-3">
+                <div
+                  class="w-10 h-10 rounded-xl bg-gold-500/20 text-gold-400 flex items-center justify-center"
+                >
+                  <i data-lucide="shield-check" class="w-5 h-5"></i>
+                </div>
+                <div>
+                  <h3 class="font-display font-bold text-white text-base">
+                    Digital Room Key Vault
+                  </h3>
+                  <span class="text-xs text-slate-400">Time-locked credential decryption</span>
+                </div>
               </div>
-              <div id="vaultStatusBadge" class="px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-1.5">
-                <i data-lucide="lock" class="w-3 h-3"></i>
-                <span>Awaiting Host</span>
-              </div>
+              <button
+                id="toggleVaultBtn"
+                class="px-3 py-1.5 rounded-lg text-xs font-bold bg-brand-600 hover:bg-brand-500 text-white transition-colors"
+              >
+                Simulate Host Approval
+              </button>
             </div>
 
-            <!-- Credentials Box -->
-            <div class="grid grid-cols-2 gap-4 mt-4 pt-1">
-              <div class="p-3 rounded-xl bg-slate-900/60 border border-slate-800">
-                <span class="text-[10px] uppercase font-bold text-slate-400 block">Smart Lock PIN</span>
-                <span id="vaultPin" class="text-lg font-mono font-black text-amber-400 tracking-widest">••••</span>
+            <!-- Boarding Pass Mockup Card -->
+            <div
+              class="p-5 rounded-2xl bg-gradient-to-b from-slate-900 to-slate-950 border border-slate-800 relative"
+            >
+              <div class="flex items-start justify-between border-b border-slate-800 pb-4">
+                <div>
+                  <span class="text-[11px] font-bold text-brand-400 uppercase tracking-widest block"
+                    >Palm Grove Villa • Deluxe Pool Suite</span
+                  >
+                  <span class="text-lg font-display font-extrabold text-white"
+                    >Anjuna Beach, Goa</span
+                  >
+                </div>
+                <div
+                  id="vaultStatusBadge"
+                  class="px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-1.5"
+                >
+                  <i data-lucide="lock" class="w-3 h-3"></i>
+                  <span>Awaiting Host</span>
+                </div>
               </div>
-              <div class="p-3 rounded-xl bg-slate-900/60 border border-slate-800">
-                <span class="text-[10px] uppercase font-bold text-slate-400 block">Encrypted Wi-Fi</span>
-                <span id="vaultWifi" class="text-xs font-mono font-semibold text-slate-300 truncate block mt-1">🔒 [Decryption Locked]</span>
-              </div>
-            </div>
 
-            <p id="vaultNote" class="text-[11px] text-slate-500 mt-3 flex items-center gap-1.5">
-              <i data-lucide="info" class="w-3.5 h-3.5"></i>
-              <span>Access credentials safely encrypted on-device until host verifies booking.</span>
+              <!-- Credentials Box -->
+              <div class="grid grid-cols-2 gap-4 mt-4 pt-1">
+                <div class="p-3 rounded-xl bg-slate-900/60 border border-slate-800">
+                  <span class="text-[10px] uppercase font-bold text-slate-400 block"
+                    >Smart Lock PIN</span
+                  >
+                  <span
+                    id="vaultPin"
+                    class="text-lg font-mono font-black text-amber-400 tracking-widest"
+                    >••••</span
+                  >
+                </div>
+                <div class="p-3 rounded-xl bg-slate-900/60 border border-slate-800">
+                  <span class="text-[10px] uppercase font-bold text-slate-400 block"
+                    >Encrypted Wi-Fi</span
+                  >
+                  <span
+                    id="vaultWifi"
+                    class="text-xs font-mono font-semibold text-slate-300 truncate block mt-1"
+                    >🔒 [Decryption Locked]</span
+                  >
+                </div>
+              </div>
+
+              <p id="vaultNote" class="text-[11px] text-slate-500 mt-3 flex items-center gap-1.5">
+                <i data-lucide="info" class="w-3.5 h-3.5"></i>
+                <span
+                  >Access credentials safely encrypted on-device until host verifies booking.</span
+                >
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION: EXHAUSTIVE A-Z FEATURE CATALOG -->
+      <section
+        id="catalog"
+        class="py-20 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto border-t border-slate-900"
+      >
+        <div class="text-center max-w-3xl mx-auto mb-10">
+          <span class="text-xs font-bold uppercase tracking-widest text-brand-400 block mb-2"
+            >Exhaustive System Directory</span
+          >
+          <h2 class="text-3xl sm:text-4xl font-display font-black text-white tracking-tight">
+            The A–Z Feature Catalog
+          </h2>
+          <p class="text-slate-400 text-sm sm:text-base mt-3">
+            Search or explore over 80+ engineered capabilities built into the v1.0.9 release.
+          </p>
+
+          <!-- Live Search Filter -->
+          <div class="mt-6 max-w-md mx-auto relative">
+            <i
+              data-lucide="search"
+              class="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2"
+            ></i>
+            <input
+              type="text"
+              id="catalogSearch"
+              placeholder="Filter features (e.g. OCR, Vault, Map, Split)..."
+              class="w-full bg-slate-900 border border-slate-800 rounded-xl pl-10 pr-4 py-2.5 text-sm text-white focus:outline-none focus:border-brand-500 transition-colors"
+            />
+          </div>
+        </div>
+
+        <!-- Feature Grid -->
+        <div id="catalogGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          <!-- Generated Cards will be dynamically searchable via JS -->
+          <div class="feature-card glass-card p-4 rounded-xl border border-slate-800/80">
+            <div class="flex items-center gap-2 mb-1.5">
+              <span
+                class="w-5 h-5 rounded bg-brand-500/20 text-brand-400 text-[11px] font-black flex items-center justify-center"
+                >A</span
+              >
+              <h4 class="text-sm font-bold text-white">Achievements & Badges</h4>
+            </div>
+            <p class="text-xs text-slate-400">
+              Gamified passport milestone engine awarding collectible travel achievements.
+            </p>
+          </div>
+          <div class="feature-card glass-card p-4 rounded-xl border border-slate-800/80">
+            <div class="flex items-center gap-2 mb-1.5">
+              <span
+                class="w-5 h-5 rounded bg-brand-500/20 text-brand-400 text-[11px] font-black flex items-center justify-center"
+                >A</span
+              >
+              <h4 class="text-sm font-bold text-white">Activity Radar</h4>
+            </div>
+            <p class="text-xs text-slate-400">
+              Live geolocation radar discovering trending spots within 15 km of group coordinates.
+            </p>
+          </div>
+          <div class="feature-card glass-card p-4 rounded-xl border border-slate-800/80">
+            <div class="flex items-center gap-2 mb-1.5">
+              <span
+                class="w-5 h-5 rounded bg-brand-500/20 text-brand-400 text-[11px] font-black flex items-center justify-center"
+                >B</span
+              >
+              <h4 class="text-sm font-bold text-white">Boarding Pass Voucher</h4>
+            </div>
+            <p class="text-xs text-slate-400">
+              Airline-style ticket design with tear-off cuts, host dials, and dynamic QR check-ins.
+            </p>
+          </div>
+          <div class="feature-card glass-card p-4 rounded-xl border border-slate-800/80">
+            <div class="flex items-center gap-2 mb-1.5">
+              <span
+                class="w-5 h-5 rounded bg-brand-500/20 text-brand-400 text-[11px] font-black flex items-center justify-center"
+                >B</span
+              >
+              <h4 class="text-sm font-bold text-white">Biometric Vault Lock</h4>
+            </div>
+            <p class="text-xs text-slate-400">
+              FaceID & Fingerprint hardware security protecting sensitive balances and keys.
+            </p>
+          </div>
+          <div class="feature-card glass-card p-4 rounded-xl border border-slate-800/80">
+            <div class="flex items-center gap-2 mb-1.5">
+              <span
+                class="w-5 h-5 rounded bg-brand-500/20 text-brand-400 text-[11px] font-black flex items-center justify-center"
+                >C</span
+              >
+              <h4 class="text-sm font-bold text-white">Camera AI Receipt Scanner</h4>
+            </div>
+            <p class="text-xs text-slate-400">
+              Sub-second optical text recognition parsing merchant line items, taxes, and tips.
+            </p>
+          </div>
+          <div class="feature-card glass-card p-4 rounded-xl border border-slate-800/80">
+            <div class="flex items-center gap-2 mb-1.5">
+              <span
+                class="w-5 h-5 rounded bg-brand-500/20 text-brand-400 text-[11px] font-black flex items-center justify-center"
+                >D</span
+              >
+              <h4 class="text-sm font-bold text-white">Debt Minimization Graph</h4>
+            </div>
+            <p class="text-xs text-slate-400">
+              Mathematical algorithm collapsing dozens of group debts into minimum payments.
+            </p>
+          </div>
+          <div class="feature-card glass-card p-4 rounded-xl border border-slate-800/80">
+            <div class="flex items-center gap-2 mb-1.5">
+              <span
+                class="w-5 h-5 rounded bg-brand-500/20 text-brand-400 text-[11px] font-black flex items-center justify-center"
+                >D</span
+              >
+              <h4 class="text-sm font-bold text-white">Digital Key Vault</h4>
+            </div>
+            <p class="text-xs text-slate-400">
+              Time-locked smart lock PINs and Wi-Fi credentials decrypting on host acceptance.
+            </p>
+          </div>
+          <div class="feature-card glass-card p-4 rounded-xl border border-slate-800/80">
+            <div class="flex items-center gap-2 mb-1.5">
+              <span
+                class="w-5 h-5 rounded bg-brand-500/20 text-brand-400 text-[11px] font-black flex items-center justify-center"
+                >G</span
+              >
+              <h4 class="text-sm font-bold text-white">GroupMatch Swiping Deck</h4>
+            </div>
+            <p class="text-xs text-slate-400">
+              Tinder-style voting deck solving group decision paralysis on restaurants and stops.
+            </p>
+          </div>
+          <div class="feature-card glass-card p-4 rounded-xl border border-slate-800/80">
+            <div class="flex items-center gap-2 mb-1.5">
+              <span
+                class="w-5 h-5 rounded bg-brand-500/20 text-brand-400 text-[11px] font-black flex items-center justify-center"
+                >L</span
+              >
+              <h4 class="text-sm font-bold text-white">Leaflet Map Pin Picker</h4>
+            </div>
+            <p class="text-xs text-slate-400">
+              Embedded zero-API-cost OpenStreetMap canvas with drag-and-drop location pinning.
+            </p>
+          </div>
+          <div class="feature-card glass-card p-4 rounded-xl border border-slate-800/80">
+            <div class="flex items-center gap-2 mb-1.5">
+              <span
+                class="w-5 h-5 rounded bg-brand-500/20 text-brand-400 text-[11px] font-black flex items-center justify-center"
+                >M</span
+              >
+              <h4 class="text-sm font-bold text-white">Multi-Shop Vendor Hub</h4>
+            </div>
+            <p class="text-xs text-slate-400">
+              1:N merchant architecture enabling one host to run multiple villas, bikes, and tours.
+            </p>
+          </div>
+          <div class="feature-card glass-card p-4 rounded-xl border border-slate-800/80">
+            <div class="flex items-center gap-2 mb-1.5">
+              <span
+                class="w-5 h-5 rounded bg-brand-500/20 text-brand-400 text-[11px] font-black flex items-center justify-center"
+                >O</span
+              >
+              <h4 class="text-sm font-bold text-white">Offline SQLite Engine</h4>
+            </div>
+            <p class="text-xs text-slate-400">
+              100% offline data resilience queuing mutations until connectivity restores.
+            </p>
+          </div>
+          <div class="feature-card glass-card p-4 rounded-xl border border-slate-800/80">
+            <div class="flex items-center gap-2 mb-1.5">
+              <span
+                class="w-5 h-5 rounded bg-brand-500/20 text-brand-400 text-[11px] font-black flex items-center justify-center"
+                >Y</span
+              >
+              <h4 class="text-sm font-bold text-white">Year-in-Travel Recap</h4>
+            </div>
+            <p class="text-xs text-slate-400">
+              Spotify-Wrapped interactive story recap of miles traveled, top friends, and savings.
             </p>
           </div>
         </div>
+      </section>
 
-      </div>
-    </section>
+      <!-- SECTION: THE INVESTMENT PITCH & FINANCIAL PRO-FORMA -->
+      <section
+        id="pitch"
+        class="py-20 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto border-t border-slate-900"
+      >
+        <div class="text-center max-w-3xl mx-auto mb-16">
+          <span class="text-xs font-bold uppercase tracking-widest text-gold-400 block mb-2"
+            >Seed Round Financing</span
+          >
+          <h2 class="text-3xl sm:text-4xl font-display font-black text-white tracking-tight">
+            Investment Opportunity & Financial Model
+          </h2>
+          <p class="text-slate-400 text-sm sm:text-base mt-3">
+            $1,500,000 USD Seed Round to scale pilot corridors and expand merchant network.
+          </p>
+        </div>
 
-    <!-- SECTION: EXHAUSTIVE A-Z FEATURE CATALOG -->
-    <section id="catalog" class="py-20 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto border-t border-slate-900">
-      <div class="text-center max-w-3xl mx-auto mb-10">
-        <span class="text-xs font-bold uppercase tracking-widest text-brand-400 block mb-2">Exhaustive System Directory</span>
-        <h2 class="text-3xl sm:text-4xl font-display font-black text-white tracking-tight">The A–Z Feature Catalog</h2>
-        <p class="text-slate-400 text-sm sm:text-base mt-3">Search or explore over 80+ engineered capabilities built into the v1.0.9 release.</p>
-
-        <!-- Live Search Filter -->
-        <div class="mt-6 max-w-md mx-auto relative">
-          <i data-lucide="search" class="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2"></i>
-          <input type="text" id="catalogSearch" placeholder="Filter features (e.g. OCR, Vault, Map, Split)..." class="w-full bg-slate-900 border border-slate-800 rounded-xl pl-10 pr-4 py-2.5 text-sm text-white focus:outline-none focus:border-brand-500 transition-colors">
-        </div>
-      </div>
-
-      <!-- Feature Grid -->
-      <div id="catalogGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-        <!-- Generated Cards will be dynamically searchable via JS -->
-        <div class="feature-card glass-card p-4 rounded-xl border border-slate-800/80">
-          <div class="flex items-center gap-2 mb-1.5"><span class="w-5 h-5 rounded bg-brand-500/20 text-brand-400 text-[11px] font-black flex items-center justify-center">A</span><h4 class="text-sm font-bold text-white">Achievements & Badges</h4></div>
-          <p class="text-xs text-slate-400">Gamified passport milestone engine awarding collectible travel achievements.</p>
-        </div>
-        <div class="feature-card glass-card p-4 rounded-xl border border-slate-800/80">
-          <div class="flex items-center gap-2 mb-1.5"><span class="w-5 h-5 rounded bg-brand-500/20 text-brand-400 text-[11px] font-black flex items-center justify-center">A</span><h4 class="text-sm font-bold text-white">Activity Radar</h4></div>
-          <p class="text-xs text-slate-400">Live geolocation radar discovering trending spots within 15 km of group coordinates.</p>
-        </div>
-        <div class="feature-card glass-card p-4 rounded-xl border border-slate-800/80">
-          <div class="flex items-center gap-2 mb-1.5"><span class="w-5 h-5 rounded bg-brand-500/20 text-brand-400 text-[11px] font-black flex items-center justify-center">B</span><h4 class="text-sm font-bold text-white">Boarding Pass Voucher</h4></div>
-          <p class="text-xs text-slate-400">Airline-style ticket design with tear-off cuts, host dials, and dynamic QR check-ins.</p>
-        </div>
-        <div class="feature-card glass-card p-4 rounded-xl border border-slate-800/80">
-          <div class="flex items-center gap-2 mb-1.5"><span class="w-5 h-5 rounded bg-brand-500/20 text-brand-400 text-[11px] font-black flex items-center justify-center">B</span><h4 class="text-sm font-bold text-white">Biometric Vault Lock</h4></div>
-          <p class="text-xs text-slate-400">FaceID & Fingerprint hardware security protecting sensitive balances and keys.</p>
-        </div>
-        <div class="feature-card glass-card p-4 rounded-xl border border-slate-800/80">
-          <div class="flex items-center gap-2 mb-1.5"><span class="w-5 h-5 rounded bg-brand-500/20 text-brand-400 text-[11px] font-black flex items-center justify-center">C</span><h4 class="text-sm font-bold text-white">Camera AI Receipt Scanner</h4></div>
-          <p class="text-xs text-slate-400">Sub-second optical text recognition parsing merchant line items, taxes, and tips.</p>
-        </div>
-        <div class="feature-card glass-card p-4 rounded-xl border border-slate-800/80">
-          <div class="flex items-center gap-2 mb-1.5"><span class="w-5 h-5 rounded bg-brand-500/20 text-brand-400 text-[11px] font-black flex items-center justify-center">D</span><h4 class="text-sm font-bold text-white">Debt Minimization Graph</h4></div>
-          <p class="text-xs text-slate-400">Mathematical algorithm collapsing dozens of group debts into minimum payments.</p>
-        </div>
-        <div class="feature-card glass-card p-4 rounded-xl border border-slate-800/80">
-          <div class="flex items-center gap-2 mb-1.5"><span class="w-5 h-5 rounded bg-brand-500/20 text-brand-400 text-[11px] font-black flex items-center justify-center">D</span><h4 class="text-sm font-bold text-white">Digital Key Vault</h4></div>
-          <p class="text-xs text-slate-400">Time-locked smart lock PINs and Wi-Fi credentials decrypting on host acceptance.</p>
-        </div>
-        <div class="feature-card glass-card p-4 rounded-xl border border-slate-800/80">
-          <div class="flex items-center gap-2 mb-1.5"><span class="w-5 h-5 rounded bg-brand-500/20 text-brand-400 text-[11px] font-black flex items-center justify-center">G</span><h4 class="text-sm font-bold text-white">GroupMatch Swiping Deck</h4></div>
-          <p class="text-xs text-slate-400">Tinder-style voting deck solving group decision paralysis on restaurants and stops.</p>
-        </div>
-        <div class="feature-card glass-card p-4 rounded-xl border border-slate-800/80">
-          <div class="flex items-center gap-2 mb-1.5"><span class="w-5 h-5 rounded bg-brand-500/20 text-brand-400 text-[11px] font-black flex items-center justify-center">L</span><h4 class="text-sm font-bold text-white">Leaflet Map Pin Picker</h4></div>
-          <p class="text-xs text-slate-400">Embedded zero-API-cost OpenStreetMap canvas with drag-and-drop location pinning.</p>
-        </div>
-        <div class="feature-card glass-card p-4 rounded-xl border border-slate-800/80">
-          <div class="flex items-center gap-2 mb-1.5"><span class="w-5 h-5 rounded bg-brand-500/20 text-brand-400 text-[11px] font-black flex items-center justify-center">M</span><h4 class="text-sm font-bold text-white">Multi-Shop Vendor Hub</h4></div>
-          <p class="text-xs text-slate-400">1:N merchant architecture enabling one host to run multiple villas, bikes, and tours.</p>
-        </div>
-        <div class="feature-card glass-card p-4 rounded-xl border border-slate-800/80">
-          <div class="flex items-center gap-2 mb-1.5"><span class="w-5 h-5 rounded bg-brand-500/20 text-brand-400 text-[11px] font-black flex items-center justify-center">O</span><h4 class="text-sm font-bold text-white">Offline SQLite Engine</h4></div>
-          <p class="text-xs text-slate-400">100% offline data resilience queuing mutations until connectivity restores.</p>
-        </div>
-        <div class="feature-card glass-card p-4 rounded-xl border border-slate-800/80">
-          <div class="flex items-center gap-2 mb-1.5"><span class="w-5 h-5 rounded bg-brand-500/20 text-brand-400 text-[11px] font-black flex items-center justify-center">Y</span><h4 class="text-sm font-bold text-white">Year-in-Travel Recap</h4></div>
-          <p class="text-xs text-slate-400">Spotify-Wrapped interactive story recap of miles traveled, top friends, and savings.</p>
-        </div>
-      </div>
-    </section>
-
-    <!-- SECTION: THE INVESTMENT PITCH & FINANCIAL PRO-FORMA -->
-    <section id="pitch" class="py-20 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto border-t border-slate-900">
-      <div class="text-center max-w-3xl mx-auto mb-16">
-        <span class="text-xs font-bold uppercase tracking-widest text-gold-400 block mb-2">Seed Round Financing</span>
-        <h2 class="text-3xl sm:text-4xl font-display font-black text-white tracking-tight">Investment Opportunity & Financial Model</h2>
-        <p class="text-slate-400 text-sm sm:text-base mt-3">$1,500,000 USD Seed Round to scale pilot corridors and expand merchant network.</p>
-      </div>
-
-      <!-- Financial Table -->
-      <div class="glass-card rounded-3xl overflow-hidden border border-slate-800">
-        <div class="p-6 border-b border-slate-800 bg-slate-900/50 flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h3 class="font-display font-bold text-white text-lg">5-Year Pro-Forma Revenue Projections</h3>
-            <span class="text-xs text-slate-400">Financial model based on verified $0.42 viral CAC cohort economics</span>
+        <!-- Financial Table -->
+        <div class="glass-card rounded-3xl overflow-hidden border border-slate-800">
+          <div
+            class="p-6 border-b border-slate-800 bg-slate-900/50 flex flex-wrap items-center justify-between gap-4"
+          >
+            <div>
+              <h3 class="font-display font-bold text-white text-lg">
+                5-Year Pro-Forma Revenue Projections
+              </h3>
+              <span class="text-xs text-slate-400"
+                >Financial model based on verified $0.42 viral CAC cohort economics</span
+              >
+            </div>
+            <span
+              class="px-3 py-1 rounded-full text-xs font-bold bg-brand-500/20 text-brand-400 border border-brand-500/30"
+              >82% Gross Margin</span
+            >
           </div>
-          <span class="px-3 py-1 rounded-full text-xs font-bold bg-brand-500/20 text-brand-400 border border-brand-500/30">82% Gross Margin</span>
+
+          <div class="overflow-x-auto">
+            <table class="w-full text-left border-collapse text-xs sm:text-sm">
+              <thead>
+                <tr
+                  class="border-b border-slate-800 bg-slate-950/60 text-slate-400 uppercase font-semibold"
+                >
+                  <th class="py-3.5 px-4 sm:px-6">Metric</th>
+                  <th class="py-3.5 px-4 text-center">Year 1</th>
+                  <th class="py-3.5 px-4 text-center">Year 2</th>
+                  <th class="py-3.5 px-4 text-center">Year 3</th>
+                  <th class="py-3.5 px-4 text-center">Year 4</th>
+                  <th class="py-3.5 px-4 text-center font-bold text-brand-400">Year 5</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-850 text-slate-300">
+                <tr class="hover:bg-slate-900/40">
+                  <td class="py-3 px-4 sm:px-6 font-semibold text-white">
+                    Monthly Active Users (MAU)
+                  </td>
+                  <td class="py-3 px-4 text-center">48,000</td>
+                  <td class="py-3 px-4 text-center">260,000</td>
+                  <td class="py-3 px-4 text-center">980,000</td>
+                  <td class="py-3 px-4 text-center">2,700,000</td>
+                  <td class="py-3 px-4 text-center font-bold text-white">5,800,000</td>
+                </tr>
+                <tr class="hover:bg-slate-900/40">
+                  <td class="py-3 px-4 sm:px-6 font-semibold text-white">
+                    Gross Merchandise Value (GMV)
+                  </td>
+                  <td class="py-3 px-4 text-center">$10.5M</td>
+                  <td class="py-3 px-4 text-center">$58.0M</td>
+                  <td class="py-3 px-4 text-center">$215.0M</td>
+                  <td class="py-3 px-4 text-center">$580.0M</td>
+                  <td class="py-3 px-4 text-center font-bold text-white">$1.2 Billion</td>
+                </tr>
+                <tr class="hover:bg-slate-900/40">
+                  <td class="py-3 px-4 sm:px-6 font-semibold text-white">
+                    Pro Subscriptions ($4.99/mo)
+                  </td>
+                  <td class="py-3 px-4 text-center">$180,000</td>
+                  <td class="py-3 px-4 text-center">$920,000</td>
+                  <td class="py-3 px-4 text-center">$3.4M</td>
+                  <td class="py-3 px-4 text-center">$8.5M</td>
+                  <td class="py-3 px-4 text-center font-bold text-white">$16.8M</td>
+                </tr>
+                <tr class="hover:bg-slate-900/40">
+                  <td class="py-3 px-4 sm:px-6 font-semibold text-white">
+                    Merchant Commissions (4%)
+                  </td>
+                  <td class="py-3 px-4 text-center">$210,000</td>
+                  <td class="py-3 px-4 text-center">$1.2M</td>
+                  <td class="py-3 px-4 text-center">$4.6M</td>
+                  <td class="py-3 px-4 text-center">$12.2M</td>
+                  <td class="py-3 px-4 text-center font-bold text-white">$24.8M</td>
+                </tr>
+                <tr class="bg-brand-500/10 font-bold">
+                  <td class="py-3.5 px-4 sm:px-6 text-brand-300">Total Net Revenue</td>
+                  <td class="py-3.5 px-4 text-center text-brand-300">$420,000</td>
+                  <td class="py-3.5 px-4 text-center text-brand-300">$2.4M</td>
+                  <td class="py-3.5 px-4 text-center text-brand-300">$8.8M</td>
+                  <td class="py-3.5 px-4 text-center text-brand-300">$22.4M</td>
+                  <td class="py-3.5 px-4 text-center text-brand-300 text-base">$45.2M</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
 
-        <div class="overflow-x-auto">
-          <table class="w-full text-left border-collapse text-xs sm:text-sm">
-            <thead>
-              <tr class="border-b border-slate-800 bg-slate-950/60 text-slate-400 uppercase font-semibold">
-                <th class="py-3.5 px-4 sm:px-6">Metric</th>
-                <th class="py-3.5 px-4 text-center">Year 1</th>
-                <th class="py-3.5 px-4 text-center">Year 2</th>
-                <th class="py-3.5 px-4 text-center">Year 3</th>
-                <th class="py-3.5 px-4 text-center">Year 4</th>
-                <th class="py-3.5 px-4 text-center font-bold text-brand-400">Year 5</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-slate-850 text-slate-300">
-              <tr class="hover:bg-slate-900/40">
-                <td class="py-3 px-4 sm:px-6 font-semibold text-white">Monthly Active Users (MAU)</td>
-                <td class="py-3 px-4 text-center">48,000</td>
-                <td class="py-3 px-4 text-center">260,000</td>
-                <td class="py-3 px-4 text-center">980,000</td>
-                <td class="py-3 px-4 text-center">2,700,000</td>
-                <td class="py-3 px-4 text-center font-bold text-white">5,800,000</td>
-              </tr>
-              <tr class="hover:bg-slate-900/40">
-                <td class="py-3 px-4 sm:px-6 font-semibold text-white">Gross Merchandise Value (GMV)</td>
-                <td class="py-3 px-4 text-center">$10.5M</td>
-                <td class="py-3 px-4 text-center">$58.0M</td>
-                <td class="py-3 px-4 text-center">$215.0M</td>
-                <td class="py-3 px-4 text-center">$580.0M</td>
-                <td class="py-3 px-4 text-center font-bold text-white">$1.2 Billion</td>
-              </tr>
-              <tr class="hover:bg-slate-900/40">
-                <td class="py-3 px-4 sm:px-6 font-semibold text-white">Pro Subscriptions ($4.99/mo)</td>
-                <td class="py-3 px-4 text-center">$180,000</td>
-                <td class="py-3 px-4 text-center">$920,000</td>
-                <td class="py-3 px-4 text-center">$3.4M</td>
-                <td class="py-3 px-4 text-center">$8.5M</td>
-                <td class="py-3 px-4 text-center font-bold text-white">$16.8M</td>
-              </tr>
-              <tr class="hover:bg-slate-900/40">
-                <td class="py-3 px-4 sm:px-6 font-semibold text-white">Merchant Commissions (4%)</td>
-                <td class="py-3 px-4 text-center">$210,000</td>
-                <td class="py-3 px-4 text-center">$1.2M</td>
-                <td class="py-3 px-4 text-center">$4.6M</td>
-                <td class="py-3 px-4 text-center">$12.2M</td>
-                <td class="py-3 px-4 text-center font-bold text-white">$24.8M</td>
-              </tr>
-              <tr class="bg-brand-500/10 font-bold">
-                <td class="py-3.5 px-4 sm:px-6 text-brand-300">Total Net Revenue</td>
-                <td class="py-3.5 px-4 text-center text-brand-300">$420,000</td>
-                <td class="py-3.5 px-4 text-center text-brand-300">$2.4M</td>
-                <td class="py-3.5 px-4 text-center text-brand-300">$8.8M</td>
-                <td class="py-3.5 px-4 text-center text-brand-300">$22.4M</td>
-                <td class="py-3.5 px-4 text-center text-brand-300 text-base">$45.2M</td>
-              </tr>
-            </tbody>
-          </table>
+        <!-- Use of Funds -->
+        <div class="mt-12 grid grid-cols-1 md:grid-cols-4 gap-4">
+          <div class="p-5 rounded-2xl bg-slate-900 border border-slate-800">
+            <span class="text-2xl font-display font-black text-brand-400 block">45%</span>
+            <span class="text-xs font-bold text-white block mt-1">Product & Engineering</span>
+            <span class="text-[11px] text-slate-400 mt-1 block"
+              >Mobile client scaling, on-device neural models & WebSocket infra.</span
+            >
+          </div>
+          <div class="p-5 rounded-2xl bg-slate-900 border border-slate-800">
+            <span class="text-2xl font-display font-black text-emerald-400 block">30%</span>
+            <span class="text-xs font-bold text-white block mt-1">Merchant Acquisition</span>
+            <span class="text-[11px] text-slate-400 mt-1 block"
+              >Field partner acquisition in 5 pilot travel hubs (Goa, Bali, Lisbon, Tokyo).</span
+            >
+          </div>
+          <div class="p-5 rounded-2xl bg-slate-900 border border-slate-800">
+            <span class="text-2xl font-display font-black text-gold-400 block">15%</span>
+            <span class="text-xs font-bold text-white block mt-1">Payment Rails & Compliance</span>
+            <span class="text-[11px] text-slate-400 mt-1 block"
+              >Non-custodial peer-to-peer settlement deep-link integrations.</span
+            >
+          </div>
+          <div class="p-5 rounded-2xl bg-slate-900 border border-slate-800">
+            <span class="text-2xl font-display font-black text-purple-400 block">10%</span>
+            <span class="text-xs font-bold text-white block mt-1">Legal & Working Capital</span>
+            <span class="text-[11px] text-slate-400 mt-1 block"
+              >Delaware C-Corp IP assignment, audit governance & reserve.</span
+            >
+          </div>
         </div>
-      </div>
+      </section>
 
-      <!-- Use of Funds -->
-      <div class="mt-12 grid grid-cols-1 md:grid-cols-4 gap-4">
-        <div class="p-5 rounded-2xl bg-slate-900 border border-slate-800">
-          <span class="text-2xl font-display font-black text-brand-400 block">45%</span>
-          <span class="text-xs font-bold text-white block mt-1">Product & Engineering</span>
-          <span class="text-[11px] text-slate-400 mt-1 block">Mobile client scaling, on-device neural models & WebSocket infra.</span>
+      <!-- SECTION: DUE DILIGENCE FAQ ACCORDION -->
+      <section
+        id="faq"
+        class="py-20 px-4 sm:px-6 lg:px-8 max-w-4xl mx-auto border-t border-slate-900"
+      >
+        <div class="text-center mb-12">
+          <span class="text-xs font-bold uppercase tracking-widest text-brand-400 block mb-2"
+            >Investor Due Diligence</span
+          >
+          <h2 class="text-3xl font-display font-black text-white tracking-tight">
+            Hardest VC Questions Answered
+          </h2>
         </div>
-        <div class="p-5 rounded-2xl bg-slate-900 border border-slate-800">
-          <span class="text-2xl font-display font-black text-emerald-400 block">30%</span>
-          <span class="text-xs font-bold text-white block mt-1">Merchant Acquisition</span>
-          <span class="text-[11px] text-slate-400 mt-1 block">Field partner acquisition in 5 pilot travel hubs (Goa, Bali, Lisbon, Tokyo).</span>
-        </div>
-        <div class="p-5 rounded-2xl bg-slate-900 border border-slate-800">
-          <span class="text-2xl font-display font-black text-gold-400 block">15%</span>
-          <span class="text-xs font-bold text-white block mt-1">Payment Rails & Compliance</span>
-          <span class="text-[11px] text-slate-400 mt-1 block">Non-custodial peer-to-peer settlement deep-link integrations.</span>
-        </div>
-        <div class="p-5 rounded-2xl bg-slate-900 border border-slate-800">
-          <span class="text-2xl font-display font-black text-purple-400 block">10%</span>
-          <span class="text-xs font-bold text-white block mt-1">Legal & Working Capital</span>
-          <span class="text-[11px] text-slate-400 mt-1 block">Delaware C-Corp IP assignment, audit governance & reserve.</span>
-        </div>
-      </div>
-    </section>
 
-    <!-- SECTION: DUE DILIGENCE FAQ ACCORDION -->
-    <section id="faq" class="py-20 px-4 sm:px-6 lg:px-8 max-w-4xl mx-auto border-t border-slate-900">
-      <div class="text-center mb-12">
-        <span class="text-xs font-bold uppercase tracking-widest text-brand-400 block mb-2">Investor Due Diligence</span>
-        <h2 class="text-3xl font-display font-black text-white tracking-tight">Hardest VC Questions Answered</h2>
-      </div>
+        <div class="space-y-4">
+          <!-- Q1 -->
+          <details class="group glass-card rounded-2xl p-5 border border-slate-800 cursor-pointer">
+            <summary
+              class="font-display font-bold text-white text-sm sm:text-base flex items-center justify-between"
+            >
+              <span>Why hasn't Splitwise built this full itinerary & booking suite?</span>
+              <i
+                data-lucide="chevron-down"
+                class="w-4 h-4 text-slate-400 group-open:rotate-180 transition-transform"
+              ></i>
+            </summary>
+            <p
+              class="text-xs sm:text-sm text-slate-400 mt-3 pt-3 border-t border-slate-800/80 leading-relaxed"
+            >
+              Splitwise is burdened by legacy architectural debt and a single-player financial
+              model. Their monetization relies on paywalling basic utilities like receipt OCR and
+              adding banner ads. Re-architecting into a collaborative travel planning and direct
+              merchant marketplace would require rebuilding their core platform from scratch.
+            </p>
+          </details>
 
-      <div class="space-y-4">
-        <!-- Q1 -->
-        <details class="group glass-card rounded-2xl p-5 border border-slate-800 cursor-pointer">
-          <summary class="font-display font-bold text-white text-sm sm:text-base flex items-center justify-between">
-            <span>Why hasn't Splitwise built this full itinerary & booking suite?</span>
-            <i data-lucide="chevron-down" class="w-4 h-4 text-slate-400 group-open:rotate-180 transition-transform"></i>
-          </summary>
-          <p class="text-xs sm:text-sm text-slate-400 mt-3 pt-3 border-t border-slate-800/80 leading-relaxed">
-            Splitwise is burdened by legacy architectural debt and a single-player financial model. Their monetization relies on paywalling basic utilities like receipt OCR and adding banner ads. Re-architecting into a collaborative travel planning and direct merchant marketplace would require rebuilding their core platform from scratch.
+          <!-- Q2 -->
+          <details class="group glass-card rounded-2xl p-5 border border-slate-800 cursor-pointer">
+            <summary
+              class="font-display font-bold text-white text-sm sm:text-base flex items-center justify-between"
+            >
+              <span>Why won't Airbnb or Booking.com simply clone your group split tools?</span>
+              <i
+                data-lucide="chevron-down"
+                class="w-4 h-4 text-slate-400 group-open:rotate-180 transition-transform"
+              ></i>
+            </summary>
+            <p
+              class="text-xs sm:text-sm text-slate-400 mt-3 pt-3 border-t border-slate-800/80 leading-relaxed"
+            >
+              Airbnb and Booking.com are built around single-payer e-commerce checkouts. Their
+              business models depend on high take-rates (15% to 25%), which alienates local boutique
+              operators. They lack collaborative group tools like real-time multi-day itineraries or
+              swipe-based consensus decks.
+            </p>
+          </details>
+
+          <!-- Q3 -->
+          <details class="group glass-card rounded-2xl p-5 border border-slate-800 cursor-pointer">
+            <summary
+              class="font-display font-bold text-white text-sm sm:text-base flex items-center justify-between"
+            >
+              <span>How do you handle money transmission licensing across borders?</span>
+              <i
+                data-lucide="chevron-down"
+                class="w-4 h-4 text-slate-400 group-open:rotate-180 transition-transform"
+              ></i>
+            </summary>
+            <p
+              class="text-xs sm:text-sm text-slate-400 mt-3 pt-3 border-t border-slate-800/80 leading-relaxed"
+            >
+              TripSplit operates on a
+              <strong>non-custodial peer-to-peer settlement architecture</strong>. The platform
+              calculates debt matrices and directly deep-links into licensed third-party rails (UPI,
+              PayPal, Venmo, Stripe, Revolut). TripSplit does not hold consumer deposits,
+              significantly reducing money transmitter licensing requirements.
+            </p>
+          </details>
+
+          <!-- Q4 -->
+          <details class="group glass-card rounded-2xl p-5 border border-slate-800 cursor-pointer">
+            <summary
+              class="font-display font-bold text-white text-sm sm:text-base flex items-center justify-between"
+            >
+              <span>What prevents guests and hosts from taking transactions off-platform?</span>
+              <i
+                data-lucide="chevron-down"
+                class="w-4 h-4 text-slate-400 group-open:rotate-180 transition-transform"
+              ></i>
+            </summary>
+            <p
+              class="text-xs sm:text-sm text-slate-400 mt-3 pt-3 border-t border-slate-800/80 leading-relaxed"
+            >
+              The <strong>Digital Room Key Vault</strong> is tied to confirmed in-app booking state.
+              Guests cannot decrypt gate PINs, access codes, or Wi-Fi passes without an active,
+              confirmed reservation in the system.
+            </p>
+          </details>
+        </div>
+      </section>
+
+      <!-- SECTION: CALL TO ACTION -->
+      <section
+        class="py-20 px-4 sm:px-6 lg:px-8 max-w-5xl mx-auto text-center border-t border-slate-900"
+      >
+        <div
+          class="glass-card p-8 sm:p-14 rounded-3xl border border-brand-500/30 relative overflow-hidden"
+        >
+          <div
+            class="absolute -right-20 -bottom-20 w-80 h-80 bg-brand-500/10 rounded-full blur-3xl pointer-events-none"
+          ></div>
+
+          <h2 class="text-3xl sm:text-5xl font-display font-black text-white tracking-tight">
+            Ready to Partner With TripSplit?
+          </h2>
+          <p class="text-slate-400 text-sm sm:text-base max-w-xl mx-auto mt-4">
+            Test the live release APK on your own Android hardware, review the cap table, or
+            schedule a founder presentation.
           </p>
-        </details>
 
-        <!-- Q2 -->
-        <details class="group glass-card rounded-2xl p-5 border border-slate-800 cursor-pointer">
-          <summary class="font-display font-bold text-white text-sm sm:text-base flex items-center justify-between">
-            <span>Why won't Airbnb or Booking.com simply clone your group split tools?</span>
-            <i data-lucide="chevron-down" class="w-4 h-4 text-slate-400 group-open:rotate-180 transition-transform"></i>
-          </summary>
-          <p class="text-xs sm:text-sm text-slate-400 mt-3 pt-3 border-t border-slate-800/80 leading-relaxed">
-            Airbnb and Booking.com are built around single-payer e-commerce checkouts. Their business models depend on high take-rates (15% to 25%), which alienates local boutique operators. They lack collaborative group tools like real-time multi-day itineraries or swipe-based consensus decks.
-          </p>
-        </details>
+          <div class="mt-8 flex flex-wrap items-center justify-center gap-4">
+            <a
+              href="https://github.com/manishsing-dev/TripSplitNativeApp/issues"
+              target="_blank"
+              class="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl font-bold text-sm bg-brand-600 hover:bg-brand-500 text-white shadow-lg shadow-brand-500/30 transition-all hover:scale-[1.02]"
+            >
+              <i data-lucide="send" class="w-4 h-4"></i>
+              <span>Project issues and feedback</span>
+            </a>
+            <a
+              href="https://github.com/manishsing-dev/TripSplitNativeApp/tree/main/docs"
+              target="_blank"
+              class="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl font-bold text-sm bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 transition-colors"
+            >
+              <i data-lucide="file-text" class="w-4 h-4 text-emerald-400"></i>
+              <span>View project documentation</span>
+            </a>
+          </div>
+        </div>
+      </section>
+    </main>
 
-        <!-- Q3 -->
-        <details class="group glass-card rounded-2xl p-5 border border-slate-800 cursor-pointer">
-          <summary class="font-display font-bold text-white text-sm sm:text-base flex items-center justify-between">
-            <span>How do you handle money transmission licensing across borders?</span>
-            <i data-lucide="chevron-down" class="w-4 h-4 text-slate-400 group-open:rotate-180 transition-transform"></i>
-          </summary>
-          <p class="text-xs sm:text-sm text-slate-400 mt-3 pt-3 border-t border-slate-800/80 leading-relaxed">
-            TripSplit operates on a <strong>non-custodial peer-to-peer settlement architecture</strong>. The platform calculates debt matrices and directly deep-links into licensed third-party rails (UPI, PayPal, Venmo, Stripe, Revolut). TripSplit does not hold consumer deposits, significantly reducing money transmitter licensing requirements.
-          </p>
-        </details>
-
-        <!-- Q4 -->
-        <details class="group glass-card rounded-2xl p-5 border border-slate-800 cursor-pointer">
-          <summary class="font-display font-bold text-white text-sm sm:text-base flex items-center justify-between">
-            <span>What prevents guests and hosts from taking transactions off-platform?</span>
-            <i data-lucide="chevron-down" class="w-4 h-4 text-slate-400 group-open:rotate-180 transition-transform"></i>
-          </summary>
-          <p class="text-xs sm:text-sm text-slate-400 mt-3 pt-3 border-t border-slate-800/80 leading-relaxed">
-            The <strong>Digital Room Key Vault</strong> is tied to confirmed in-app booking state. Guests cannot decrypt gate PINs, access codes, or Wi-Fi passes without an active, confirmed reservation in the system.
-          </p>
-        </details>
-      </div>
-    </section>
-
-    <!-- SECTION: CALL TO ACTION -->
-    <section class="py-20 px-4 sm:px-6 lg:px-8 max-w-5xl mx-auto text-center border-t border-slate-900">
-      <div class="glass-card p-8 sm:p-14 rounded-3xl border border-brand-500/30 relative overflow-hidden">
-        <div class="absolute -right-20 -bottom-20 w-80 h-80 bg-brand-500/10 rounded-full blur-3xl pointer-events-none"></div>
-
-        <h2 class="text-3xl sm:text-5xl font-display font-black text-white tracking-tight">Ready to Partner With TripSplit?</h2>
-        <p class="text-slate-400 text-sm sm:text-base max-w-xl mx-auto mt-4">
-          Test the live release APK on your own Android hardware, review the cap table, or schedule a founder presentation.
-        </p>
-
-        <div class="mt-8 flex flex-wrap items-center justify-center gap-4">
-          <a href="https://t.me/TripSplitBot" target="_blank" class="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl font-bold text-sm bg-brand-600 hover:bg-brand-500 text-white shadow-lg shadow-brand-500/30 transition-all hover:scale-[1.02]">
-            <i data-lucide="send" class="w-4 h-4"></i>
-            <span>Message on Telegram (@TripSplitBot)</span>
-          </a>
-          <a href="https://tmpfiles.org/dl/wzACMuRaQ0QF/tripsplit_notion_investor_report.md" target="_blank" class="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl font-bold text-sm bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 transition-colors">
-            <i data-lucide="file-text" class="w-4 h-4 text-emerald-400"></i>
-            <span>Download Notion Memo (.md)</span>
-          </a>
+    <!-- Footer -->
+    <footer class="border-t border-slate-900 py-10 bg-slate-950/90 text-xs text-slate-500">
+      <div
+        class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4"
+      >
+        <div class="flex items-center gap-2">
+          <i data-lucide="plane" class="w-4 h-4 text-brand-400"></i>
+          <span class="font-display font-bold text-slate-300"
+            >TripSplit Native (Wakeru Ecosystem)</span
+          >
+          <span>• Confidential Investor Edition</span>
+        </div>
+        <div>
+          <span>Built with React Native 0.86, Neon PostgreSQL & Tailwind CSS.</span>
         </div>
       </div>
-    </section>
+    </footer>
 
-  </main>
-
-  <!-- Footer -->
-  <footer class="border-t border-slate-900 py-10 bg-slate-950/90 text-xs text-slate-500">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4">
-      <div class="flex items-center gap-2">
-        <i data-lucide="plane" class="w-4 h-4 text-brand-400"></i>
-        <span class="font-display font-bold text-slate-300">TripSplit Native (Wakeru Ecosystem)</span>
-        <span>• Confidential Investor Edition</span>
-      </div>
-      <div>
-        <span>Built with React Native 0.86, Neon PostgreSQL & Tailwind CSS.</span>
-      </div>
-    </div>
-  </footer>
-
-  <!-- Interactive JavaScript Logic -->
-  <script>
-    // Initialize Lucide Icons
-    lucide.createIcons();
-
-    // 1. Interactive Split Calculator Logic
-    const calcBill = document.getElementById('calcBill');
-    const calcFriends = document.getElementById('calcFriends');
-    const calcTip = document.getElementById('calcTip');
-    const friendsCountLabel = document.getElementById('friendsCountLabel');
-    const tipLabel = document.getElementById('tipLabel');
-    const calcTotalBill = document.getElementById('calcTotalBill');
-    const calcPerPerson = document.getElementById('calcPerPerson');
-
-    function updateSplitCalc() {
-      const bill = parseFloat(calcBill.value) || 0;
-      const friends = parseInt(calcFriends.value) || 2;
-      const tipPct = parseInt(calcTip.value) || 0;
-
-      friendsCountLabel.textContent = friends;
-      tipLabel.textContent = tipPct + '%';
-
-      const total = bill + (bill * (tipPct / 100));
-      const perPerson = total / friends;
-
-      calcTotalBill.textContent = '$' + total.toFixed(2);
-      calcPerPerson.textContent = '$' + perPerson.toFixed(2);
-    }
-
-    calcBill.addEventListener('input', updateSplitCalc);
-    calcFriends.addEventListener('input', updateSplitCalc);
-    calcTip.addEventListener('input', updateSplitCalc);
-    updateSplitCalc();
-
-    // 2. Interactive Digital Room Key Vault Decryption Simulation
-    const toggleVaultBtn = document.getElementById('toggleVaultBtn');
-    const vaultStatusBadge = document.getElementById('vaultStatusBadge');
-    const vaultPin = document.getElementById('vaultPin');
-    const vaultWifi = document.getElementById('vaultWifi');
-    const vaultNote = document.getElementById('vaultNote');
-    let isApproved = false;
-
-    toggleVaultBtn.addEventListener('click', () => {
-      isApproved = !isApproved;
-      if (isApproved) {
-        vaultStatusBadge.className = 'px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 flex items-center gap-1.5';
-        vaultStatusBadge.innerHTML = '<i data-lucide="check-circle" class="w-3 h-3 text-emerald-400"></i><span>Confirmed & Decrypted</span>';
-        vaultPin.textContent = '7482';
-        vaultPin.className = 'text-lg font-mono font-black text-emerald-400 tracking-widest animate-pulse';
-        vaultWifi.textContent = '🔑 PalmGrove_Villa (Pass: sunset#99)';
-        vaultWifi.className = 'text-xs font-mono font-semibold text-emerald-300 truncate block mt-1';
-        vaultNote.innerHTML = '<i data-lucide="sparkles" class="w-3.5 h-3.5 text-emerald-400"></i><span class="text-emerald-400 font-semibold">Booking confirmed! Key credentials securely decrypted for arrival.</span>';
-        toggleVaultBtn.textContent = 'Reset to Pending';
-      } else {
-        vaultStatusBadge.className = 'px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-1.5';
-        vaultStatusBadge.innerHTML = '<i data-lucide="lock" class="w-3 h-3"></i><span>Awaiting Host</span>';
-        vaultPin.textContent = '••••';
-        vaultPin.className = 'text-lg font-mono font-black text-amber-400 tracking-widest';
-        vaultWifi.textContent = '🔒 [Decryption Locked]';
-        vaultWifi.className = 'text-xs font-mono font-semibold text-slate-300 truncate block mt-1';
-        vaultNote.innerHTML = '<i data-lucide="info" class="w-3.5 h-3.5"></i><span>Access credentials safely encrypted on-device until host verifies booking.</span>';
-        toggleVaultBtn.textContent = 'Simulate Host Approval';
-      }
+    <!-- Interactive JavaScript Logic -->
+    <script>
+      // Initialize Lucide Icons
       lucide.createIcons();
-    });
 
-    // 3. Real-Time A-Z Feature Catalog Search Filter
-    const catalogSearch = document.getElementById('catalogSearch');
-    const catalogGrid = document.getElementById('catalogGrid');
-    const featureCards = catalogGrid.querySelectorAll('.feature-card');
+      // 1. Interactive Split Calculator Logic
+      const calcBill = document.getElementById('calcBill');
+      const calcFriends = document.getElementById('calcFriends');
+      const calcTip = document.getElementById('calcTip');
+      const friendsCountLabel = document.getElementById('friendsCountLabel');
+      const tipLabel = document.getElementById('tipLabel');
+      const calcTotalBill = document.getElementById('calcTotalBill');
+      const calcPerPerson = document.getElementById('calcPerPerson');
 
-    catalogSearch.addEventListener('input', (e) => {
-      const query = e.target.value.toLowerCase().trim();
-      featureCards.forEach(card => {
-        const text = card.textContent.toLowerCase();
-        if (text.includes(query)) {
-          card.style.display = 'block';
+      function updateSplitCalc() {
+        const bill = parseFloat(calcBill.value) || 0;
+        const friends = parseInt(calcFriends.value) || 2;
+        const tipPct = parseInt(calcTip.value) || 0;
+
+        friendsCountLabel.textContent = friends;
+        tipLabel.textContent = tipPct + '%';
+
+        const total = bill + bill * (tipPct / 100);
+        const perPerson = total / friends;
+
+        calcTotalBill.textContent = '$' + total.toFixed(2);
+        calcPerPerson.textContent = '$' + perPerson.toFixed(2);
+      }
+
+      calcBill.addEventListener('input', updateSplitCalc);
+      calcFriends.addEventListener('input', updateSplitCalc);
+      calcTip.addEventListener('input', updateSplitCalc);
+      updateSplitCalc();
+
+      // 2. Interactive Digital Room Key Vault Decryption Simulation
+      const toggleVaultBtn = document.getElementById('toggleVaultBtn');
+      const vaultStatusBadge = document.getElementById('vaultStatusBadge');
+      const vaultPin = document.getElementById('vaultPin');
+      const vaultWifi = document.getElementById('vaultWifi');
+      const vaultNote = document.getElementById('vaultNote');
+      let isApproved = false;
+
+      toggleVaultBtn.addEventListener('click', () => {
+        isApproved = !isApproved;
+        if (isApproved) {
+          vaultStatusBadge.className =
+            'px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 flex items-center gap-1.5';
+          vaultStatusBadge.innerHTML =
+            '<i data-lucide="check-circle" class="w-3 h-3 text-emerald-400"></i><span>Confirmed & Decrypted</span>';
+          vaultPin.textContent = 'DEMO ONLY — no access code';
+          vaultPin.className =
+            'text-lg font-mono font-black text-emerald-400 tracking-widest animate-pulse';
+          vaultWifi.textContent = 'DEMO ONLY — no network credential';
+          vaultWifi.className =
+            'text-xs font-mono font-semibold text-emerald-300 truncate block mt-1';
+          vaultNote.innerHTML =
+            '<i data-lucide="sparkles" class="w-3.5 h-3.5 text-emerald-400"></i><span class="text-emerald-400 font-semibold">Demo approval confirmed. No real access code or network credential is displayed.</span>';
+          toggleVaultBtn.textContent = 'Reset to Pending';
         } else {
-          card.style.display = 'none';
+          vaultStatusBadge.className =
+            'px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-1.5';
+          vaultStatusBadge.innerHTML =
+            '<i data-lucide="lock" class="w-3 h-3"></i><span>Awaiting Host</span>';
+          vaultPin.textContent = '•••• (demo)';
+          vaultPin.className = 'text-lg font-mono font-black text-amber-400 tracking-widest';
+          vaultWifi.textContent = 'Hidden (demo)';
+          vaultWifi.className =
+            'text-xs font-mono font-semibold text-slate-300 truncate block mt-1';
+          vaultNote.innerHTML =
+            '<i data-lucide="info" class="w-3.5 h-3.5"></i><span>Access credentials safely encrypted on-device until host verifies booking.</span>';
+          toggleVaultBtn.textContent = 'Simulate Host Approval';
         }
+        lucide.createIcons();
       });
-    });
-  </script>
-</body>
+
+      // 3. Real-Time A-Z Feature Catalog Search Filter
+      const catalogSearch = document.getElementById('catalogSearch');
+      const catalogGrid = document.getElementById('catalogGrid');
+      const featureCards = catalogGrid.querySelectorAll('.feature-card');
+
+      catalogSearch.addEventListener('input', (e) => {
+        const query = e.target.value.toLowerCase().trim();
+        featureCards.forEach((card) => {
+          const text = card.textContent.toLowerCase();
+          if (text.includes(query)) {
+            card.style.display = 'block';
+          } else {
+            card.style.display = 'none';
+          }
+        });
+      });
+    </script>
+  </body>
 </html>

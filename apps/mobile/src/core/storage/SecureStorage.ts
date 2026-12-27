@@ -3,6 +3,7 @@ import * as Keychain from 'react-native-keychain';
 export interface Tokens {
   accessToken: string;
   refreshToken?: string;
+  ownerId?: string; // Canonical ID verified by an authenticated response; never stored in MMKV with credentials.
 }
 
 const SERVICE_NAME = 'com.tripsplit.auth';

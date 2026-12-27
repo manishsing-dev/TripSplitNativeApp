@@ -1,13 +1,46 @@
+import { stripOfflineSettlementLinks } from '../utils/offlineSettlementPrivacy';
+import {
+  currentSyncMemberIds,
+  verifiedTripSnapshot,
+  verifiedExpenseSnapshot,
+} from '../utils/syncSnapshotProof';
 import { toMajorUnits, toMinorUnits } from '../utils/money/money';
 import { getSessionEpoch, hasSyncAccount } from '../db/sessionEpoch';
 // src/sync/syncEngine.ts
-import apiClient from '../services/api/client';
+import apiClient, { clearApiResponseCache } from '../services/api/client';
+import {
+  getTripRevocationRevision,
+  notifyTripRevocation,
+  tripRevocationKey,
+  withTripAccessLock,
+} from '../db/tripRevocation';
 import { getLocalDatabase } from '../db';
+import {
+  syncPullContinuationKey,
+  validSyncCursor,
+  validSyncTimestamp,
+  readSyncPullContinuation,
+  withSyncContinuationLock,
+  clearTripSyncContinuations,
+  MAX_SYNC_CURSOR_HISTORY,
+  type SyncPullContinuation,
+} from '../db/syncPullContinuation';
 import { syncQueue } from './syncQueue';
 import { ConflictResolver } from './conflictResolver';
 import { queryClient } from '../providers/QueryProvider';
 import { queryKeys } from '../hooks/queryKeys';
+import { closeKnownNotificationClaim } from '../utils/notificationClaims';
 import { isHttpNotFoundError } from '../utils/networkErrors';
+import {
+  validatedExpenseFx,
+  expenseStopReview,
+  expenseCurrencyExponent,
+  expenseRateReviewError,
+  expenseRateReviewCode,
+  reviewedExpenseAcknowledged,
+  isExpenseRateReviewError,
+  isExpenseServerStopId,
+} from '../utils/expenseFxReview';
 
 // Lazy getters to break circular dependencies:
 // syncEngine ↔ trip.repository, syncEngine ↔ expense.repository, syncEngine ↔ widgetService
@@ -17,6 +50,27 @@ const getTripRepository = () =>
   require('../repositories/trip.repository').tripRepository;
 const getExpenseRepository = () =>
   require('../repositories/expense.repository').expenseRepository;
+
+// Keep each traversal slice bounded even when a legitimate large history
+// needs several slices. The action deadline is a soft limit checked at a
+// fully applied and durably recorded page; an in-flight network call may run
+// through it, but no additional page starts after the checkpoint boundary.
+const SYNC_PULL_PAGE_SIZE = 100;
+const SYNC_PULL_SLICE_PAGES = 200;
+export const SYNC_PULL_ACTION_MAX_SLICES = 4;
+export const SYNC_PULL_ACTION_BUDGET_MS = 120_000;
+
+type PullSliceResult = {
+  pulledCount: number;
+  errors: string[];
+  // Internal evidence of the exact durable continuation, never a terminal
+  // watermark or a claim that this action finished.
+  resume?: { reason: 'page_limit' | 'time_budget'; progression: string };
+};
+type PullSliceOptions = {
+  deadlineAt?: number;
+  expectedContinuation?: string;
+};
 
 export interface SyncResult {
   pushedCount: number;
@@ -39,7 +93,8 @@ export class SyncEngine {
   private syncEpoch = -1;
   private db = getLocalDatabase();
   private isSyncing = false;
-  private activeSyncPromise: Promise<SyncResult> | null = null;
+  private syncTail: Promise<SyncResult> | null = null;
+  private pendingSyncs = new Map<string, Promise<SyncResult>>();
   private idleNotifyTimer: ReturnType<typeof setTimeout> | null = null;
   private listeners: Set<SyncListener> = new Set();
 
@@ -403,7 +458,11 @@ export class SyncEngine {
             };
 
             // Resolve remapped stopId if created offline earlier in this batch or previously confirmed
-            if (expenseData.stopId && typeof expenseData.stopId === 'string') {
+            if (
+              expenseData.stopId &&
+              typeof expenseData.stopId === 'string' &&
+              !isExpenseServerStopId(expenseData.stopId)
+            ) {
               const canonicalStopId =
                 idMap.get(expenseData.stopId) ||
                 (await getTripRepository().getCanonicalStopId(
@@ -415,14 +474,56 @@ export class SyncEngine {
               }
             }
 
-            // If stopId is still temporary or invalid, omit it so server assigns default stop
-            if (
-              expenseData.stopId &&
-              (typeof expenseData.stopId !== 'string' ||
-                expenseData.stopId.startsWith('stop_') ||
-                expenseData.stopId.length < 12)
-            ) {
-              delete expenseData.stopId;
+            // A missing/temporary stop must never be dropped to let the
+            // server select a different default currency.
+            if (!isExpenseServerStopId(expenseData.stopId))
+              throw expenseRateReviewError();
+
+            const reviewed = validatedExpenseFx(payload.expectedStopRate);
+            if (payload.expectedStopRate !== undefined) {
+              if (!reviewed || payload.currency !== reviewed.localCurrency)
+                throw expenseRateReviewError();
+            } else {
+              // Never synthesize a proof or change the fingerprint of an
+              // old uncertain request. Only a verified actual same-currency
+              // original and freshly authorized server stop may replay.
+              const original = await this.db.getExpenseById(op.entityId);
+              assertSession(epoch);
+              const exponent = expenseCurrencyExponent(original?.currency);
+              if (
+                !original ||
+                exponent === null ||
+                original.tripId !== parentTripId ||
+                original.stopId !== expenseData.stopId ||
+                original.currency !== original.baseCurrency ||
+                original.exchangeRateUsed !== 1 ||
+                (payload.currency !== undefined &&
+                  payload.currency !== original.currency) ||
+                (payload.baseCurrency !== undefined &&
+                  payload.baseCurrency !== original.baseCurrency) ||
+                (payload.exchangeRateUsed !== undefined &&
+                  payload.exchangeRateUsed !== 1) ||
+                amountLocal !== original.amountMinor / 10 ** exponent
+              )
+                throw expenseRateReviewError();
+              const fetched = await tripsApi.getTrip(parentTripId);
+              assertSession(epoch);
+              const trip = fetched.data?.trip;
+              const currentStop = trip?.stops?.find(
+                (stop: any) => (stop._id || stop.id) === expenseData.stopId,
+              );
+              const current = expenseStopReview(
+                trip?.baseCurrency,
+                currentStop,
+              );
+              if (
+                fetched.success !== true ||
+                !current ||
+                current.localCurrency !== original.currency ||
+                current.baseCurrency !== original.baseCurrency ||
+                current.exchangeRate !== 1
+              )
+                throw expenseRateReviewError();
             }
 
             const { _queuedDirect, ...original } = payload;
@@ -436,6 +537,24 @@ export class SyncEngine {
             });
             assertSession(epoch);
             const serverExpense = res.data?.expense;
+            if (
+              reviewed &&
+              (res.success !== true ||
+                !reviewedExpenseAcknowledged(
+                  serverExpense,
+                  reviewed,
+                  amountLocal,
+                ))
+            )
+              throw Object.assign(
+                new Error(
+                  'Reviewed expense acknowledgement not verified; retain original receipt',
+                ),
+                {
+                  statusCode: 502,
+                  code: 'EXPENSE_ACK_UNVERIFIED',
+                },
+              );
             if (!serverExpense?._id && !serverExpense?.id)
               throw new Error('Expense creation missing server ID');
             const serverId = serverExpense._id || serverExpense.id;
@@ -542,7 +661,11 @@ export class SyncEngine {
           }
         } else if (op.entityType === 'settlement') {
           const parent = op.parentId || payload.tripId;
-          if (!parent) throw new Error('Queued settlement requires a trip');
+          if (!parent)
+            throw Object.assign(
+              new Error('Queued settlement requires a trip'),
+              { statusCode: 422 },
+            );
           const tripId =
             (await this.db.getCanonicalTripId(parent)) ||
             idMap.get(parent) ||
@@ -551,14 +674,42 @@ export class SyncEngine {
           const {
             replaySettlement,
           } = require('../services/api/settlements.api');
-          await replaySettlement(
+          const transactionId = payload.transactionId || op.entityId;
+          const settlementResponse = await replaySettlement(
             tripId,
-            payload.transactionId || op.entityId,
+            transactionId,
             op.clientOperationId,
             payload,
             op.operationType,
           );
           assertSession(epoch);
+          if (settlementResponse?.success !== true)
+            throw Object.assign(
+              new Error(
+                'Settlement acknowledgement unavailable; retry the same operation',
+              ),
+              { statusCode: 502 },
+            );
+          const action = String(
+            payload.action || (op.operationType === 'DELETE' ? 'revert' : ''),
+          ).toLowerCase();
+          if (
+            action === 'revert' &&
+            typeof payload.claimId === 'string' &&
+            settlementResponse.data?.closedClaimId === payload.claimId
+          ) {
+            await closeKnownNotificationClaim(
+              queryClient,
+              {
+                tripId,
+                transactionId,
+                claimId: payload.claimId,
+              },
+              'withdrawn',
+              epoch,
+            );
+            assertSession(epoch);
+          }
           await syncQueue.markSuccess(op.id);
           assertSession(epoch);
           pushedCount++;
@@ -572,6 +723,8 @@ export class SyncEngine {
             queryKey: queryKeys.trips.summary(tripId),
           });
           queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+          queryClient.invalidateQueries({ queryKey: ['notifications'] });
+          queryClient.invalidateQueries({ queryKey: ['balances'] });
         }
       } catch (opErr: any) {
         assertSession(epoch);
@@ -608,7 +761,12 @@ export class SyncEngine {
           httpStatus !== 408 &&
           httpStatus !== 429
         ) {
-          await syncQueue.markConflict(op.id, errMsg);
+          await syncQueue.markConflict(
+            op.id,
+            isExpenseRateReviewError(opErr)
+              ? expenseRateReviewCode + ': ' + errMsg
+              : errMsg,
+          );
           assertSession(epoch);
           if (op.entityType === 'expense') {
             await this.db
@@ -636,62 +794,104 @@ export class SyncEngine {
    */
   async pullRemoteChanges(
     tripId?: string,
-  ): Promise<{ pulledCount: number; errors: string[] }> {
+    options: PullSliceOptions = {},
+  ): Promise<PullSliceResult> {
     if (!hasSyncAccount()) return { pulledCount: 0, errors: [] };
     const epoch = getSessionEpoch();
+    let membershipRevision = getTripRevocationRevision();
+    const assertPullSession = () => {
+      assertSession(epoch);
+      if (membershipRevision !== getTripRevocationRevision())
+        throw new Error('Trip membership changed during pull; retry sync');
+    };
+    const validId = (id: unknown): id is string =>
+      typeof id === 'string' && id.length > 0 && id.trim() === id;
     let pulledCount = 0;
     const errors: string[] = [];
 
-    try {
-      const globalLastSync =
-        (await this.db.getSyncMetadata('last_sync_timestamp')) ||
-        '1970-01-01T00:00:00.000Z';
-      assertSession(epoch);
-      const cursorKey = tripId
-        ? `last_sync_timestamp_trip_${tripId}`
-        : 'last_sync_timestamp';
-      const tripLastSync = tripId
-        ? await this.db.getSyncMetadata(cursorKey)
-        : null;
-      assertSession(epoch);
-      const sinceTimestamp =
-        tripLastSync && tripLastSync > globalLastSync
-          ? tripLastSync
-          : globalLastSync;
+    const cursorKey = tripId
+      ? `last_sync_timestamp_trip_${tripId}`
+      : 'last_sync_timestamp';
+    const progressKey = syncPullContinuationKey(tripId);
+    let expectedProgress: string | null = null;
+    let initialWatermark: string | null = null;
+    let sinceTimestamp = '1970-01-01T00:00:00.000Z';
+    let nextCursor: string | undefined;
+    let snapshotTimestamp: string | undefined;
+    let invalidateProgress = false;
+    let pageCount = 0;
+    const seenCursors = new Set<string>();
+    const revokedThisPull = new Set<string>();
+    const sameProgress = async () => {
+      const [watermark, progress] = await Promise.all([
+        this.db.getSyncMetadata(cursorKey),
+        this.db.getSyncMetadata(progressKey),
+      ]);
+      assertPullSession();
+      if (
+        (watermark || null) !== initialWatermark ||
+        (progress || null) !== expectedProgress
+      )
+        throw new Error(
+          'Sync progress changed; retry from the current account checkpoint',
+        );
+    };
 
-      let nextCursor: string | undefined;
-      let pageCount = 0;
-      let latestServerTimestamp: string | undefined;
+    try {
+      await withSyncContinuationLock(epoch, async () => {
+        assertPullSession();
+        const stored = await this.db.getSyncMetadata(cursorKey);
+        assertPullSession();
+        initialWatermark = stored || null;
+        if (validSyncTimestamp(stored)) sinceTimestamp = stored;
+        // Never borrow the global checkpoint for a scoped history.
+        const raw = await this.db.getSyncMetadata(progressKey);
+        assertPullSession();
+        expectedProgress = raw || null;
+        if (
+          options.expectedContinuation !== undefined &&
+          expectedProgress !== options.expectedContinuation
+        )
+          throw new Error(
+            'Sync continuation changed; resume from the current account checkpoint on a later sync',
+          );
+        const progress = readSyncPullContinuation(
+          expectedProgress,
+          tripId,
+          sinceTimestamp,
+        );
+        if (progress) {
+          nextCursor = progress.nextCursor;
+          snapshotTimestamp = progress.fixedUpper;
+          progress.seenCursors.forEach(token => seenCursors.add(token));
+        } else if (options.expectedContinuation !== undefined) {
+          throw new Error(
+            'Persisted sync continuation is no longer valid; retry sync later',
+          );
+        } else if (expectedProgress) {
+          // A crash after terminal checkpoint but before progress cleanup, or a
+          // malformed local value, must replay from the unchanged terminal lower.
+          await this.db.setSyncMetadata(progressKey, '');
+          assertPullSession();
+          expectedProgress = null;
+        }
+      });
 
       do {
         pageCount++;
-        let response: any;
-        try {
-          response = await apiClient.post('/sync/pull', {
-            sinceTimestamp,
-            tripId,
-            limit: 100,
-            ...(nextCursor ? { cursor: nextCursor } : {}),
-          });
-          assertSession(epoch);
-        } catch (pullErr: any) {
-          assertSession(epoch);
-          const status = pullErr?.statusCode || pullErr?.response?.status;
-          if ((status === 404 || status === 501) && pageCount === 1) {
-            // Fallback to REST endpoint
-            const { tripsApi } = require('../services/api/trips.api');
-            const res = await tripsApi.getMyTrips({ limit: 50 });
-            assertSession(epoch);
-            if (res.data?.trips) {
-              await getTripRepository().reconcileServerTrips(res.data.trips);
-              assertSession(epoch);
-              pulledCount += res.data.trips.length;
-            }
-            return { pulledCount, errors };
-          }
-          throw pullErr;
-        }
+        const response: any = await apiClient.post('/sync/pull', {
+          sinceTimestamp,
+          tripId,
+          limit: SYNC_PULL_PAGE_SIZE,
+          ...(nextCursor ? { cursor: nextCursor } : {}),
+        });
+        assertPullSession();
 
+        const data = response?.data;
+        if (response?.success !== true || !data || typeof data !== 'object') {
+          invalidateProgress = true;
+          throw new Error('Invalid sync pull response');
+        }
         const {
           serverTimestamp,
           trips,
@@ -700,143 +900,261 @@ export class SyncEngine {
           revokedTripIds,
           nextCursor: responseNextCursor,
           hasMore,
-        } = response.data || {};
-        if (serverTimestamp) {
-          latestServerTimestamp = serverTimestamp;
+        } = data;
+
+        // Reject the entire malformed page before applying rows. The original
+        // watermark remains resumable even if earlier valid pages were applied.
+        if (
+          !validSyncTimestamp(serverTimestamp) ||
+          serverTimestamp < sinceTimestamp ||
+          (snapshotTimestamp && serverTimestamp !== snapshotTimestamp) ||
+          typeof hasMore !== 'boolean' ||
+          (hasMore
+            ? !validSyncCursor(responseNextCursor) ||
+              seenCursors.has(responseNextCursor) ||
+              seenCursors.size >= MAX_SYNC_CURSOR_HISTORY
+            : responseNextCursor !== null) ||
+          !Array.isArray(trips) ||
+          !Array.isArray(expenses) ||
+          !Array.isArray(settlements) ||
+          !Array.isArray(revokedTripIds) ||
+          trips.length +
+            expenses.length +
+            settlements.length +
+            revokedTripIds.length >
+            SYNC_PULL_PAGE_SIZE ||
+          trips.some(t => {
+            const id = t?._id || t?.id;
+            return !validId(id) || (!!tripId && id !== tripId);
+          }) ||
+          expenses.some(e => {
+            return (
+              !validId(e?._id || e?.id) ||
+              !validId(e?.tripId) ||
+              (!!tripId && e.tripId !== tripId)
+            );
+          }) ||
+          settlements.some(
+            row => !validId(row?.tripId) || (!!tripId && row.tripId !== tripId),
+          ) ||
+          revokedTripIds.some(id => !validId(id) || (!!tripId && id !== tripId))
+        ) {
+          invalidateProgress = true;
+          throw new Error('Invalid or inconsistent sync pull page');
         }
 
-        // Reconcile Trips
-        if (trips && Array.isArray(trips)) {
-          for (const t of trips) {
-            const tripRowId = t._id || t.id;
-            if (!tripRowId) continue;
-            await this.db.saveTrip({
-              id: tripRowId,
-              title: t.title,
-              description: t.description,
-              coverImage: t.coverImage,
-              startDate: t.startDate,
-              endDate: t.endDate,
-              status: t.status,
-              baseCurrency: t.baseCurrency,
-              totalBudgetMinor: toMinorUnits(
-                t.totalBudget ?? 0,
-                t.baseCurrency,
-              ),
-              totalSpentMinor: toMinorUnits(
-                t.totalSpentBase ?? 0,
-                t.baseCurrency,
-              ),
-              syncStatus: 'SYNCED',
-              updatedAt: t.updatedAt || new Date().toISOString(),
-              rawJson: JSON.stringify(t),
-            });
-            assertSession(epoch);
-            pulledCount++;
-          }
-        }
+        snapshotTimestamp = serverTimestamp;
+        if (hasMore) seenCursors.add(responseNextCursor);
 
-        // Handle explicit revoked trip memberships without silently erasing pending local writes
+        // Persist an account-local denial before any stale page rows are applied.
+        // A later pull cannot clear this marker; reauthorization is a separate flow.
         if (Array.isArray(revokedTripIds) && revokedTripIds.length > 0) {
-          const pendingQueue = await this.db
-            .getPendingSyncQueue(true)
-            .catch(() => []);
-          assertSession(epoch);
-          for (const revokedId of revokedTripIds) {
-            if (!revokedId) continue;
-            const localExpenses = await this.db
-              .getExpenses(revokedId)
-              .catch(() => []);
-            assertSession(epoch);
-            const unsyncedExpenseIds = new Set(
-              localExpenses
-                .filter(exp => exp.syncStatus !== 'SYNCED')
-                .map(exp => exp.id),
-            );
-            const matchingPending = pendingQueue.filter(
-              item =>
-                item.parentId === revokedId ||
-                item.entityId === revokedId ||
-                unsyncedExpenseIds.has(item.entityId),
-            );
-            for (const pendingItem of matchingPending) {
-              await this.db
-                .updateSyncQueueItem(pendingItem.id, {
+          for (const revokedId of new Set<string>(revokedTripIds)) {
+            if (typeof revokedId !== 'string' || !revokedId) continue;
+            revokedThisPull.add(revokedId);
+            await withTripAccessLock(epoch, revokedId, async () => {
+              assertPullSession();
+              const key = tripRevocationKey(revokedId);
+              const existing = await this.db.getSyncMetadata(key);
+              assertPullSession();
+              let captureError: unknown;
+              const localExpenses = existing
+                ? []
+                : await this.db.getExpenses(revokedId).catch(error => {
+                    captureError = error;
+                    return [];
+                  });
+              assertPullSession();
+              const expenseIds = existing
+                ? (JSON.parse(existing).expenseIds as string[])
+                : localExpenses.map(exp => exp.id);
+              let membershipChanged = false;
+              await withSyncContinuationLock(epoch, async () => {
+                assertPullSession();
+                if (!existing) {
+                  // Before changing the durable access barrier, discard any
+                  // previously persisted global or affected scoped traversal.
+                  await clearTripSyncContinuations(this.db, revokedId, () =>
+                    assertSession(epoch),
+                  );
+                  assertPullSession();
+                  if (!tripId || tripId === revokedId) expectedProgress = null;
+                  await this.db.setSyncMetadata(
+                    key,
+                    JSON.stringify({ expenseIds }),
+                  );
+                  // A persisted access denial must invalidate even if another
+                  // membership transition interrupted the pull while writing.
+                  assertSession(epoch);
+                }
+                membershipChanged =
+                  membershipRevision !== getTripRevocationRevision();
+                notifyTripRevocation();
+                membershipRevision = getTripRevocationRevision();
+                clearApiResponseCache?.();
+              });
+
+              // Cancel stale app reads and remove rendered data; no mutation data cleared.
+              const filter = {
+                predicate: (q: any) =>
+                  [
+                    'trips',
+                    'expenses',
+                    'settlements',
+                    'dashboard',
+                    'analytics',
+                    'finance',
+                    'receipts',
+                    'reminders',
+                    'insights',
+                    'person',
+                    'balances',
+                    'friends',
+                    'notifications',
+                  ].includes(String(q.queryKey[0])),
+              };
+              await queryClient.cancelQueries(filter);
+              assertPullSession();
+              void queryClient.resetQueries(filter).catch(() => {});
+              if (membershipChanged)
+                throw new Error(
+                  'Trip membership changed during pull; retry sync',
+                );
+
+              const pendingQueue = await this.db.getPendingSyncQueue(true);
+              assertPullSession();
+              const conflictQueue = await this.db.getConflictSyncQueue();
+              assertPullSession();
+              const matchingPending = [
+                ...pendingQueue,
+                ...conflictQueue,
+              ].filter(
+                item =>
+                  item.parentId === revokedId ||
+                  item.entityId === revokedId ||
+                  expenseIds.includes(item.entityId),
+              );
+              for (const pendingItem of matchingPending) {
+                await this.db.updateSyncQueueItem(pendingItem.id, {
                   status: 'CONFLICT',
                   lastError: 'Trip membership was revoked on the server',
-                })
-                .catch(() => {});
-              assertSession(epoch);
-            }
-            for (const exp of localExpenses) {
-              if (exp.syncStatus === 'SYNCED') {
-                await this.db.deleteExpense(exp.id, false).catch(() => {});
-                assertSession(epoch);
+                });
+                assertPullSession();
               }
-            }
-            if (matchingPending.length === 0 && unsyncedExpenseIds.size === 0) {
-              await this.db.deleteTrip(revokedId).catch(() => {});
-              assertSession(epoch);
-            }
+              // Preserve dirty expense/draft data and existing conflict handling.
+              // Only perform the former clean-cache cleanup on the first denial;
+              // retries already have an enduring read barrier and must not guess.
+              if (captureError) throw captureError;
+              if (!existing) {
+                for (const exp of localExpenses) {
+                  if (
+                    exp.syncStatus === 'SYNCED' &&
+                    !matchingPending.some(item => item.entityId === exp.id)
+                  ) {
+                    await this.db.deleteExpense(exp.id, false);
+                    assertPullSession();
+                  }
+                }
+                if (
+                  matchingPending.length === 0 &&
+                  localExpenses.every(exp => exp.syncStatus === 'SYNCED')
+                ) {
+                  await this.db.deleteTrip(revokedId);
+                  assertPullSession();
+                }
+              }
+            });
           }
+        }
+        const shouldSkipRevoked = async (id: unknown) => {
+          const result =
+            typeof id === 'string' &&
+            id &&
+            (revokedThisPull.has(id) ||
+              (await this.db.getSyncMetadata(tripRevocationKey(id))));
+          assertPullSession();
+          return !!result;
+        };
+
+        // Reconcile Trips with the full server member snapshot. A dirty
+        // local parent or child rollup is not overwritten, or checkpointed as
+        // if that server page had been applied.
+        const memberIds = trips.length
+          ? currentSyncMemberIds()
+          : new Set<string>();
+        for (const t of trips) {
+          const tripRowId = t._id || t.id;
+          if (!tripRowId || (await shouldSkipRevoked(tripRowId))) continue;
+          const verified = verifiedTripSnapshot(t, memberIds);
+          if (!verified) {
+            invalidateProgress = true;
+            throw new Error('Authoritative trip member snapshot unavailable');
+          }
+          const outcome = await this.db.applyAuthoritativeTripSnapshot(
+            verified.trip,
+            verified.members,
+            assertPullSession,
+          );
+          assertPullSession();
+          if (outcome !== 'applied')
+            throw new Error(
+              'Local trip edits need review before applying the server member snapshot',
+            );
+          pulledCount++;
         }
 
         // Reconcile Expenses
         if (expenses && Array.isArray(expenses)) {
           for (const e of expenses) {
             const expId = e._id || e.id;
-            if (!expId) continue;
+            if (!expId || (await shouldSkipRevoked(e.tripId))) continue;
+            const verified = verifiedExpenseSnapshot(e);
+            if (!verified) {
+              invalidateProgress = true;
+              throw new Error(
+                'Authoritative expense split snapshot unavailable',
+              );
+            }
             const local = await this.db.getExpenseById(expId);
-            assertSession(epoch);
+            assertPullSession();
             const evalResult = ConflictResolver.evaluateExpenseConflict(
               local,
               e,
             );
 
+            if (evalResult.resolution === 'USE_LOCAL') continue;
             if (evalResult.resolution === 'FLAG_CONFLICT') {
+              // Preserve the local draft and make its matching queued write
+              // manual-review only, rather than silently retrying over the
+              // newer server money values after the next sync.
+              const pending = await this.db.getPendingSyncQueue(true);
+              assertPullSession();
+              for (const op of pending.filter(
+                item =>
+                  item.entityType === 'expense' && item.entityId === local!.id,
+              )) {
+                await this.db.updateSyncQueueItem(op.id, {
+                  status: 'CONFLICT',
+                  lastError:
+                    evalResult.reason || 'Expense amount or currency conflict',
+                });
+                assertPullSession();
+              }
               await this.db.updateExpense(local!.id, {
                 syncStatus: 'CONFLICT',
               });
-              assertSession(epoch);
+              assertPullSession();
             } else {
-              await this.db.saveExpense({
-                id: expId,
-                clientOperationId: e.clientOperationId || `srv_${expId}`,
-                tripId: e.tripId,
-                stopId: e.stopId,
-                title: e.title,
-                category: e.category,
-                amountMinor: toMinorUnits(
-                  e.amountLocal ?? 0,
-                  e.localCurrency || e.currency || e.baseCurrency,
-                ),
-                currency:
-                  e.localCurrency || e.currency || e.baseCurrency || 'INR',
-                amountBaseMinor: toMinorUnits(
-                  e.amountBase ?? 0,
-                  e.baseCurrency,
-                ),
-                baseCurrency: e.baseCurrency || 'INR',
-                exchangeRateUsed: e.exchangeRateUsed || 1,
-                paidBy: e.paidBy,
-                paidByName: e.paidByName || '',
-                splitMethod: e.splitMethod || 'equal',
-                date: e.date,
-                notes: e.notes || '',
-                latitude: e.location?.latitude ?? null,
-                longitude: e.location?.longitude ?? null,
-                locationJson: e.location
-                  ? JSON.stringify(e.location)
-                  : undefined,
-                tagsJson: e.tags ? JSON.stringify(e.tags) : undefined,
-                isSettled: Boolean(e.isSettled),
-                isArchived: Boolean(e.isArchived),
-                syncStatus: 'SYNCED',
-                createdAt: e.createdAt,
-                updatedAt: e.updatedAt || new Date().toISOString(),
-                rawJson: JSON.stringify(e),
-              });
-              assertSession(epoch);
+              const outcome = await this.db.applyAuthoritativeExpenseSnapshot(
+                verified.expense,
+                verified.splits,
+                assertPullSession,
+              );
+              assertPullSession();
+              if (outcome !== 'applied')
+                throw new Error(
+                  'Local expense edits need review before applying the server split snapshot',
+                );
               pulledCount++;
             }
           }
@@ -845,32 +1163,109 @@ export class SyncEngine {
         // Reconcile Settlements
         if (settlements && Array.isArray(settlements)) {
           for (const s of settlements) {
+            if (await shouldSkipRevoked(s.tripId)) continue;
             await this.db.saveSettlement({
               tripId: s.tripId,
               netBalancesJson: JSON.stringify(s.netBalances || {}),
-              transactionsJson: JSON.stringify(s.transactions || []),
+              transactionsJson: JSON.stringify(
+                stripOfflineSettlementLinks(s.transactions),
+              ),
               isFullySettled: Boolean(s.isFullySettled),
               updatedAt: s.updatedAt || new Date().toISOString(),
             });
-            assertSession(epoch);
+            assertPullSession();
           }
         }
 
-        nextCursor =
-          hasMore &&
-          typeof responseNextCursor === 'string' &&
-          responseNextCursor
-            ? responseNextCursor
-            : undefined;
-      } while (nextCursor && pageCount < 200);
+        nextCursor = hasMore ? responseNextCursor : undefined;
+        if (nextCursor) {
+          // All writes for this page finished. Persist its exact opaque
+          // continuation while keeping the terminal watermark unchanged.
+          const progress: SyncPullContinuation = {
+            version: 1,
+            scopeTripId: tripId ?? null,
+            originalSince: sinceTimestamp,
+            fixedUpper: snapshotTimestamp!,
+            nextCursor,
+            seenCursors: [...seenCursors],
+          };
+          const encoded = JSON.stringify(progress);
+          await withSyncContinuationLock(epoch, async () => {
+            assertPullSession();
+            await sameProgress();
+            await this.db.setSyncMetadata(progressKey, encoded);
+            assertPullSession();
+            expectedProgress = encoded;
+          });
+          // The page and its exact opaque cursor/history are durable. Only
+          // this clean boundary may be continued automatically by runSync.
+          const reason =
+            pageCount >= SYNC_PULL_SLICE_PAGES
+              ? 'page_limit'
+              : options.deadlineAt !== undefined &&
+                  Date.now() >= options.deadlineAt
+                ? 'time_budget'
+                : null;
+          if (reason) {
+            return {
+              pulledCount,
+              errors: [
+                reason === 'page_limit'
+                  ? 'Sync pull page limit reached; resume pending on next sync'
+                  : 'Sync pull time budget reached; resume pending on next sync',
+              ],
+              resume: { reason, progression: encoded },
+            };
+          }
+        }
+      } while (nextCursor);
 
-      // Advance ONLY the matching cursor scope after every page applies cleanly
-      if (latestServerTimestamp) {
-        await this.db.setSyncMetadata(cursorKey, latestServerTimestamp);
-        assertSession(epoch);
-      }
+      // Commit only a complete terminal traversal. If the app stops after the
+      // terminal watermark write but before cleanup, next startup rejects the
+      // saved continuation because originalSince no longer matches.
+      if (!snapshotTimestamp) throw new Error('Missing sync pull snapshot');
+      const checkpoint = snapshotTimestamp;
+      const saveCheckpoint = async () =>
+        withSyncContinuationLock(epoch, async () => {
+          assertPullSession();
+          await sameProgress();
+          await this.db.setSyncMetadata(cursorKey, checkpoint);
+          assertPullSession();
+          if (expectedProgress) {
+            await this.db.setSyncMetadata(progressKey, '');
+            assertPullSession();
+            expectedProgress = null;
+          }
+        });
+      if (tripId) await withTripAccessLock(epoch, tripId, saveCheckpoint);
+      else await saveCheckpoint();
     } catch (err: any) {
       assertSession(epoch);
+      const code = err?.code ?? err?.response?.data?.error?.code;
+      if (code === 'SYNC_CURSOR_INVALID' || invalidateProgress) {
+        // Explicit invalid/expired token or malformed page: discard only this
+        // exact current continuation. Network/503/interruption retains progress.
+        // Never restart blindly in the same run.
+        if (
+          expectedProgress &&
+          membershipRevision === getTripRevocationRevision()
+        ) {
+          try {
+            await withSyncContinuationLock(epoch, async () => {
+              assertPullSession();
+              await sameProgress();
+              await this.db.setSyncMetadata(progressKey, '');
+              assertPullSession();
+              expectedProgress = null;
+            });
+          } catch (cleanupError: any) {
+            assertSession(epoch);
+            errors.push(
+              cleanupError?.message || 'Unable to reset sync continuation',
+            );
+          }
+        }
+      }
       errors.push(err?.message || 'Pull sync failure');
     }
 
@@ -892,14 +1287,54 @@ export class SyncEngine {
       errors: [],
     };
     if (!hasSyncAccount()) return idle;
-    if (this.isSyncing && this.syncEpoch === epoch) {
-      return this.activeSyncPromise ?? idle;
+    // A scoped pull cannot satisfy a global/different-trip request. Queue
+    // distinct scopes, but coalesce equivalent requests in this account.
+    // A forced retry may follow a non-forced request, never the reverse.
+    if (this.syncEpoch !== epoch) {
+      this.syncEpoch = epoch;
+      this.syncTail = null;
+      this.pendingSyncs.clear();
     }
+    // A request after membership changes must not inherit an old pull promise.
+    const revision = getTripRevocationRevision();
+    const key = JSON.stringify([tripId ?? null, forceRetry, revision]);
+    const stronger = JSON.stringify([tripId ?? null, true, revision]);
+    const pending =
+      this.pendingSyncs.get(key) ||
+      (!forceRetry ? this.pendingSyncs.get(stronger) : undefined);
+    if (pending) return pending;
+
+    const run = async () => {
+      if (epoch !== getSessionEpoch() || !hasSyncAccount()) {
+        return {
+          ...idle,
+          errors: ['Sync stopped because the account changed'],
+        };
+      }
+      return this.runSync(tripId, forceRetry, epoch);
+    };
+    const previous = this.syncTail;
+    const task = (
+      previous ? previous.then(run, run) : Promise.resolve().then(run)
+    ).finally(() => {
+      if (this.syncEpoch !== epoch) return;
+      if (this.pendingSyncs.get(key) === task) this.pendingSyncs.delete(key);
+      if (this.syncTail === task) this.syncTail = null;
+    });
+    this.pendingSyncs.set(key, task);
+    this.syncTail = task;
+    return task;
+  }
+
+  private async runSync(
+    tripId: string | undefined,
+    forceRetry: boolean,
+    epoch: number,
+  ): Promise<SyncResult> {
     if (this.idleNotifyTimer) {
       clearTimeout(this.idleNotifyTimer);
       this.idleNotifyTimer = null;
     }
-    this.syncEpoch = epoch;
     this.isSyncing = true;
     this.notify('SYNCING');
 
@@ -912,16 +1347,52 @@ export class SyncEngine {
       };
 
       try {
+        assertSession(epoch);
         const pushRes = await this.pushPendingChanges(forceRetry);
         assertSession(epoch);
         result.pushedCount = pushRes.pushedCount;
         result.conflictsCount = pushRes.conflicts;
         result.errors.push(...pushRes.errors);
 
-        const pullRes = await this.pullRemoteChanges(tripId);
-        assertSession(epoch);
-        result.pulledCount = pullRes.pulledCount;
-        result.errors.push(...pullRes.errors);
+        const deadlineAt = Date.now() + SYNC_PULL_ACTION_BUDGET_MS;
+        const membershipAtPullStart = getTripRevocationRevision();
+        let expectedContinuation: string | undefined;
+        for (let slice = 0; slice < SYNC_PULL_ACTION_MAX_SLICES; slice++) {
+          assertSession(epoch);
+          const pullRes = await this.pullRemoteChanges(tripId, {
+            deadlineAt,
+            ...(expectedContinuation !== undefined
+              ? { expectedContinuation }
+              : {}),
+          });
+          assertSession(epoch);
+          result.pulledCount += pullRes.pulledCount;
+          // Only a verified clean persisted continuation is eligible. Actual
+          // errors, denied/invalid responses, membership changes and exhausted
+          // time/slice budgets stop this action, leaving its old watermark.
+          const canResume =
+            pullRes.resume?.reason === 'page_limit' &&
+            pullRes.errors.length === 1 &&
+            pushRes.errors.length === 0 &&
+            slice + 1 < SYNC_PULL_ACTION_MAX_SLICES &&
+            Date.now() < deadlineAt &&
+            getTripRevocationRevision() === membershipAtPullStart;
+          if (!canResume || !pullRes.resume) {
+            result.errors.push(...pullRes.errors);
+            break;
+          }
+          expectedContinuation = pullRes.resume.progression;
+          // Let account and membership events run between bounded slices.
+          await new Promise<void>(resolve => setTimeout(resolve, 0));
+          assertSession(epoch);
+          if (
+            getTripRevocationRevision() !== membershipAtPullStart ||
+            Date.now() >= deadlineAt
+          ) {
+            result.errors.push(...pullRes.errors);
+            break;
+          }
+        }
 
         // Refresh Android home-screen widgets with fresh local data
         await getWidgetService()
@@ -929,17 +1400,12 @@ export class SyncEngine {
           .catch(() => {});
         assertSession(epoch);
 
-        // Invalidate relevant React Query caches
+        // A global pull (and the global push before a scoped pull) can
+        // affect multiple trips; invalidate all expense and report observers.
         queryClient.invalidateQueries({ queryKey: queryKeys.trips.all });
         queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-        if (tripId) {
-          queryClient.invalidateQueries({
-            queryKey: queryKeys.trips.detail(tripId),
-          });
-          queryClient.invalidateQueries({
-            queryKey: queryKeys.expenses.byTrip(tripId),
-          });
-        }
+        queryClient.invalidateQueries({ queryKey: queryKeys.expenses.all });
+        queryClient.invalidateQueries({ queryKey: ['analytics'] });
 
         this.notify(result.errors.length > 0 ? 'ERROR' : 'SYNCED');
       } catch (err: any) {
@@ -948,7 +1414,6 @@ export class SyncEngine {
       } finally {
         if (this.syncEpoch === epoch) {
           this.isSyncing = false;
-          this.activeSyncPromise = null;
           this.idleNotifyTimer = setTimeout(() => {
             this.idleNotifyTimer = null;
             if (!this.isSyncing && epoch === getSessionEpoch()) {
@@ -961,8 +1426,7 @@ export class SyncEngine {
       return result;
     };
 
-    this.activeSyncPromise = run();
-    return this.activeSyncPromise;
+    return run();
   }
 }
 

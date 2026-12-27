@@ -1,3 +1,7 @@
+import {
+  reviewServiceListingPrice,
+  formatListingPrice,
+} from '../../../../../utils/listingPrice';
 import React, { useState } from 'react';
 import {
   View,
@@ -35,9 +39,8 @@ export function ServiceListItem({
 
   const sName =
     service.serviceName || (service as any).name || 'Room / Package';
-  const price =
-    (service.basePriceMinor || (service as any).priceMinor || 0) / 100;
-  const unit = service.priceUnit || 'per night';
+  const price = reviewServiceListingPrice(service);
+  const unit = price?.unit ?? '';
   const attrs = service.attributes || {};
   const isRoom =
     service.serviceType === 'room' ||
@@ -212,7 +215,7 @@ export function ServiceListItem({
                   },
                 ]}
               >
-                ₹{price.toLocaleString('en-IN')}
+                {formatListingPrice(price)}
                 <Text
                   style={[
                     styles.priceUnit,
@@ -220,7 +223,7 @@ export function ServiceListItem({
                   ]}
                 >
                   {' '}
-                  / {unit.replace('per ', '')}
+                  {unit ? '/ ' + unit.replace(/^per\s+|^\//i, '') : ''}
                 </Text>
               </Text>
               <Text

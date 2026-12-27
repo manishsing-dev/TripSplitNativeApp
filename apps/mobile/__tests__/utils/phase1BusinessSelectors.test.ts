@@ -290,6 +290,7 @@ describe('Phase 1 Zod validation schemas', () => {
       serviceName: 'Luxury Tent',
       serviceType: 'room',
       priceMinor: 250000,
+      currency: 'INR',
     });
     expect(valid.success).toBe(true);
     if (valid.success) {
@@ -301,6 +302,7 @@ describe('Phase 1 Zod validation schemas', () => {
       serviceName: 'Luxury Tent',
       serviceType: 'room',
       priceMinor: -100,
+      currency: 'INR',
     });
     expect(badPrice.success).toBe(false);
   });

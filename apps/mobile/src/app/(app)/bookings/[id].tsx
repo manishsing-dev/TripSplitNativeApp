@@ -1,3 +1,13 @@
+import {
+  cancellationMessage,
+  type CancellationScope,
+} from '../../../utils/bookingCancellationReview';
+import { useRegionStore } from '../../../stores/region.store';
+import {
+  bookingExpenseDraftParams,
+  visibleBookingTrips,
+  formatBookingSnapshotMoney,
+} from '../../../utils/bookingSnapshotMoney';
 import React, { useState, useEffect, useMemo } from 'react';
 import { View, StyleSheet, ScrollView, Platform } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -24,7 +34,8 @@ import {
   PaymentGatewaySheet,
   RejectBookingModal,
 } from '../../../components/local';
-import type { BookingCheckoutResult } from '../../../types/local.types';
+import { reviewBookingQuote } from '../../../utils/bookingCheckoutReview';
+import { getSessionEpoch, getSyncAccountId } from '../../../db/sessionEpoch';
 import { BookingStatusTimeline } from '../../../components/local/BookingStatusTimeline';
 import { normalizeApiError } from '../../../utils/error';
 import { appAlert, showConfirmDialog } from '../../../utils/dialog';
@@ -54,13 +65,10 @@ export default function BookingDetailScreen() {
   );
   const [showTripPicker, setShowTripPicker] = useState(false);
   const [showRejectModal, setShowRejectModal] = useState(false);
-  const [checkoutResult, setCheckoutResult] =
-    useState<BookingCheckoutResult | null>(null);
+  const [showCheckoutReview, setShowCheckoutReview] = useState(false);
 
   const { data: myTripsData } = useMyTrips();
-  const trips =
-    (myTripsData as any)?.trips ||
-    (Array.isArray(myTripsData) ? myTripsData : []);
+  const trips = visibleBookingTrips(myTripsData);
 
   useEffect(() => {
     if (!networkStateService?.subscribe) return;
@@ -73,6 +81,10 @@ export default function BookingDetailScreen() {
   const { data: vendorBooking, isLoading: isLoadingVendor } =
     useVendorBookingDetail(id, isVendorModeParam);
   const booking = (isVendorModeParam ? vendorBooking : null) || travelerBooking;
+  const epoch = getSessionEpoch();
+  const currentBooking = React.useRef(booking?.id);
+  currentBooking.current = booking?.id;
+  useEffect(() => setShowCheckoutReview(false), [epoch, booking?.id]);
   const isLoading = isVendorModeParam
     ? isLoadingVendor && !booking
     : isLoadingTraveler;
@@ -81,29 +93,28 @@ export default function BookingDetailScreen() {
   const isVendor = isVendorModeParam;
 
   const handleVendorAccept = async () => {
-    if (!booking?.id) return;
+    if (!booking?.id || !getSyncAccountId() || epoch !== getSessionEpoch())
+      return;
     try {
       haptics.success();
-      await updateStatusMutation.mutateAsync({
+      const result = await updateStatusMutation.mutateAsync({
         requestId: booking.id,
         status: 'ACCEPTED',
       });
-      await localNotificationService.notifyBookingApproved({
-        id: booking.id,
-        businessName:
-          booking.businessName || business?.businessName || 'Your Business',
-        reference: booking.bookingReference,
-        totalAmountMinor: booking.priceSnapshotMinor,
-      });
+      if (epoch !== getSessionEpoch() || currentBooking.current !== booking.id)
+        return;
+      if (result?.success !== true)
+        throw new Error('Booking acceptance not verified.');
       appAlert(
-        'Reservation Accepted',
-        `Booking #${booking.bookingReference} has been successfully approved. The guest voucher is now active.`,
+        'Booking request accepted',
+        'The guest voucher is available only after the reservation and payment status are verified.',
       );
     } catch (err: any) {
-      appAlert(
-        'Cannot Accept Booking',
-        normalizeApiError(err).message || 'Failed to accept booking request.',
-      );
+      if (epoch === getSessionEpoch() && currentBooking.current === booking.id)
+        appAlert(
+          'Cannot Accept Booking',
+          normalizeApiError(err).message || 'Failed to accept booking request.',
+        );
     }
   };
 
@@ -233,19 +244,50 @@ export default function BookingDetailScreen() {
 
   // Cancel Handler
   const handleCancel = () => {
+    const owner = getSyncAccountId();
+    if (isVendor || !owner || !booking?.id || epoch !== getSessionEpoch())
+      return;
+    if (booking._isOfflineCached || !isOnline) {
+      appAlert(
+        'Cancellation unavailable',
+        'Connect and refresh the current booking to review cancellation.',
+      );
+      return;
+    }
+    const scope: CancellationScope = {
+      bookingId: booking.id,
+      owner,
+      epoch,
+      region: useRegionStore.getState().regionCode,
+    };
+    const current = () =>
+      scope.owner === getSyncAccountId() &&
+      scope.epoch === getSessionEpoch() &&
+      scope.region === useRegionStore.getState().regionCode &&
+      currentBooking.current === scope.bookingId;
     showConfirmDialog({
       title: 'Cancel Booking Request',
       message:
-        'Are you sure you want to cancel this booking inquiry? The reserved rate will be released.',
+        'Cancel this booking? Any online payment refund requires separate review; no amount or refund is promised.',
       cancelLabel: 'Keep Reservation',
       confirmLabel: 'Cancel Request',
       destructive: true,
       onConfirm: async () => {
+        if (!current()) return;
         try {
-          await cancelMutation.mutateAsync(booking.id);
-          router.back();
+          const result = await cancelMutation.mutateAsync(scope);
+          if (!current()) return;
+          appAlert(
+            'Booking cancelled',
+            cancellationMessage(result.refundStatus),
+          );
         } catch (err: any) {
-          appAlert('Error', err.message || 'Failed to cancel reservation.');
+          if (current())
+            appAlert(
+              'Cancellation not verified',
+              normalizeApiError(err).message ||
+                'Refresh your booking before retrying.',
+            );
         }
       },
     });
@@ -296,7 +338,10 @@ export default function BookingDetailScreen() {
       pathname: `/(app)/trips/${targetTripId}/add-expense`,
       params: {
         presetTitle: `${booking.businessName || 'Sanctuary Booking'} (#${booking.bookingReference})`,
-        presetAmount: (booking.priceSnapshotMinor / 100).toString(),
+        ...bookingExpenseDraftParams(
+          booking.priceSnapshotMinor,
+          booking.currency,
+        ),
         presetCategory: category,
         presetNotes: `Booking Ref: #${booking.bookingReference}. Reserved at ${booking.businessName}.`,
       },
@@ -470,7 +515,7 @@ export default function BookingDetailScreen() {
                   weight="bold"
                   style={{ color: theme.colors.success, flex: 1 }}
                 >
-                  Synced to TripSplit Itinerary
+                  Linked trip
                 </Typography>
                 <Typography
                   variant="caption"
@@ -488,12 +533,9 @@ export default function BookingDetailScreen() {
             {/* 4. Luxury Boarding Pass & Itinerary Voucher */}
             <BookingVoucherPass
               booking={booking}
-              isOfflineSaved={
-                !isOnline ||
-                Boolean(
-                  (booking as { _isOfflineCached?: boolean })._isOfflineCached,
-                )
-              }
+              isOfflineSaved={Boolean(
+                (booking as { _isOfflineCached?: boolean })._isOfflineCached,
+              )}
             />
 
             {/* 4. Luxury Venue Location & Concierge Contact Card */}
@@ -519,35 +561,79 @@ export default function BookingDetailScreen() {
               status={booking.status}
               isCancelling={cancelMutation.isPending}
               isVendor={isVendor}
+              hasVerifiedReservation={Boolean(
+                booking.reservation?.id &&
+                booking.reservation.bookingRequestId === booking.id &&
+                ['CONFIRMED', 'COMPLETED'].includes(
+                  String(booking.reservation.status).toUpperCase(),
+                ),
+              )}
               canCompletePayment={
                 !isVendor &&
                 !booking.reservation &&
-                String(booking.paymentMode || 'ONLINE_ESCROW').toUpperCase() ===
-                  'ONLINE_ESCROW'
+                ['ONLINE_ESCROW', 'PAY_AT_HOST'].includes(
+                  String(booking.paymentMode),
+                )
               }
+              paymentMode={booking.paymentMode}
               isCheckingOut={checkoutMutation.isPending}
-              onCompletePayment={async () => {
-                try {
-                  const res: any = await checkoutMutation.mutateAsync({
-                    bookingRequestId: booking.id,
-                    paymentMode: 'ONLINE_ESCROW',
-                    idempotencyKey: `retry_${booking.id}_${Date.now()}`,
-                  });
-                  const data: BookingCheckoutResult = res?.data || res;
-                  if (data?.requiresGatewayCheckout) {
-                    setCheckoutResult(data);
-                  } else {
-                    appAlert(
-                      'Checkout Settled',
-                      'Your escrow booking is already confirmed!',
-                    );
-                  }
-                } catch (err: any) {
-                  appAlert(
-                    'Checkout Unavailable',
-                    normalizeApiError(err).message,
-                  );
+              onCompletePayment={() => {
+                if (!getSyncAccountId() || epoch !== getSessionEpoch()) return;
+                if (booking.paymentMode === 'ONLINE_ESCROW') {
+                  // Never create a replacement online provider order while
+                  // payment-status verification is unavailable.
+                  setShowCheckoutReview(true);
+                  return;
                 }
+                const quote = reviewBookingQuote(booking, booking.id);
+                if (
+                  booking.paymentMode !== 'PAY_AT_HOST' ||
+                  !quote ||
+                  !isOnline
+                ) {
+                  appAlert(
+                    'Booking review required',
+                    'Refresh the saved booking amount and payment mode before continuing.',
+                  );
+                  return;
+                }
+                showConfirmDialog({
+                  title: 'Confirm pay at host',
+                  message: `Review the saved booking amount: ${formatBookingSnapshotMoney(quote.minor, quote.currency)}. No online payment is made.`,
+                  confirmLabel: 'Confirm pay at host',
+                  onConfirm: async () => {
+                    if (
+                      epoch !== getSessionEpoch() ||
+                      currentBooking.current !== booking.id
+                    )
+                      return;
+                    try {
+                      await checkoutMutation.mutateAsync({
+                        bookingRequestId: booking.id,
+                        paymentMode: 'PAY_AT_HOST',
+                        idempotencyKey: `host_checkout_${booking.id}`,
+                        reviewedBooking: booking,
+                      });
+                      if (
+                        epoch === getSessionEpoch() &&
+                        currentBooking.current === booking.id
+                      )
+                        appAlert(
+                          'Reservation confirmed',
+                          'Pay the host on arrival.',
+                        );
+                    } catch {
+                      if (
+                        epoch === getSessionEpoch() &&
+                        currentBooking.current === booking.id
+                      )
+                        appAlert(
+                          'Confirmation unavailable',
+                          'Review your current booking before trying again.',
+                        );
+                    }
+                  },
+                });
               }}
               isUpdatingStatus={updateStatusMutation.isPending}
               onAcceptBooking={handleVendorAccept}
@@ -593,8 +679,9 @@ export default function BookingDetailScreen() {
 
       {/* 8. Online Escrow Gateway Checkout Sheet */}
       <PaymentGatewaySheet
-        visible={Boolean(checkoutResult)}
-        checkoutResult={checkoutResult}
+        visible={showCheckoutReview}
+        checkoutResult={null}
+        reviewedBooking={booking}
         bookingId={booking.id}
         businessName={
           booking.businessName || business?.businessName || 'Verified Sanctuary'
@@ -603,8 +690,8 @@ export default function BookingDetailScreen() {
         travelerName={currentUser?.displayName}
         travelerEmail={currentUser?.email}
         travelerPhone={currentUser?.phoneNumber}
-        onClose={() => setCheckoutResult(null)}
-        onSuccess={() => setCheckoutResult(null)}
+        onClose={() => setShowCheckoutReview(false)}
+        onSuccess={() => setShowCheckoutReview(false)}
       />
     </GlobalBackground>
   );

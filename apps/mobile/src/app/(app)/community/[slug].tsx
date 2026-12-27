@@ -24,7 +24,10 @@ import { Button } from '../../../components/ui/Button';
 import AppIcon from '../../../components/common/AppIcon';
 import { CloneBlueprintModal } from '../../../components/community/CloneBlueprintModal';
 import { useBlueprintDetail } from '../../../hooks/useCommunity';
-import { formatCurrency } from '../../../utils/formatters';
+import {
+  formatTemplateHundredths,
+  formatCommunityMinor,
+} from '../../../utils/communityMoney';
 import { haptics } from '../../../utils/haptics';
 
 const TABULAR_NUMS = tabularNumbersStyle ?? {
@@ -38,9 +41,11 @@ export default function CommunityBlueprintDetailScreen() {
   const insets = useSafeAreaInsets();
   const styles = useMemo(() => createStyles(colors), [colors]);
 
-  const { data: blueprint, isLoading } = useBlueprintDetail(
-    Array.isArray(slug) ? slug[0] : slug,
-  );
+  const {
+    data: blueprint,
+    isLoading,
+    refetch,
+  } = useBlueprintDetail(Array.isArray(slug) ? slug[0] : slug);
   const [budgetExpanded, setBudgetExpanded] = useState(true);
   const [showCloneModal, setShowCloneModal] = useState(false);
 
@@ -87,8 +92,15 @@ export default function CommunityBlueprintDetailScreen() {
         <View style={styles.centerBox}>
           <AppIcon name="map" size={32} color={colors.textTertiary} />
           <Text style={[styles.heroTitle, { color: colors.textPrimary }]}>
-            Blueprint not found
+            Blueprint unavailable
           </Text>
+          <Button
+            title="Try Again"
+            variant="outline"
+            onPress={() => {
+              void refetch();
+            }}
+          />
           <Button
             title="Go Back"
             variant="outline"
@@ -99,9 +111,9 @@ export default function CommunityBlueprintDetailScreen() {
     );
   }
 
-  const currency = blueprint.currency || 'INR';
-  const perPersonFormatted = formatCurrency(
-    (blueprint.estimatedPerPersonMinor || 0) / 100,
+  const currency = blueprint.currency;
+  const perPersonFormatted = formatTemplateHundredths(
+    blueprint.estimatedPerPersonMinor,
     currency,
   );
   const totalStops = (blueprint.days || []).reduce(
@@ -321,10 +333,7 @@ export default function CommunityBlueprintDetailScreen() {
                           { color: colors.textPrimary },
                         ]}
                       >
-                        {formatCurrency(
-                          (bm.estimatedMinor || 0) / 100,
-                          currency,
-                        )}
+                        {formatTemplateHundredths(bm.estimatedMinor, currency)}
                       </Text>
                     </View>
                   ))}
@@ -547,9 +556,9 @@ export default function CommunityBlueprintDetailScreen() {
                                   { color: colors.textPrimary },
                                 ]}
                               >
-                                {formatCurrency(
-                                  vendor.currentPriceMinor / 100,
-                                  vendor.currency || currency,
+                                {formatCommunityMinor(
+                                  vendor.currentPriceMinor,
+                                  vendor.currency,
                                 )}
                               </Text>
                             ) : null}

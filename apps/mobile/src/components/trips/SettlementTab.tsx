@@ -1,3 +1,8 @@
+import {
+  isOutstandingSettlement,
+  matchesSettlementParticipant,
+  isVerifiedSettlementSnapshot,
+} from '../../utils/settlementState';
 import GlobalLoader from '../common/GlobalLoader';
 import AppIcon from '../common/AppIcon';
 // components/trips/SettlementTab.tsx
@@ -39,10 +44,17 @@ import { format } from 'date-fns';
 import { formatCurrency } from '../../utils/formatters';
 import { haptics } from '../../utils/haptics';
 import { openUPIApp } from '../../utils/upi';
+import { getSessionEpoch, onSyncAccountChange } from '../../db/sessionEpoch';
+import {
+  isCurrentPaymentHandoff,
+  readLiveSettlementPaymentLink,
+  reviewPaymentLinkTransaction,
+} from '../../services/liveSettlementPaymentLink';
 import { useTheme } from '../../providers/ThemeProvider';
 import { useGlobalStyles } from '../../hooks/useGlobalStyles';
 import { useCreateSettlementReminder } from '../../hooks/useReminders';
 import { Card } from '../ui/Card';
+import { LocalSettlementPreview } from './LocalSettlementPreview';
 import { Badge } from '../ui/Badge';
 import { BottomSheet } from '../ui/BottomSheet';
 
@@ -74,7 +86,7 @@ function StatusPill({
     variant = 'success';
   }
   if (status === 'initiated') {
-    label = 'Processing';
+    label = 'Sent';
     variant = 'info';
   }
   if (status === 'disputed' || status === 'rejected') {
@@ -92,19 +104,21 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const { user } = useAuthStore();
-  const currentUserId = user?.firebaseUid || user?._id || '';
 
   const isWebDesktop = Platform.OS === 'web' && width > 768;
 
   const { data: trip } = useTrip(tripId);
-  const { data: summaryData } = useTripSummary(tripId);
+  const { data: summaryData, isError: summaryError } = useTripSummary(tripId);
   const {
     data: settlementData,
     isLoading,
     isError: settlementError,
     isFetching: settlementFetching,
+    isPlaceholderData: settlementPlaceholder,
+    fetchStatus: settlementFetchStatus,
     refetch: retrySettlement,
   } = useSettlement(tripId);
+  const actionTripId = settlementData?.canonicalTripId || tripId;
   const {
     data: expensesData,
     fetchNextPage,
@@ -131,7 +145,12 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
     isLoading: isLoadingHistory,
     isError: historyError,
     refetch: retryHistory,
-  } = useSettlementHistory(tripId, { enabled: showHistory });
+  } = useSettlementHistory(actionTripId, {
+    enabled:
+      showHistory &&
+      !!settlementData?.canonicalTripId &&
+      settlementData?.settlement?.localPreview !== true,
+  });
   const settlementHistory = useMemo(() => {
     if (Array.isArray(historyData)) return historyData;
     if (Array.isArray((historyData as any)?.data))
@@ -147,7 +166,10 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
     () => (expensesData?.pages || []).flatMap((page: any) => page.expenses),
     [expensesData],
   );
-  const summaryMembers = summaryData?.summary?.members || [];
+  const summaryMembers =
+    summaryError || summaryData?.offlineSnapshot
+      ? undefined
+      : summaryData?.members;
   const baseCurrency = settlement?.baseCurrency || trip?.baseCurrency || 'INR';
 
   React.useEffect(() => {
@@ -158,20 +180,19 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
 
   const myAliases = useMemo(
     () =>
-      [user?.firebaseUid, user?._id, (user as any)?.id].filter(
-        Boolean,
-      ) as string[],
+      new Set<string>(
+        [
+          user?.firebaseUid,
+          user?._id,
+          (user as any)?.id,
+          (user as any)?.uid,
+        ].filter(Boolean),
+      ),
     [user],
   );
   const isMe = useCallback(
-    (id?: string) =>
-      Boolean(
-        id &&
-        (myAliases.includes(id) ||
-          (currentUserId &&
-            String(id).toLowerCase() === String(currentUserId).toLowerCase())),
-      ),
-    [myAliases, currentUserId],
+    (id: unknown) => matchesSettlementParticipant(id, myAliases),
+    [myAliases],
   );
 
   const pendingTxns = useMemo(
@@ -180,9 +201,7 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
         (t: any) =>
           t.from !== t.to &&
           (!isMe(t.from) || !isMe(t.to)) &&
-          (t.status === 'pending' ||
-            t.status === 'initiated' ||
-            t.status === 'disputed'),
+          isOutstandingSettlement(t),
       ),
     [transactions, isMe],
   );
@@ -198,11 +217,17 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
   );
 
   const youPay = useMemo(
-    () => transactions.filter((t: any) => isMe(t.from) && !isMe(t.to)),
+    () =>
+      transactions.filter(
+        (t: any) => isOutstandingSettlement(t) && isMe(t.from) && !isMe(t.to),
+      ),
     [transactions, isMe],
   );
   const youReceive = useMemo(
-    () => transactions.filter((t: any) => isMe(t.to) && !isMe(t.from)),
+    () =>
+      transactions.filter(
+        (t: any) => isOutstandingSettlement(t) && isMe(t.to) && !isMe(t.from),
+      ),
     [transactions, isMe],
   );
 
@@ -225,9 +250,8 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
     [youReceive],
   );
   const netBalance = totalYouReceive - totalYouPay;
-  const isAllSettled =
-    transactions.length === 0 ||
-    (youPay.length === 0 && youReceive.length === 0);
+  const isAllSettled = pendingTxns.length === 0;
+  const hasPersonalOutstanding = youPay.length > 0 || youReceive.length > 0;
 
   const breakdownsByTxnKey = useMemo(() => {
     const map = new Map<
@@ -271,35 +295,98 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
     return breakdownsByTxnKey.get(`${txn.from}:${txn.to}`) || [];
   };
 
+  const paymentLinkRequest = React.useRef(0);
+  const currentPaymentTrip = React.useRef(actionTripId);
+  currentPaymentTrip.current = actionTripId;
+  React.useEffect(() => {
+    const unsubscribe = onSyncAccountChange(() => {
+      paymentLinkRequest.current++;
+    });
+    return () => {
+      paymentLinkRequest.current++;
+      unsubscribe();
+    };
+  }, []);
+
   const handlePay = (txnId: string) => {
+    const txn = transactions.find((t: any) => t._id === txnId);
+    const epoch = getSessionEpoch();
+    const review = reviewPaymentLinkTransaction(txn);
+    if (isCurrentPaymentHandoff(epoch) && txn && isMe(txn.from) && !review) {
+      appAlert(
+        'UPI unavailable',
+        'Only reviewed pending or rejected INR payments have a UPI link.',
+      );
+      return;
+    }
+    if (
+      !isCurrentPaymentHandoff(epoch) ||
+      !txn ||
+      !isMe(txn.from) ||
+      !review ||
+      settlementError ||
+      settlementFetching ||
+      settlementPlaceholder ||
+      settlementData?.canonicalTripId !== actionTripId ||
+      !isVerifiedSettlementSnapshot(settlement, actionTripId)
+    )
+      return;
+    const request = ++paymentLinkRequest.current;
+    const current = () =>
+      isCurrentPaymentHandoff(epoch) &&
+      request === paymentLinkRequest.current &&
+      currentPaymentTrip.current === actionTripId;
     haptics.success();
     getPaymentLink(
-      { tripId, transactionId: txnId },
+      { tripId: actionTripId, transactionId: txnId, review },
       {
         onSuccess: (data: any) => {
-          if (data?.upiDeepLink) {
-            showConfirmDialog({
-              title: 'Open UPI',
-              message:
-                'Open UPI outside Wakeru. No payment will be recorded. Report payment only after it is made.',
-              confirmLabel: 'Pay Now',
-              onConfirm: () => {
-                void openUPIApp(data.upiDeepLink).then(opened => {
-                  if (!opened)
+          if (!current() || !data?.upiDeepLink) return;
+          let consumed = false;
+          showConfirmDialog({
+            title: 'Open UPI',
+            message:
+              'Open UPI outside Wakeru. No payment will be recorded. Report payment only after it is made.',
+            confirmLabel: 'Pay Now',
+            onCancel: () => {
+              consumed = true;
+            },
+            onConfirm: () => {
+              if (!current() || consumed) return;
+              consumed = true;
+              void readLiveSettlementPaymentLink(
+                actionTripId,
+                txnId,
+                review,
+                epoch,
+                data.upiDeepLink,
+              )
+                .then(async fresh => {
+                  if (!current()) return;
+                  const opened = await openUPIApp(fresh.upiDeepLink);
+                  if (current() && !opened)
                     appAlert(
                       'UPI unavailable',
                       'Pay outside Wakeru and report it after payment.',
                     );
+                })
+                .catch(() => {
+                  if (current())
+                    appAlert(
+                      'Review payment again',
+                      'The payment link could not be reverified.',
+                    );
                 });
-              },
-            });
-          }
+            },
+          });
         },
-        onError: () =>
-          appAlert(
-            'UPI unavailable',
-            'Pay outside Wakeru, then report it using Trip Settlements only after payment.',
-          ),
+        onError: () => {
+          if (current())
+            appAlert(
+              'UPI unavailable',
+              'Pay outside Wakeru, then report it using Trip Settlements only after payment.',
+            );
+        },
       },
     );
   };
@@ -314,7 +401,7 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
     }
     haptics.selection();
     confirmPayment(
-      { tripId, transactionId: txnId, claimId },
+      { tripId: actionTripId, transactionId: txnId, claimId },
       {
         onSuccess: () => appAlert('Done!', 'Payment confirmed'),
         onError: (error: any) =>
@@ -332,7 +419,7 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
       destructive: true,
       onConfirm: () =>
         disputePayment(
-          { tripId, transactionId: txnId },
+          { tripId: actionTripId, transactionId: txnId },
           {
             onError: (error: any) =>
               appAlert('Error', error.message || 'Failed to dispute payment.'),
@@ -347,7 +434,7 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
       {
         toUserId: txn.from,
         amount: txn.amountBase,
-        tripId: tripId,
+        tripId: actionTripId,
       },
       {
         onSuccess: () =>
@@ -368,7 +455,10 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
     haptics.selection();
     setIsExporting(true);
     try {
-      const res: any = await settlementsApi.exportSettlement(tripId, 'csv');
+      const res: any = await settlementsApi.exportSettlement(
+        actionTripId,
+        'csv',
+      );
       const payload = res?.data ?? res;
       if (Platform.OS === 'web' && typeof window !== 'undefined') {
         if (payload?.url) {
@@ -405,7 +495,7 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
     }
   };
 
-  if (isLoading) {
+  if (isLoading || settlementFetching || isCalculating) {
     return (
       <View
         style={[
@@ -419,6 +509,7 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
           color={theme.colors.accent}
         />
         <Text
+          accessibilityRole="alert"
           style={[
             globalStyles.loadingText,
             { color: theme.colors.textSecondary },
@@ -430,9 +521,19 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
     );
   }
 
-  if (settlementError || !settlementData || !settlementData.settlement) {
+  if (
+    settlementError ||
+    settlementPlaceholder ||
+    settlementFetchStatus === 'paused' ||
+    !settlementData ||
+    !settlementData.settlement
+  ) {
     const notCalculated =
-      !settlementError && settlementData?.settlement === null;
+      !settlementError &&
+      !settlementPlaceholder &&
+      settlementFetchStatus !== 'paused' &&
+      settlementData?.canonicalTripId === actionTripId &&
+      settlementData?.settlement === null;
     return (
       <View style={{ padding: 24, alignItems: 'center', gap: 12 }}>
         <Text
@@ -471,6 +572,17 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
     );
   }
 
+  if (settlement.localPreview === true) {
+    return (
+      <LocalSettlementPreview
+        transactions={settlement.transactions}
+        currency={settlement.baseCurrency}
+        refreshing={settlementFetching}
+        onRefresh={() => retrySettlement()}
+      />
+    );
+  }
+
   const renderContent = () => (
     <View
       style={[
@@ -495,7 +607,10 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
             >
               Overall Settlement
             </Text>
-            <StatusPill status={isAllSettled ? 'confirmed' : 'pending'} />
+            <Badge
+              label={isAllSettled ? 'Completed' : 'Outstanding'}
+              variant={isAllSettled ? 'success' : 'warning'}
+            />
           </View>
           <View style={styles.summaryBalanceRow}>
             <Text
@@ -509,7 +624,7 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
                 },
               ]}
             >
-              ₹{Math.abs(netBalance).toLocaleString()}
+              {formatCurrency(Math.abs(netBalance), baseCurrency)}
             </Text>
           </View>
           <View
@@ -526,7 +641,7 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
                   { color: theme.colors.textSecondary },
                 ]}
               >
-                Pending
+                Outstanding
               </Text>
               <Text
                 style={[styles.statValue, { color: theme.colors.textPrimary }]}
@@ -559,7 +674,7 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
               <Text
                 style={[styles.statValue, { color: theme.colors.textPrimary }]}
               >
-                {summaryMembers.length}
+                {Array.isArray(summaryMembers) ? summaryMembers.length : '—'}
               </Text>
             </View>
           </View>
@@ -573,13 +688,21 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
       >
         <Card variant="outlined" padding={14} style={styles.insightCard}>
           <Text style={styles.insightEmoji}>
-            {netBalance === 0 ? '🎉' : netBalance > 0 ? '💰' : '💸'}
+            {netBalance === 0
+              ? hasPersonalOutstanding
+                ? '⏱️'
+                : '🎉'
+              : netBalance > 0
+                ? '💰'
+                : '💸'}
           </Text>
           <Text
             style={[styles.insightText, { color: theme.colors.textPrimary }]}
           >
             {netBalance === 0
-              ? 'You have nothing to pay!'
+              ? hasPersonalOutstanding
+                ? 'Net balance is zero; transfers remain.'
+                : 'You have nothing to pay!'
               : netBalance > 0
                 ? `You are owed ${formatCurrency(Math.abs(netBalance), baseCurrency)}`
                 : `You owe ${formatCurrency(Math.abs(netBalance), baseCurrency)}`}
@@ -598,7 +721,7 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
       </Animated.View>
 
       {/* TRANSACTIONS */}
-      {isAllSettled ? (
+      {transactions.length === 0 ? (
         <Animated.View
           entering={FadeIn.delay(300).duration(800)}
           style={styles.emptyStateContainer}
@@ -643,7 +766,7 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
                     { color: theme.colors.textPrimary },
                   ]}
                 >
-                  Pending
+                  Outstanding
                 </Text>
                 <Badge
                   label={pendingTxns.length.toString()}
@@ -665,7 +788,8 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
                     onConfirm={() => handleConfirm(txn._id, txn.claimId)}
                     onDispute={() => handleDispute(txn._id)}
                     onPing={() => handlePing(txn)}
-                    currentUserId={currentUserId}
+                    currentUserIds={myAliases}
+                    baseCurrency={baseCurrency}
                     isProcessing={isProcessing}
                     index={idx}
                   />
@@ -705,7 +829,8 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
                     onConfirm={() => {}}
                     onDispute={() => {}}
                     onPing={() => {}}
-                    currentUserId={currentUserId}
+                    currentUserIds={myAliases}
+                    baseCurrency={baseCurrency}
                     isProcessing={isProcessing}
                     index={idx}
                   />
@@ -999,7 +1124,8 @@ function PaymentRow({
   onConfirm,
   onDispute,
   onPing,
-  currentUserId,
+  currentUserIds,
+  baseCurrency,
   isProcessing,
   index,
 }: {
@@ -1012,7 +1138,8 @@ function PaymentRow({
   onConfirm: () => void;
   onDispute: () => void;
   onPing: () => void;
-  currentUserId: string;
+  currentUserIds: ReadonlySet<string>;
+  baseCurrency: string;
   isProcessing?: boolean;
   index: number;
 }) {
@@ -1028,19 +1155,8 @@ function PaymentRow({
   const isRejectedOrDisputed =
     txn.status === 'rejected' || txn.status === 'disputed';
 
-  // Use multi-alias check: currentUserId may be firebaseUid or _id depending on auth state.
-  // Build a small alias set just like the parent does, so the comparison is consistent.
-  const currentUserIds = [currentUserId].filter(Boolean);
-  const idMatchesMe = (id?: string) =>
-    Boolean(
-      id &&
-      currentUserIds.some(
-        uid => String(uid).toLowerCase() === String(id).toLowerCase(),
-      ),
-    );
-
-  const amIPaying = idMatchesMe(txn.from);
-  const amIReceiving = idMatchesMe(txn.to);
+  const amIPaying = matchesSettlementParticipant(txn.from, currentUserIds);
+  const amIReceiving = matchesSettlementParticipant(txn.to, currentUserIds);
 
   const handlePressIn = () => {
     cardScale.value = withSpring(0.98);
@@ -1097,14 +1213,14 @@ function PaymentRow({
                     { color: theme.colors.danger },
                   ]}
                 >
-                  {txn.fromName.charAt(0).toUpperCase()}
+                  {(txn.fromName || 'Traveler').charAt(0).toUpperCase()}
                 </Text>
               </View>
               <Text
                 style={[styles.graphName, { color: theme.colors.textPrimary }]}
                 numberOfLines={1}
               >
-                {amIPaying ? 'You' : txn.fromName.split(' ')[0]}
+                {amIPaying ? 'You' : (txn.fromName || 'Traveler').split(' ')[0]}
               </Text>
             </View>
 
@@ -1112,7 +1228,10 @@ function PaymentRow({
               <Text
                 style={[styles.flowAmount, { color: theme.colors.textPrimary }]}
               >
-                ₹{txn.amountBase.toLocaleString()}
+                {formatCurrency(
+                  txn.amountBase,
+                  txn.baseCurrency || baseCurrency,
+                )}
               </Text>
               <View style={styles.flowLine}>
                 <View
@@ -1143,14 +1262,16 @@ function PaymentRow({
                     { color: theme.colors.success },
                   ]}
                 >
-                  {txn.toName.charAt(0).toUpperCase()}
+                  {(txn.toName || 'Traveler').charAt(0).toUpperCase()}
                 </Text>
               </View>
               <Text
                 style={[styles.graphName, { color: theme.colors.textPrimary }]}
                 numberOfLines={1}
               >
-                {amIReceiving ? 'You' : txn.toName.split(' ')[0]}
+                {amIReceiving
+                  ? 'You'
+                  : (txn.toName || 'Traveler').split(' ')[0]}
               </Text>
             </View>
           </View>
@@ -1229,18 +1350,23 @@ function PaymentRow({
                 </Pressable>
               )}
 
-              {amIReceiving && isInitiated && (
-                <Pressable
-                  style={[
-                    styles.primaryButton,
-                    { backgroundColor: theme.colors.success },
-                  ]}
-                  onPress={onConfirm}
-                  disabled={isProcessing}
-                >
-                  <Text style={styles.primaryButtonText}>Confirm Receipt</Text>
-                </Pressable>
-              )}
+              {amIReceiving &&
+                isInitiated &&
+                typeof txn.claimId === 'string' &&
+                !!txn.claimId && (
+                  <Pressable
+                    style={[
+                      styles.primaryButton,
+                      { backgroundColor: theme.colors.success },
+                    ]}
+                    onPress={onConfirm}
+                    disabled={isProcessing}
+                  >
+                    <Text style={styles.primaryButtonText}>
+                      Confirm Receipt
+                    </Text>
+                  </Pressable>
+                )}
             </View>
           )}
 
@@ -1301,7 +1427,7 @@ function PaymentRow({
                       { color: theme.colors.textPrimary },
                     ]}
                   >
-                    ₹{item.amount.toLocaleString()}
+                    {formatCurrency(item.amount, baseCurrency)}
                   </Text>
                 </View>
               ))}

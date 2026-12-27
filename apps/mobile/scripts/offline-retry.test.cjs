@@ -6,12 +6,24 @@ const ts = require('typescript');
 
 // Run the app's real engine, queue and API wrappers. Replace device and transport boundaries.
 const source = new Map();
-function fixture(realExpenses = false) {
+function fixture(realExpenses = false, realConflicts = false) {
   const items = new Map();
   const calls = [];
   const replies = [];
   const db = {
     saveTrip: async () => {},
+    applyAuthoritativeTripSnapshot: async (trip, members, guard) => {
+      guard?.();
+      await db.saveTrip(trip);
+      guard?.();
+      return 'applied';
+    },
+    applyAuthoritativeExpenseSnapshot: async (expense, splits, guard) => {
+      guard?.();
+      await db.saveExpense(expense);
+      guard?.();
+      return 'applied';
+    },
     enqueueSync: async row => {
       const item = {
         ...row,
@@ -23,6 +35,9 @@ function fixture(realExpenses = false) {
       return item;
     },
     resetStaleSyncingOperations: async () => {},
+    getConflictSyncQueue: async () =>
+      [...items.values()].filter(row => row.status === 'CONFLICT'),
+    updateExpense: async () => {},
     getPendingSyncQueue: async () =>
       [...items.values()].filter(row =>
         ['PENDING', 'FAILED'].includes(row.status),
@@ -31,14 +46,17 @@ function fixture(realExpenses = false) {
       Object.assign(items.get(id), patch),
     removeSyncQueueItem: async id => items.delete(id),
     getCanonicalTripId: async id => id,
+    getSyncMetadata: async () => null,
+    getExpenseById: async () => null,
   };
   async function send(url, body, config) {
     calls.push({ url, body, key: config?.headers?.['Idempotency-Key'] });
     const reply = replies.shift();
     if (reply instanceof Error) throw reply;
-    return reply;
+    return typeof reply === 'function' ? reply(calls.at(-1)) : reply;
   }
   const client = {
+    get: (url, config) => send(url, undefined, config),
     post: send,
     patch: send,
     delete: (url, config) => send(url, undefined, config),
@@ -47,12 +65,17 @@ function fixture(realExpenses = false) {
   const cache = {
     'db/sessionEpoch': {
       getSessionEpoch: () => session.epoch,
+      assertSessionEpoch: epoch => {
+        if (epoch !== session.epoch) throw Error('Offline account changed');
+      },
+      onSyncAccountChange: () => () => {},
       hasSyncAccount: () => session.active,
+      getSyncAccountId: () => (session.active ? 'me' : null),
     },
     'hooks/@tanstack/react-query': { useQuery: options => options },
     'stores/auth.store': {
       useAuthStore: Object.assign(() => true, {
-        getState: () => ({ user: { _id: 'me' } }),
+        getState: () => ({ isAuthenticated: true, user: { _id: 'me' } }),
       }),
     },
 
@@ -75,7 +98,12 @@ function fixture(realExpenses = false) {
       },
     },
     'providers/QueryProvider': {
-      queryClient: { invalidateQueries() {}, setQueryData() {} },
+      queryClient: {
+        invalidateQueries() {},
+        setQueryData() {},
+        cancelQueries: async () => {},
+        setQueriesData() {},
+      },
     },
     'hooks/queryKeys': {
       queryKeys: {
@@ -88,6 +116,7 @@ function fixture(realExpenses = false) {
       expenseRepository: { confirmServerExpense: async () => {} },
     },
   };
+  if (realConflicts) delete cache['sync/conflictResolver'];
   if (realExpenses) {
     delete cache['repositories/expense.repository'];
     cache['repositories/@tripsplit/domain'] = {};
@@ -203,6 +232,13 @@ test('create timeout and missing server ID retain the original operation until c
     title: 'Taxi',
     amountLocal: 5,
     tripId: 't',
+    stopId: '65f000000000000000000777',
+    currency: 'INR',
+    expectedStopRate: {
+      localCurrency: 'INR',
+      baseCurrency: 'INR',
+      exchangeRate: 1,
+    },
   };
   await queue.enqueue(
     id,
@@ -215,7 +251,19 @@ test('create timeout and missing server ID retain the original operation until c
   replies.push(
     timeout(),
     { data: {} },
-    { data: { expense: { _id: 'server' } } },
+    {
+      success: true,
+      data: {
+        expense: {
+          _id: 'server',
+          amountLocal: 5,
+          amountBase: 5,
+          localCurrency: 'INR',
+          baseCurrency: 'INR',
+          exchangeRateUsed: 1,
+        },
+      },
+    },
   );
   await assert.rejects(api.create(body));
   assert.equal((await engine.pushPendingChanges(true)).pushedCount, 0);
@@ -224,6 +272,163 @@ test('create timeout and missing server ID retain the original operation until c
   assert.equal(calls[0].key, id);
   assert.deepEqual(calls[1], calls[0]);
   assert.deepEqual(calls[2], calls[0]);
+  assert.equal(items.size, 0);
+});
+
+test('reviewed unresolved stop and legacy foreign receipt remain manual conflicts without dispatch', async () => {
+  const { calls, queue, engine, items, db } = fixture();
+  const stop = '65f000000000000000000777';
+  const base = {
+    tripId: 't',
+    title: 'Synthetic fare',
+    amountLocal: 20000,
+    currency: 'IDR',
+  };
+  await queue.enqueue(
+    id,
+    'expense',
+    'x',
+    'CREATE',
+    {
+      ...base,
+      stopId: 'stop_unresolved',
+      expectedStopRate: {
+        localCurrency: 'IDR',
+        baseCurrency: 'INR',
+        exchangeRate: 0.005,
+      },
+    },
+    't',
+  );
+  const oldId = 'd45641d2-5494-493b-aa76-333992a929e9';
+  db.getExpenseById = async () => ({
+    tripId: 't',
+    stopId: stop,
+    currency: 'IDR',
+    baseCurrency: 'INR',
+    exchangeRateUsed: 0.005,
+    amountMinor: 2000000,
+  });
+  await queue.enqueue(
+    oldId,
+    'expense',
+    'y',
+    'CREATE',
+    { ...base, stopId: stop, _queuedDirect: true },
+    't',
+  );
+  const outcome = await engine.pushPendingChanges(true);
+  assert.equal(outcome.conflicts, 2);
+  assert.equal(calls.length, 0);
+  for (const item of items.values()) {
+    assert.equal(item.status, 'CONFLICT');
+    assert.match(item.lastError, /^EXPENSE_RATE_REVIEW_REQUIRED:/);
+    assert.equal(await queue.retryConflict(item.id), false);
+  }
+});
+
+test('reviewed invalid-current 409 stays manual; rate adapter 503 keeps the same receipt for retry', async () => {
+  const { calls, queue, engine, replies, items } = fixture();
+  const proof = {
+    localCurrency: 'IDR',
+    baseCurrency: 'INR',
+    exchangeRate: 0.005,
+  };
+  const body = {
+    clientOperationId: id,
+    tripId: 't',
+    stopId: '65f000000000000000000777',
+    title: 'Fare',
+    amountLocal: 20000,
+    currency: 'IDR',
+    expectedStopRate: proof,
+  };
+  await queue.enqueue(
+    id,
+    'expense',
+    'x',
+    'CREATE',
+    { ...body, _queuedDirect: true },
+    't',
+  );
+  replies.push(
+    Object.assign(new Error('Rate service temporarily unavailable'), {
+      statusCode: 503,
+      code: 'EXPENSE_RATE_REVIEW_REQUIRED',
+    }),
+  );
+  const first = await engine.pushPendingChanges(true);
+  assert.equal(first.conflicts, 0);
+  assert.equal(items.get(id).status, 'FAILED');
+  replies.push(
+    Object.assign(new Error('Invalid current rate'), {
+      statusCode: 409,
+      code: 'INVALID_STOP_EXCHANGE_RATE',
+    }),
+  );
+  const second = await engine.pushPendingChanges(true);
+  assert.equal(second.conflicts, 1);
+  assert.equal(items.get(id).status, 'CONFLICT');
+  assert.match(items.get(id).lastError, /^EXPENSE_RATE_REVIEW_REQUIRED:/);
+  assert.deepEqual(calls[0], calls[1]);
+  assert.deepEqual(
+    JSON.parse(items.get(id).payloadJson).expectedStopRate,
+    proof,
+  );
+  assert.equal(await queue.retryConflict(id), false);
+});
+
+test('legacy exact same-currency receipt verifies live selected stop and replays unchanged, never manufactures proof', async () => {
+  const { calls, queue, engine, replies, items, db } = fixture();
+  const stopId = '65f000000000000000000777';
+  const body = {
+    clientOperationId: id,
+    tripId: 't',
+    stopId,
+    title: 'Synthetic fare',
+    amountLocal: 5,
+  };
+  db.getExpenseById = async () => ({
+    tripId: 't',
+    stopId,
+    currency: 'INR',
+    baseCurrency: 'INR',
+    exchangeRateUsed: 1,
+    amountMinor: 500,
+  });
+  await queue.enqueue(
+    id,
+    'expense',
+    'x',
+    'CREATE',
+    { ...body, _queuedDirect: true },
+    't',
+  );
+  replies.push(
+    {
+      success: true,
+      data: {
+        trip: {
+          _id: 't',
+          baseCurrency: 'INR',
+          stops: [
+            {
+              _id: stopId,
+              currency: 'INR',
+              currentExchangeRate: 1,
+            },
+          ],
+        },
+      },
+    },
+    { success: true, data: { expense: { _id: 'server' } } },
+  );
+  assert.equal((await engine.pushPendingChanges(true)).pushedCount, 1);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].url, '/trips/t');
+  assert.equal(calls[1].url, '/expenses');
+  assert.deepEqual(calls[1].body, body);
+  assert.equal(calls[1].key, id);
   assert.equal(items.size, 0);
 });
 
@@ -245,16 +450,145 @@ test('settlement confirmation retries the same claim and key after response loss
   assert.deepEqual(calls[1], calls[0]);
 });
 
+test('reviewed payer queue retains original UUID and exact review after lost response; missing review never posts', async () => {
+  const { calls, queue, engine, replies, items, db } = fixture();
+  const metadata = new Map();
+  db.getSyncMetadata = async key => metadata.get(key) ?? null;
+  db.setSyncMetadata = async (key, value) => metadata.set(key, value);
+  await queue.enqueue(id, 'settlement', 'tx', 'UPDATE', {
+    action: 'settle_single',
+    tripId: 'trip',
+    version: 4,
+    claimId: null,
+    currency: 'INR',
+    balance: 200,
+    paymentMethod: 'cash',
+    partialAmount: 70,
+  });
+  replies.push(timeout(), {
+    success: true,
+    data: {
+      transaction: {
+        _id: 'tx',
+        version: 5,
+        claimId: 'claim_new',
+        status: 'initiated',
+        amountBase: 200,
+        baseCurrency: 'INR',
+        claimedAmountBase: 70,
+      },
+    },
+  });
+  assert.equal((await engine.pushPendingChanges(true)).pushedCount, 0);
+  assert.equal(items.size, 1);
+  assert.equal((await engine.pushPendingChanges(true)).pushedCount, 1);
+  assert.equal(items.size, 0);
+  assert.deepEqual(calls[1], calls[0]);
+  assert.equal(calls[0].key, id);
+  assert.deepEqual(calls[0].body, {
+    paymentMethod: 'cash',
+    version: 4,
+    claimId: null,
+    partialAmount: 70,
+  });
+  await queue.enqueue(id, 'settlement', 'tx', 'UPDATE', {
+    action: 'settle_single',
+    tripId: 'trip',
+    partialAmount: 50,
+  });
+  assert.equal((await engine.pushPendingChanges(true)).conflicts, 1);
+  assert.equal(calls.length, 2);
+  assert.equal(items.get(id).status, 'CONFLICT');
+});
+
+test('SET-01 withdrawn or replaced claim stays a manual conflict and legacy missing identity never posts', async () => {
+  for (const activeClaim of [null, 'replacement']) {
+    const { calls, queue, engine, replies, items } = fixture();
+    await queue.enqueue(id, 'settlement', 'tx', 'UPDATE', {
+      action: 'confirm',
+      tripId: 'trip',
+      claimId: 'withdrawn',
+    });
+    let serverClaim = activeClaim;
+    replies.push(req => {
+      if (req.body.claimId !== serverClaim)
+        throw Object.assign(Error('Stale payment claim'), { statusCode: 409 });
+      serverClaim = null;
+      return { success: true };
+    });
+    const result = await engine.pushPendingChanges(true);
+    assert.equal(result.pushedCount, 0);
+    assert.equal(result.conflicts, 1);
+    assert.equal(items.get(id).status, 'CONFLICT');
+    assert.equal(serverClaim, activeClaim);
+    assert.equal(calls[0].body.claimId, 'withdrawn');
+  }
+  const { calls, queue, engine, items } = fixture();
+  await queue.enqueue(id, 'settlement', 'tx', 'UPDATE', {
+    action: 'confirm',
+    tripId: 'trip',
+  });
+  const result = await engine.pushPendingChanges(true);
+  assert.equal(result.conflicts, 1);
+  assert.equal(items.get(id).status, 'CONFLICT');
+  assert.equal(calls.length, 0);
+});
+
+test('SYNC-03 lost response after commit, engine restart and malformed ack preserve operation until one confirmed mutation', async () => {
+  const { calls, queue, engine, replies, items, load } = fixture();
+  await queue.enqueue(id, 'settlement', 'tx', 'UPDATE', {
+    action: 'confirm',
+    tripId: 'trip',
+    claimId: 'claim_123',
+  });
+  const committed = new Map();
+  let mutations = 0;
+  const fakeServer = mode => req => {
+    const previous = committed.get(req.key);
+    if (previous) assert.deepEqual(previous, req);
+    else {
+      mutations++;
+      committed.set(req.key, req);
+    }
+    if (mode === 'lost') throw timeout();
+    if (mode === 'malformed') return { success: false };
+    return { success: true };
+  };
+  replies.push(fakeServer('lost'));
+  assert.equal((await engine.pushPendingChanges(true)).pushedCount, 0);
+  // Simulate storage serialization across process restart; use a fresh engine.
+  const stored = JSON.parse(JSON.stringify(items.get(id)));
+  items.clear();
+  items.set(stored.id, stored);
+  const restarted = new (load('sync/syncEngine').SyncEngine)();
+  replies.push(fakeServer('malformed'));
+  assert.equal((await restarted.pushPendingChanges(true)).pushedCount, 0);
+  assert.equal(items.get(id).status, 'FAILED');
+  replies.push(fakeServer('ok'));
+  assert.equal((await restarted.pushPendingChanges(true)).pushedCount, 1);
+  assert.equal(items.size, 0);
+  assert.equal(mutations, 1);
+  assert.deepEqual(calls[0], calls[1]);
+  assert.deepEqual(calls[0], calls[2]);
+});
+
 test('a revert never initiates payment and unknown actions never post', async () => {
   const { calls, queue, engine, replies, items } = fixture();
   await queue.enqueue(id, 'settlement', 'tx', 'DELETE', {
     tripId: 'trip',
     reason: 'Withdrawn',
+    claimId: 'claim-reviewed',
+    version: 2,
   });
-  replies.push({ success: true });
+  replies.push({ success: true, data: { closedClaimId: 'claim-reviewed' } });
   await engine.pushPendingChanges(true);
   assert.equal(calls[0].url, '/settlements/trip/trip/transactions/tx/revert');
   assert.equal(calls[0].key, id);
+  assert.deepEqual(calls[0].body, {
+    claimId: 'claim-reviewed',
+    version: 2,
+    reason: 'Withdrawn',
+  });
   await queue.enqueue(id, 'settlement', 'tx', 'UPDATE', {
     action: 'unknown',
     tripId: 'trip',
@@ -262,6 +596,46 @@ test('a revert never initiates payment and unknown actions never post', async ()
   await engine.pushPendingChanges(true);
   assert.equal(calls.length, 1);
   assert.equal(items.size, 1);
+});
+
+test('reviewed queued revert keeps same UUID and exact claim/version until committed match; old entries never post', async () => {
+  const { calls, queue, engine, replies, items } = fixture();
+  await queue.enqueue(id, 'settlement', 'tx', 'DELETE', { tripId: 'trip' });
+  assert.equal((await engine.pushPendingChanges(true)).conflicts, 1);
+  assert.equal(items.get(id).status, 'CONFLICT');
+  assert.equal(calls.length, 0);
+  const valid = '91f592b3-497b-4a9c-8694-4ebcc61ec091';
+  await queue.enqueue(valid, 'settlement', 'tx', 'UPDATE', {
+    action: 'revert',
+    tripId: 'trip',
+    claimId: 'claim-a',
+    version: 7,
+  });
+  replies.push(
+    timeout(),
+    { success: true, data: { closedClaimId: 'replacement' } },
+    { success: true, data: { closedClaimId: 'claim-a' } },
+  );
+  assert.equal((await engine.pushPendingChanges(true)).pushedCount, 0);
+  assert.equal(items.get(valid).status, 'PENDING');
+  assert.equal((await engine.pushPendingChanges(true)).pushedCount, 0);
+  assert.equal(items.get(valid).status, 'FAILED');
+  assert.equal((await engine.pushPendingChanges(true)).pushedCount, 1);
+  assert.equal(items.has(valid), false);
+  assert.equal(items.get(id).status, 'CONFLICT');
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[0], calls[1]);
+  assert.deepEqual(calls[1], calls[2]);
+  assert.deepEqual(calls[0].body, { claimId: 'claim-a', version: 7 });
+  assert.equal(calls[0].key, valid);
+  await queue.enqueue('old-non-uuid', 'settlement', 'tx', 'UPDATE', {
+    action: 'confirm',
+    tripId: 'trip',
+    claimId: 'x',
+  });
+  assert.equal((await engine.pushPendingChanges(true)).conflicts, 1);
+  assert.equal(items.get('old-non-uuid').status, 'CONFLICT');
+  assert.equal(calls.length, 3);
 });
 
 test('unbound accounts skip storage scans and all network work', async () => {
@@ -488,7 +862,8 @@ for (const [currency, major, minor] of [
   ['INR', 12.34, 1234],
 ]) {
   test(
-    'IMP-17 repeats pull and pushes minor-only amount for ' + currency,
+    'IMP-17 repeats pull and retains unreviewed minor-only draft for ' +
+      currency,
     async () => {
       const { engine, db, calls, replies, queue } = fixture();
       const records = new Map();
@@ -502,14 +877,31 @@ for (const [currency, major, minor] of [
       };
       for (let i = 0; i < 2; i++) {
         replies.push({
+          success: true,
           data: {
-            serverTimestamp: '2026-12-01T00:00:00Z',
+            serverTimestamp: '2026-12-01T00:00:00.000Z',
             trips: [
               {
                 _id: 't',
+                title: 'Synthetic trip',
+                status: 'active',
+                startDate: '2026-12-01',
+                endDate: '2026-12-01',
+                updatedAt: '2026-12-01T00:00:00.000Z',
                 baseCurrency: currency,
                 totalBudget: major,
                 totalSpentBase: major,
+                members: [
+                  {
+                    userId: 'me',
+                    displayName: 'Synthetic self',
+                    role: 'owner',
+                    isActive: true,
+                    totalPaidBase: major,
+                    totalOwesBase: major,
+                  },
+                ],
+                memberCount: 1,
               },
             ],
             expenses: [
@@ -520,8 +912,33 @@ for (const [currency, major, minor] of [
                 localCurrency: currency,
                 amountBase: 1.234,
                 baseCurrency: 'KWD',
+                title: 'Synthetic expense',
+                category: 'other',
+                stopId: 's',
+                date: '2026-12-01',
+                createdAt: '2026-12-01',
+                updatedAt: '2026-12-01T00:00:00.000Z',
+                exchangeRateUsed: 1,
+                paidBy: 'me',
+                paidByName: 'Synthetic self',
+                splitMethod: 'personal',
+                isSettled: true,
+                isArchived: false,
+                splits: [
+                  {
+                    userId: 'me',
+                    displayName: 'Synthetic self',
+                    amountLocal: major,
+                    amountBase: 1.234,
+                    isPaid: true,
+                  },
+                ],
               },
             ],
+            settlements: [],
+            revokedTripIds: [],
+            hasMore: false,
+            nextCursor: null,
           },
         });
         const result = await engine.pullRemoteChanges();
@@ -540,9 +957,15 @@ for (const [currency, major, minor] of [
         { amountMinor: minor, currency, tripId: 't', title: 'Fare' },
         't',
       );
-      replies.push({ data: { expense: { _id: 'server' } } });
-      assert.equal((await engine.pushPendingChanges(true)).pushedCount, 1);
-      assert.equal(calls.at(-1).body.amountLocal, major);
+      const before = calls.length;
+      const result = await engine.pushPendingChanges(true);
+      assert.equal(result.pushedCount, 0);
+      assert.equal(result.conflicts, 1);
+      assert.equal(calls.length, before);
+      const conflict = (await queue.getConflicts())[0];
+      assert.equal(conflict.clientOperationId, id);
+      assert.match(conflict.lastError, /^EXPENSE_RATE_REVIEW_REQUIRED:/);
+      assert.equal(JSON.parse(conflict.payloadJson).amountMinor, minor);
     },
   );
 }
@@ -629,10 +1052,12 @@ test('IMP-08 covers every local trip, limits only recent rows and rejects partia
   assert.equal(result.recentExpenses[0].amountBase, 51);
   assert.deepEqual(result.localCoverage, { trips: 51, lastSync });
   assert.equal(result.balances, null);
+  load('hooks/useDashboard').clearOfflineDashboardSnapshotCache();
   repo.getDashboardExpenses = async () => {
     throw Error('read failed');
   };
   await assert.rejects(fetch(), /read failed/);
+  load('hooks/useDashboard').clearOfflineDashboardSnapshotCache();
   repo.getDashboardExpenses = async () => {
     session.epoch++;
     return [];
@@ -698,6 +1123,7 @@ test('dashboard repository uses synced and pending shares, excluding other membe
   const repo = load('repositories/expense.repository').expenseRepository;
   const base = {
     paidBy: 'other',
+    tripId: 'trip',
     currency: 'USD',
     baseCurrency: 'USD',
     amountBaseMinor: 50,
@@ -710,12 +1136,24 @@ test('dashboard repository uses synced and pending shares, excluding other membe
     {
       ...base,
       id: 'synced',
-      rawJson: JSON.stringify({ splits: [{ userId: 'me', isPaid: false }] }),
+      rawJson: JSON.stringify({
+        _id: 'synced',
+        tripId: 'trip',
+        localCurrency: 'USD',
+        baseCurrency: 'USD',
+        splits: [{ userId: 'me', isPaid: false }],
+      }),
     },
     {
       ...base,
       id: 'excluded',
-      rawJson: JSON.stringify({ splits: [{ userId: 'other' }] }),
+      rawJson: JSON.stringify({
+        _id: 'excluded',
+        tripId: 'trip',
+        localCurrency: 'USD',
+        baseCurrency: 'USD',
+        splits: [{ userId: 'other' }],
+      }),
     },
     { ...base, id: 'draft', syncStatus: 'PENDING' },
   ];
@@ -850,12 +1288,21 @@ test('IMP-17 restores server precision and groups missing FX by source currency 
     baseCurrency: 'KWD',
   };
   db.getExpenses = async () => [
-    { ...base, id: 'local', rawJson: JSON.stringify(source) },
+    {
+      ...base,
+      id: 'local',
+      rawJson: JSON.stringify({ ...source, _id: 'local', tripId: 't' }),
+    },
     {
       ...base,
       id: 'converted',
       amountBaseMinor: 123,
-      rawJson: JSON.stringify({ ...source, amountBase: 1.234 }),
+      rawJson: JSON.stringify({
+        ...source,
+        _id: 'converted',
+        tripId: 't',
+        amountBase: 1.234,
+      }),
     },
     {
       ...base,
@@ -876,4 +1323,169 @@ test('IMP-17 restores server precision and groups missing FX by source currency 
   assert.equal(result.quickStats.totalSpentBase, undefined);
   assert.equal((await fetch('JPY')).quickStats.totalExpenses, 1);
   assert.equal((await fetch('KWD')).quickStats.totalExpenses, 2);
+});
+
+test('IMP-17 verified synced snapshot repairs read-only offline expense values, never pending or mismatched source', async () => {
+  const { load, db } = fixture(true);
+  const repo = load('repositories/expense.repository').expenseRepository;
+  const fixtures = [
+    ['JPY', 1500, 150000],
+    ['KWD', 1.234, 123],
+    ['INR', 12.34, 1200],
+  ];
+  for (const [currency, amount, oldMinor] of fixtures) {
+    const local = {
+      id: 'x',
+      tripId: 't',
+      currency,
+      baseCurrency: currency,
+      amountMinor: oldMinor,
+      amountBaseMinor: oldMinor,
+      syncStatus: 'SYNCED',
+      date: '2026-12-18',
+      rawJson: JSON.stringify({
+        _id: 'x',
+        tripId: 't',
+        localCurrency: currency,
+        baseCurrency: currency,
+        amountLocal: amount,
+        amountBase: amount,
+      }),
+    };
+    db.getExpenses = async () => [local];
+    db.getExpenseSplits = async () => [];
+    const [synced] = await repo.getTripExpenses('t');
+    assert.equal(synced.amountLocal, amount);
+    assert.equal(synced.amountBase, amount);
+    const expected =
+      local.amountMinor /
+      (currency === 'JPY' ? 1 : currency === 'KWD' ? 1000 : 100);
+    local.syncStatus = 'PENDING';
+    assert.equal((await repo.getTripExpenses('t'))[0].amountLocal, expected);
+    local.syncStatus = 'SYNCED';
+    local.rawJson = JSON.stringify({
+      _id: 'other',
+      tripId: 't',
+      localCurrency: currency,
+      amountLocal: amount,
+    });
+    assert.equal((await repo.getTripExpenses('t'))[0].amountLocal, expected);
+    local.rawJson = JSON.stringify({
+      _id: 'x',
+      tripId: 't',
+      localCurrency: 'USD',
+      amountLocal: amount,
+    });
+    assert.equal((await repo.getTripExpenses('t'))[0].amountLocal, expected);
+    assert.equal(local.amountMinor, oldMinor);
+  }
+});
+
+test('IMP-17 compares actual currency exponents and retains pending drafts across old or conflicting pull', async () => {
+  for (const [currency, major, minor] of [
+    ['JPY', 1500, 1500],
+    ['KWD', 1.234, 1234],
+    ['INR', 12.34, 1234],
+  ]) {
+    const { load, db, queue, engine, replies, items } = fixture(false, true);
+    const local = {
+      id: 'x',
+      tripId: 't',
+      currency,
+      baseCurrency: currency,
+      amountMinor: minor,
+      amountBaseMinor: minor,
+      syncStatus: 'PENDING',
+      updatedAt: '2026-12-18T12:00:00.000Z',
+      title: 'Unsynced local edit',
+    };
+    db.getSyncMetadata = async () => null;
+    db.setSyncMetadata = async () => {};
+    db.getExpenseById = async key => (key === 'x' ? local : null);
+    db.saveExpense = async () =>
+      assert.fail('unsynced expense must not be overwritten');
+    db.updateExpense = async (key, patch) => {
+      assert.equal(key, 'x');
+      Object.assign(local, patch);
+    };
+    await queue.enqueue(
+      id,
+      'expense',
+      'x',
+      'UPDATE',
+      { amountLocal: major, currency, tripId: 't' },
+      't',
+    );
+    const page = expense => {
+      const row = {
+        _id: 'x',
+        tripId: 't',
+        stopId: 's',
+        title: 'Synthetic expense',
+        category: 'other',
+        amountLocal: major,
+        localCurrency: currency,
+        amountBase: major,
+        baseCurrency: currency,
+        updatedAt: '2026-12-18T13:00:00.000Z',
+        createdAt: '2026-12-18T10:00:00.000Z',
+        date: '2026-12-18',
+        exchangeRateUsed: 1,
+        paidBy: 'me',
+        paidByName: 'Synthetic self',
+        splitMethod: 'personal',
+        isSettled: true,
+        isArchived: false,
+        ...expense,
+      };
+      return {
+        success: true,
+        data: {
+          serverTimestamp: '2026-12-19T00:00:00.000Z',
+          trips: [],
+          expenses: [
+            {
+              ...row,
+              splits: [
+                {
+                  userId: 'me',
+                  displayName: 'Synthetic self',
+                  amountLocal: row.amountLocal,
+                  amountBase: row.amountBase,
+                  isPaid: true,
+                },
+              ],
+            },
+          ],
+          settlements: [],
+          revokedTripIds: [],
+          hasMore: false,
+          nextCursor: null,
+        },
+      };
+    };
+    replies.push(
+      page({}),
+      page({ amountLocal: major + 1, updatedAt: '2026-12-18T11:00:00.000Z' }),
+      page({
+        amountLocal: major + 1,
+        localCurrency: 'ZZZ',
+        amountBase: undefined,
+        baseCurrency: undefined,
+      }),
+      page({ amountLocal: major + 1 }),
+    );
+    for (let i = 0; i < 3; i++) {
+      const result = await engine.pullRemoteChanges();
+      if (i === 2) assert.match(result.errors[0], /split snapshot unavailable/);
+      else assert.deepEqual(result.errors, []);
+      assert.equal(local.syncStatus, 'PENDING');
+      assert.equal(items.get(id).status, 'PENDING');
+    }
+    assert.deepEqual((await engine.pullRemoteChanges()).errors, []);
+    assert.equal(local.syncStatus, 'CONFLICT');
+    assert.equal(items.get(id).status, 'CONFLICT');
+    assert.equal(local.amountMinor, minor);
+    assert.equal(local.title, 'Unsynced local edit');
+  }
 });

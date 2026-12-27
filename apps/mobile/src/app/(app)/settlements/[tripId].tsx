@@ -1,3 +1,4 @@
+import { LocalSettlementPreview } from '../../../components/trips/LocalSettlementPreview';
 // app/(app)/settlements.tsx
 import React, { useState, useMemo, useCallback } from 'react';
 import {
@@ -49,6 +50,23 @@ import { haptics } from '../../../utils/haptics';
 import { openUPIApp } from '../../../utils/upi';
 import { settlementsApi } from '../../../services/api/settlements.api';
 import { showToast } from '../../../utils/toast';
+import {
+  isOutstandingSettlement,
+  canRevertSettlement,
+  reviewedRevertTransaction,
+  reviewedPayerTransaction,
+  isVerifiedSettlementSnapshot,
+  type SettlementPayerReview,
+  matchesSettlementParticipant,
+  settlementIdentity,
+} from '../../../utils/settlementState';
+import { getSessionEpoch, onSyncAccountChange } from '../../../db/sessionEpoch';
+import {
+  isCurrentPaymentHandoff,
+  readLiveSettlementPaymentLink,
+  reviewPaymentLinkTransaction,
+} from '../../../services/liveSettlementPaymentLink';
+import { exactMinorV1 } from '../../../utils/money/exactExpenseV1';
 import type { Theme } from '../../../theme';
 
 const CATEGORY_ICONS: Record<string, string> = {
@@ -66,7 +84,7 @@ export default function SettlementScreen() {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const { tripId } = useLocalSearchParams<{ tripId: string }>();
-  const { user, firebaseUser } = useAuthStore();
+  const { user } = useAuthStore();
   const { subscribeToTrip, unsubscribeFromTrip } = useSocket();
 
   const isDesktop = width >= 860;
@@ -75,23 +93,48 @@ export default function SettlementScreen() {
     [theme, isDesktop],
   );
 
-  React.useEffect(() => {
-    if (tripId) {
-      subscribeToTrip(tripId);
-      return () => unsubscribeFromTrip(tripId);
-    }
-  }, [tripId, subscribeToTrip, unsubscribeFromTrip]);
-
   // Queries
-  const { data: trip } = useTrip(tripId);
-  const { data: summaryData, refetch: refetchSummary } = useTripSummary(tripId);
+  const {
+    data: trip,
+    isError: tripError,
+    isPlaceholderData: tripPlaceholder,
+  } = useTrip(tripId);
+  const roomMember = trip?.members?.find(
+    (member: { isActive?: boolean; userId: string; joinedAt?: string }) =>
+      member.isActive === true &&
+      [user?._id, user?.firebaseUid, (user as any)?.id].includes(member.userId),
+  );
+  const roomId =
+    !tripError && !tripPlaceholder && roomMember ? trip?._id : undefined;
+  const roomProof = React.useRef(trip);
+  roomProof.current = trip;
+  React.useEffect(() => {
+    if (!roomId || !roomProof.current) return;
+    subscribeToTrip(roomId, roomProof.current, tripId);
+    return () => unsubscribeFromTrip(roomId);
+  }, [
+    tripId,
+    roomId,
+    roomMember?.joinedAt,
+    user?._id,
+    subscribeToTrip,
+    unsubscribeFromTrip,
+  ]);
+  const {
+    data: summaryData,
+    isError: summaryError,
+    refetch: refetchSummary,
+  } = useTripSummary(tripId);
   const {
     data: settlementData,
     isLoading,
     isError: settlementError,
     isFetching: settlementFetching,
+    isPlaceholderData: settlementPlaceholder,
+    fetchStatus: settlementFetchStatus,
     refetch: refetchSettlement,
   } = useSettlement(tripId);
+  const actionTripId = settlementData?.canonicalTripId || tripId;
   const {
     data: expensesData,
     refetch: refetchExpenses,
@@ -127,8 +170,23 @@ export default function SettlementScreen() {
     id: string;
     recipient: string;
     balance: number;
+    currency: string;
+    exponent: number;
+    from: string;
+    to: string;
+    review: SettlementPayerReview;
+    epoch: number;
+    receiptLocked: boolean;
   } | null>(null);
   const [paymentAmount, setPaymentAmount] = useState('');
+  const paymentClaimRef = React.useRef(paymentClaim);
+  paymentClaimRef.current = paymentClaim;
+  const payerReviewRequest = React.useRef(0);
+  const closePaymentClaim = () => {
+    if (activeAction === 'mark_paid') return;
+    paymentClaimRef.current = null;
+    setPaymentClaim(null);
+  };
 
   // Premium Notice / Confirmation Modal
   const [noticeModal, setNoticeModal] = useState<{
@@ -143,12 +201,33 @@ export default function SettlementScreen() {
     onSecondary?: () => void;
   } | null>(null);
 
+  const paymentLinkRequest = React.useRef(0);
+  const currentPaymentTrip = React.useRef(actionTripId);
+  currentPaymentTrip.current = actionTripId;
+  React.useEffect(() => {
+    const unsubscribe = onSyncAccountChange(() => {
+      paymentLinkRequest.current++;
+      setActiveTxnId(null);
+      setNoticeModal(previous => (previous?.type === 'upi' ? null : previous));
+      setActiveAction(previous => (previous === 'pay' ? null : previous));
+    });
+    return () => {
+      paymentLinkRequest.current++;
+      unsubscribe();
+    };
+  }, []);
+
   const {
     data: historyData,
     isLoading: isLoadingHistory,
     isError: historyError,
     refetch: retryHistory,
-  } = useSettlementHistory(tripId, { enabled: showHistory });
+  } = useSettlementHistory(actionTripId, {
+    enabled:
+      showHistory &&
+      !!settlementData?.canonicalTripId &&
+      settlementData?.settlement?.localPreview !== true,
+  });
   const settlementHistory = useMemo(() => {
     if (Array.isArray(historyData)) return historyData;
     if (Array.isArray((historyData as any)?.data))
@@ -186,78 +265,51 @@ export default function SettlementScreen() {
     () => (expensesData?.pages || []).flatMap((page: any) => page.expenses),
     [expensesData],
   );
-  const summaryMembers = summaryData?.summary?.members || [];
+  const summaryMembers =
+    summaryError || summaryData?.offlineSnapshot
+      ? []
+      : summaryData?.members || [];
   const baseCurrency = settlement?.baseCurrency || trip?.baseCurrency || 'INR';
 
   // Identity resolution
   const currentUids = useMemo(
     () =>
       new Set(
-        [
-          user?.firebaseUid,
-          user?._id,
-          (user as any)?.uid,
-          (user as any)?.id,
-          firebaseUser?.uid,
-        ]
+        [user?.firebaseUid, user?._id, (user as any)?.uid, (user as any)?.id]
           .filter(Boolean)
           .map(id => String(id).trim()),
       ),
-    [user, firebaseUser],
+    [user],
   );
 
-  const currentDisplayName = user?.displayName?.trim().toLowerCase() || '';
-
-  const getParticipantId = (p: any): string => {
-    if (!p) return '';
-    if (typeof p === 'string') return p.trim();
-    return String(
-      p.firebaseUid || p.userId || p._id || p.uid || p.id || '',
-    ).trim();
-  };
+  const getParticipantId = (p: unknown): string => settlementIdentity(p) || '';
 
   const isToMe = useCallback(
-    (t: any): boolean => {
-      const toId = getParticipantId(t.to);
-      if (toId && currentUids.has(toId)) return true;
-      if (
-        t.toName &&
-        currentDisplayName &&
-        String(t.toName).trim().toLowerCase() === currentDisplayName
-      ) {
-        return true;
-      }
-      return false;
-    },
-    [currentUids, currentDisplayName],
+    (t: any) => matchesSettlementParticipant(t.to, currentUids),
+    [currentUids],
   );
-
   const isFromMe = useCallback(
-    (t: any): boolean => {
-      const fromId = getParticipantId(t.from);
-      if (fromId && currentUids.has(fromId)) return true;
-      if (
-        t.fromName &&
-        currentDisplayName &&
-        String(t.fromName).trim().toLowerCase() === currentDisplayName
-      ) {
-        return true;
-      }
-      return false;
-    },
-    [currentUids, currentDisplayName],
+    (t: any) => matchesSettlementParticipant(t.from, currentUids),
+    [currentUids],
   );
 
   const youPay = useMemo(
-    () => transactions.filter((t: any) => isFromMe(t)),
+    () =>
+      transactions.filter(
+        (t: any) => isOutstandingSettlement(t) && isFromMe(t),
+      ),
     [transactions, isFromMe],
   );
   const youReceive = useMemo(
-    () => transactions.filter((t: any) => isToMe(t)),
+    () =>
+      transactions.filter((t: any) => isOutstandingSettlement(t) && isToMe(t)),
     [transactions, isToMe],
   );
   const others = useMemo(
-    () => transactions.filter((t: any) => !isFromMe(t) && !isToMe(t)),
+    () =>
+      transactions.filter(
+        (t: any) => isOutstandingSettlement(t) && !isFromMe(t) && !isToMe(t),
+      ),
     [transactions, isFromMe, isToMe],
   );
 
@@ -270,15 +322,19 @@ export default function SettlementScreen() {
     [youReceive],
   );
   const netBalance = totalYouReceive - totalYouPay;
+  const hasPersonalOutstanding = youPay.length > 0 || youReceive.length > 0;
+  const completedTransfers = transactions.filter(
+    (t: any) => t.status === 'confirmed',
+  );
 
   const isTripAdmin = useMemo(() => {
     if (!trip || !currentUids.size) return false;
     const currentMember = trip.members?.find((m: any) =>
-      currentUids.has(getParticipantId(m.userId)),
+      matchesSettlementParticipant(m.userId, currentUids),
     );
     return (
       currentMember?.role === 'admin' ||
-      currentUids.has(getParticipantId(trip.createdBy))
+      matchesSettlementParticipant(trip.createdBy, currentUids)
     );
   }, [trip, currentUids]);
 
@@ -349,41 +405,93 @@ export default function SettlementScreen() {
   };
 
   const handlePay = (txnId: string) => {
+    const txn = transactions.find((t: any) => t._id === txnId);
+    const epoch = getSessionEpoch();
+    const review = reviewPaymentLinkTransaction(txn);
+    if (isCurrentPaymentHandoff(epoch) && txn && isFromMe(txn) && !review) {
+      showToast.info(
+        'UPI unavailable',
+        'Only reviewed pending or rejected INR payments have a UPI link.',
+      );
+      return;
+    }
+    if (
+      !isCurrentPaymentHandoff(epoch) ||
+      !txn ||
+      !isFromMe(txn) ||
+      !review ||
+      settlementError ||
+      settlementFetching ||
+      settlementPlaceholder ||
+      settlementData?.canonicalTripId !== actionTripId ||
+      !isVerifiedSettlementSnapshot(settlement, actionTripId)
+    )
+      return;
+    const request = ++paymentLinkRequest.current;
+    const current = () =>
+      isCurrentPaymentHandoff(epoch) &&
+      request === paymentLinkRequest.current &&
+      currentPaymentTrip.current === actionTripId;
     setActiveTxnId(txnId);
     setActiveAction('pay');
     haptics.selection();
     getPaymentLink(
-      { tripId, transactionId: txnId },
+      { tripId: actionTripId, transactionId: txnId, review },
       {
         onSettled: () => {
+          if (!current()) return;
           setActiveTxnId(null);
           setActiveAction(null);
         },
         onSuccess: (data: any) => {
-          if (data?.upiDeepLink) {
-            setNoticeModal({
-              visible: true,
-              type: 'upi',
-              title: 'Open UPI App',
-              message:
-                'Open your UPI app. This does not record or confirm a payment. Return here to report it only after paying.',
-              primaryActionText: 'Pay via UPI',
-              secondaryActionText: 'Cancel',
-              onPrimary: () => {
-                setNoticeModal(null);
-                void openUPIApp(data.upiDeepLink).then(opened => {
-                  if (!opened)
+          if (!current() || !data?.upiDeepLink) return;
+          let consumed = false;
+          setNoticeModal({
+            visible: true,
+            type: 'upi',
+            title: 'Open UPI App',
+            message:
+              'Open your UPI app. This does not record or confirm a payment. Return here to report it only after paying.',
+            primaryActionText: 'Pay via UPI',
+            secondaryActionText: 'Cancel',
+            onPrimary: () => {
+              if (!current() || consumed) return;
+              consumed = true;
+              setNoticeModal(null);
+              // Re-authorize the same link immediately before handoff. If the
+              // account, membership or reviewed payment changed, never open it.
+              void readLiveSettlementPaymentLink(
+                actionTripId,
+                txnId,
+                review,
+                epoch,
+                data.upiDeepLink,
+              )
+                .then(async fresh => {
+                  if (!current()) return;
+                  const opened = await openUPIApp(fresh.upiDeepLink);
+                  if (current() && !opened)
                     showToast.info(
                       'UPI unavailable',
                       'Pay outside Wakeru, then return to report it.',
                     );
+                })
+                .catch(() => {
+                  if (current())
+                    showToast.info(
+                      'Review payment again',
+                      'The payment link could not be reverified.',
+                    );
                 });
-              },
-              onSecondary: () => setNoticeModal(null),
-            });
-          }
+            },
+            onSecondary: () => {
+              consumed = true;
+              if (current()) setNoticeModal(null);
+            },
+          });
         },
         onError: () => {
+          if (!current()) return;
           setNoticeModal({
             visible: true,
             type: 'warning',
@@ -391,54 +499,167 @@ export default function SettlementScreen() {
             message:
               'The payment link could not be opened. Pay outside Wakeru, then return and report the payment only after you have paid.',
             primaryActionText: 'Understood',
-            onPrimary: () => setNoticeModal(null),
+            onPrimary: () => {
+              if (current()) setNoticeModal(null);
+            },
           });
         },
       },
     );
   };
 
-  const handleMarkPaid = (txnId: string) => {
-    const targetTxn = (transactions || []).find(
+  const handleMarkPaid = async (txnId: string) => {
+    const targetTxn = transactions.find(
       (t: any) => String(t._id) === String(txnId),
     );
-    if (!targetTxn) return;
-    setPaymentAmount('');
-    setPaymentClaim({
-      id: txnId,
-      recipient: targetTxn.toName || 'Recipient',
-      balance: targetTxn.amountBase,
-    });
+    const target = reviewedPayerTransaction(targetTxn);
+    if (
+      !target ||
+      !isFromMe(targetTxn) ||
+      settlementError ||
+      settlementFetching ||
+      settlementPlaceholder ||
+      settlementData?.canonicalTripId !== actionTripId ||
+      !isVerifiedSettlementSnapshot(settlement, actionTripId)
+    ) {
+      showToast.info(
+        'Refresh required',
+        'Review the current outstanding payment and version before reporting it.',
+      );
+      return;
+    }
+    const epoch = getSessionEpoch();
+    const request = ++payerReviewRequest.current;
+    try {
+      const prior = await settlementsApi.readSinglePaymentReview(
+        actionTripId,
+        target.id,
+        target.review,
+      );
+      if (epoch !== getSessionEpoch() || request !== payerReviewRequest.current)
+        return;
+      setPaymentAmount(
+        prior?.partialAmount == null ? '' : String(prior.partialAmount),
+      );
+      setPaymentClaim({
+        id: target.id,
+        recipient: targetTxn.toName || 'Recipient',
+        balance: target.balance,
+        currency: target.currency,
+        exponent: target.exponent,
+        from: target.from,
+        to: target.to,
+        review: target.review,
+        epoch,
+        receiptLocked: !!prior,
+      });
+    } catch {
+      if (epoch === getSessionEpoch())
+        showToast.info(
+          'Review required',
+          'Cannot recover the exact previous payment review. Refresh before reporting another payment.',
+        );
+    }
   };
 
-  const submitPaymentClaim = () => {
-    if (!paymentClaim || activeAction === 'mark_paid') return;
+  const submitPaymentClaim = async () => {
+    const claim = paymentClaim;
+    if (
+      !claim ||
+      activeAction === 'mark_paid' ||
+      claim.epoch !== getSessionEpoch()
+    )
+      return;
     const enteredAmount = paymentAmount.trim();
     const partialAmount = enteredAmount ? Number(enteredAmount) : undefined;
     if (
       partialAmount !== undefined &&
       (!/^\d+(?:\.\d+)?$/.test(enteredAmount) ||
-        !Number.isFinite(partialAmount) ||
+        exactMinorV1(partialAmount, claim.exponent) === null ||
         partialAmount <= 0 ||
-        partialAmount > paymentClaim.balance)
+        partialAmount > claim.balance)
     ) {
       showToast.info(
         'Invalid payment amount',
-        'Enter a positive amount up to the outstanding balance.',
+        `Enter a positive ${claim.currency} amount up to the reviewed balance, with at most ${claim.exponent} decimals.`,
       );
       return;
     }
-    setActiveTxnId(paymentClaim.id);
+    setActiveTxnId(claim.id);
     setActiveAction('mark_paid');
     haptics.selection();
+    // First dispatch must review fresh authoritative state. A known uncertain
+    // receipt, however, must replay its exact prior version/body rather than
+    // silently becoming an action on a newer balance.
+    if (!claim.receiptLocked) {
+      try {
+        const refreshed = await refetchSettlement();
+        if (
+          claim.epoch !== getSessionEpoch() ||
+          paymentClaimRef.current !== claim
+        ) {
+          setActiveTxnId(null);
+          setActiveAction(null);
+          return;
+        }
+        const latest = reviewedPayerTransaction(
+          refreshed.data?.settlement?.transactions?.find(
+            (t: any) => t._id === claim.id,
+          ),
+        );
+        if (
+          refreshed.isError ||
+          refreshed.data?.canonicalTripId !== actionTripId ||
+          !isVerifiedSettlementSnapshot(
+            refreshed.data?.settlement,
+            actionTripId,
+          ) ||
+          !latest ||
+          latest.review.version !== claim.review.version ||
+          latest.review.claimId !== claim.review.claimId ||
+          latest.from !== claim.from ||
+          latest.to !== claim.to ||
+          latest.balance !== claim.balance ||
+          latest.currency !== claim.currency ||
+          !currentUids.has(latest.from)
+        ) {
+          setPaymentClaim(null);
+          setActiveTxnId(null);
+          setActiveAction(null);
+          showToast.info(
+            'Payment changed',
+            'Review the current transfer again before reporting a payment.',
+          );
+          return;
+        }
+      } catch {
+        setActiveTxnId(null);
+        setActiveAction(null);
+        if (claim.epoch === getSessionEpoch())
+          showToast.info(
+            'Refresh required',
+            'The current transfer could not be verified.',
+          );
+        return;
+      }
+    }
+    if (claim.epoch !== getSessionEpoch()) return;
+    setPaymentClaim({ ...claim, receiptLocked: true });
     settleSingle(
-      { tripId, transactionId: paymentClaim.id, partialAmount },
+      {
+        tripId: actionTripId,
+        transactionId: claim.id,
+        review: claim.review,
+        partialAmount,
+      },
       {
         onSettled: () => {
+          if (claim.epoch !== getSessionEpoch()) return;
           setActiveTxnId(null);
           setActiveAction(null);
         },
         onSuccess: () => {
+          if (claim.epoch !== getSessionEpoch()) return;
           setPaymentClaim(null);
           refreshData();
         },
@@ -459,7 +680,7 @@ export default function SettlementScreen() {
     setActiveAction('confirm');
     haptics.selection();
     confirmTransaction(
-      { tripId, transactionId: txnId, claimId },
+      { tripId: actionTripId, transactionId: txnId, claimId },
       {
         onSettled: () => {
           setActiveTxnId(null);
@@ -494,7 +715,7 @@ export default function SettlementScreen() {
     haptics.warning();
 
     rejectPayment(
-      { tripId, ...rejecting, reason },
+      { tripId: actionTripId, ...rejecting, reason },
       {
         onSuccess: () => {
           refreshData();
@@ -504,7 +725,7 @@ export default function SettlementScreen() {
   };
 
   const handleRevertPayment = (txnId: string, currentStatus?: string) => {
-    if (currentStatus === 'confirmed') {
+    if (!canRevertSettlement(currentStatus)) {
       return;
     }
     haptics.warning();
@@ -514,9 +735,40 @@ export default function SettlementScreen() {
       ? 'This will reset this disputed transfer back to pending status for a fresh payment or calculation.'
       : 'This withdraws your unconfirmed payment claim and resets the transfer back to pending.';
 
-    const execute = () => {
+    const expected = reviewedRevertTransaction(
+      transactions.find((t: any) => t._id === txnId),
+    );
+    if (!expected) {
+      showToast.info(
+        'Refresh required',
+        'Review the current payment claim and version.',
+      );
+      return;
+    }
+    const epoch = getSessionEpoch();
+    const execute = async () => {
+      const result = await refetchSettlement();
+      if (epoch !== getSessionEpoch()) return;
+      const latest = result.data?.settlement?.transactions?.find(
+        (t: any) => t._id === txnId,
+      );
+      const review = reviewedRevertTransaction(latest);
+      if (
+        result.isError ||
+        result.data?.canonicalTripId !== actionTripId ||
+        !review ||
+        latest.status !== currentStatus ||
+        review.claimId !== expected.claimId ||
+        review.version !== expected.version
+      ) {
+        showToast.info(
+          'Refresh required',
+          'This payment has changed. Review the current transfer.',
+        );
+        return;
+      }
       revertPayment(
-        { tripId, transactionId: txnId },
+        { tripId: actionTripId, transactionId: txnId, ...review },
         {
           onSuccess: () => {
             refreshData();
@@ -545,7 +797,7 @@ export default function SettlementScreen() {
     setActiveAction('remind');
     haptics.selection();
     remindPayer(
-      { tripId, transactionId: txnId },
+      { tripId: actionTripId, transactionId: txnId },
       {
         onSettled: () => {
           setActiveTxnId(null);
@@ -568,7 +820,7 @@ export default function SettlementScreen() {
 
     const execute = () => {
       settleAll(
-        { tripId },
+        { tripId: actionTripId },
         {
           onSuccess: () => {
             refreshData();
@@ -604,7 +856,7 @@ export default function SettlementScreen() {
       onPrimary: () => {
         setNoticeModal(null);
         disputePayment(
-          { tripId, transactionId: txnId },
+          { tripId: actionTripId, transactionId: txnId },
           {
             onSuccess: () => refreshData(),
           },
@@ -617,7 +869,7 @@ export default function SettlementScreen() {
   const handleExport = async () => {
     haptics.selection();
     try {
-      const res = await settlementsApi.exportSettlement(tripId, 'csv');
+      const res = await settlementsApi.exportSettlement(actionTripId, 'csv');
       if (Platform.OS === 'web' && typeof window !== 'undefined') {
         if (res.data?.url) {
           window.open(res.data.url, '_blank');
@@ -642,7 +894,7 @@ export default function SettlementScreen() {
     }
   };
 
-  if (isLoading) {
+  if (isLoading || settlementFetching || isCalculating) {
     return (
       <GlobalBackground>
         <View style={styles.loadingContainer}>
@@ -652,6 +904,7 @@ export default function SettlementScreen() {
             color={theme.colors.primary}
           />
           <Text
+            accessibilityRole="alert"
             style={[styles.loadingText, { color: theme.colors.textSecondary }]}
           >
             Computing debt-minimization settlement paths…
@@ -661,9 +914,19 @@ export default function SettlementScreen() {
     );
   }
 
-  if (settlementError || !settlementData || !settlementData.settlement) {
+  if (
+    settlementError ||
+    settlementPlaceholder ||
+    settlementFetchStatus === 'paused' ||
+    !settlementData ||
+    !settlementData.settlement
+  ) {
     const notCalculated =
-      !settlementError && settlementData?.settlement === null;
+      !settlementError &&
+      !settlementPlaceholder &&
+      settlementFetchStatus !== 'paused' &&
+      settlementData?.canonicalTripId === actionTripId &&
+      settlementData?.settlement === null;
     return (
       <View style={{ padding: 24, alignItems: 'center', gap: 12 }}>
         <Text
@@ -699,6 +962,17 @@ export default function SettlementScreen() {
           </Text>
         </Pressable>
       </View>
+    );
+  }
+
+  if (settlementData.settlement.localPreview === true) {
+    return (
+      <LocalSettlementPreview
+        transactions={settlementData.settlement.transactions}
+        currency={settlementData.settlement.baseCurrency}
+        refreshing={settlementFetching}
+        onRefresh={() => refetchSettlement()}
+      />
     );
   }
 
@@ -862,7 +1136,9 @@ export default function SettlementScreen() {
                     </Text>
                     <Text style={styles.balanceHeroSub}>
                       {netBalance === 0
-                        ? 'All personal balances are cleared'
+                        ? hasPersonalOutstanding
+                          ? 'Net zero; transfers still outstanding'
+                          : 'All personal balances are cleared'
                         : netBalance > 0
                           ? 'Total amount to be received'
                           : 'Total amount you owe to the crew'}
@@ -910,7 +1186,9 @@ export default function SettlementScreen() {
                       ]}
                     >
                       {netBalance === 0
-                        ? 'Settled'
+                        ? hasPersonalOutstanding
+                          ? 'Transfers open'
+                          : 'Settled'
                         : netBalance > 0
                           ? 'To Receive'
                           : 'To Pay'}
@@ -1150,8 +1428,10 @@ export default function SettlementScreen() {
                         onConfirm={() => {}}
                         onReject={() => {}}
                         onRemind={() => {}}
-                        onRevert={() =>
-                          handleRevertPayment(txn._id, txn.status)
+                        onRevert={
+                          reviewedRevertTransaction(txn)
+                            ? () => handleRevertPayment(txn._id, txn.status)
+                            : undefined
                         }
                         onDispute={() => handleDispute(txn._id)}
                         baseCurrency={baseCurrency}
@@ -1193,8 +1473,10 @@ export default function SettlementScreen() {
                         onConfirm={() => handleConfirm(txn._id, txn.claimId)}
                         onReject={() => promptReject(txn._id, txn.claimId)}
                         onRemind={() => handleRemind(txn._id)}
-                        onRevert={() =>
-                          handleRevertPayment(txn._id, txn.status)
+                        onRevert={
+                          reviewedRevertTransaction(txn)
+                            ? () => handleRevertPayment(txn._id, txn.status)
+                            : undefined
                         }
                         onDispute={() => handleDispute(txn._id)}
                         baseCurrency={baseCurrency}
@@ -1293,31 +1575,97 @@ export default function SettlementScreen() {
                               {txn.status === 'initiated' ? 'Sent' : txn.status}
                             </Text>
                           </View>
-                          {isTripAdmin &&
-                            (txn.status === 'initiated' ||
-                              txn.status === 'disputed') && (
-                              <Pressable
-                                onPress={() =>
-                                  handleRevertPayment(txn._id, txn.status)
-                                }
-                                hitSlop={8}
-                                style={({ pressed }) => [
-                                  {
-                                    padding: 4,
-                                    borderRadius: 6,
-                                    backgroundColor: theme.colors.background,
-                                    marginLeft: 6,
-                                  },
-                                  pressed && { opacity: 0.6 },
-                                ]}
-                              >
-                                <AppIcon
-                                  name="rotate-ccw"
-                                  size={12}
-                                  color={theme.colors.textSecondary}
-                                />
-                              </Pressable>
+                          {isTripAdmin && !!reviewedRevertTransaction(txn) && (
+                            <Pressable
+                              onPress={() =>
+                                handleRevertPayment(txn._id, txn.status)
+                              }
+                              hitSlop={8}
+                              style={({ pressed }) => [
+                                {
+                                  padding: 4,
+                                  borderRadius: 6,
+                                  backgroundColor: theme.colors.background,
+                                  marginLeft: 6,
+                                },
+                                pressed && { opacity: 0.6 },
+                              ]}
+                            >
+                              <AppIcon
+                                name="rotate-ccw"
+                                size={12}
+                                color={theme.colors.textSecondary}
+                              />
+                            </Pressable>
+                          )}
+                        </View>
+                      </View>
+                    ))}
+                  </View>
+                </View>
+              )}
+
+              {completedTransfers.length > 0 && (
+                <View style={styles.sectionBlock}>
+                  <Text
+                    style={[
+                      styles.sectionHeading,
+                      { color: theme.colors.positive },
+                    ]}
+                  >
+                    COMPLETED TRANSFERS ({completedTransfers.length})
+                  </Text>
+                  <View
+                    style={[
+                      styles.othersPanel,
+                      { backgroundColor: theme.colors.surface },
+                    ]}
+                  >
+                    {completedTransfers.map((txn: any) => (
+                      <View key={txn._id} style={styles.otherRow}>
+                        <View style={styles.otherFlowGroup}>
+                          <Text
+                            style={[
+                              styles.otherParticipant,
+                              { color: theme.colors.textPrimary },
+                            ]}
+                          >
+                            {txn.fromName || 'Member'}
+                          </Text>
+                          <AppIcon
+                            name="arrow-right"
+                            size={13}
+                            color={theme.colors.textTertiary}
+                          />
+                          <Text
+                            style={[
+                              styles.otherParticipant,
+                              { color: theme.colors.textPrimary },
+                            ]}
+                          >
+                            {txn.toName || 'Member'}
+                          </Text>
+                        </View>
+                        <View style={styles.otherRightGroup}>
+                          <Text
+                            style={[
+                              styles.otherAmountText,
+                              { color: theme.colors.textPrimary },
+                            ]}
+                          >
+                            {formatCurrency(
+                              txn.amountBase,
+                              txn.baseCurrency || baseCurrency,
                             )}
+                          </Text>
+                          <Text
+                            style={[
+                              styles.statusPillText,
+                              { color: theme.colors.positive },
+                            ]}
+                          >
+                            Confirmed
+                          </Text>
                         </View>
                       </View>
                     ))}
@@ -1600,31 +1948,41 @@ export default function SettlementScreen() {
 
       <CenterDialog
         visible={paymentClaim !== null}
-        onClose={() => setPaymentClaim(null)}
+        onClose={closePaymentClaim}
         title="Send payment claim"
         description={
           paymentClaim
-            ? `Only report a payment you have already made to ${paymentClaim.recipient}. The outstanding balance is ${formatCurrency(paymentClaim.balance, baseCurrency)}. The recipient must confirm receipt.`
+            ? `Only report a payment you have already made to ${paymentClaim.recipient}. The reviewed balance is ${paymentClaim.currency} ${paymentClaim.balance.toLocaleString('en-IN', { minimumFractionDigits: paymentClaim.exponent, maximumFractionDigits: paymentClaim.exponent })}. The recipient must confirm receipt.${paymentClaim.receiptLocked ? ' A previous reviewed request is saved; retry only that exact amount.' : ''}`
             : undefined
         }
         primaryAction={{
-          label: 'Send payment claim',
-          onPress: submitPaymentClaim,
+          label: paymentClaim?.receiptLocked
+            ? 'Retry exact claim'
+            : 'Send payment claim',
+          onPress: () => {
+            void submitPaymentClaim();
+          },
           disabled: activeAction === 'mark_paid',
         }}
         secondaryAction={{
           label: 'Cancel',
-          onPress: () => setPaymentClaim(null),
+          onPress: closePaymentClaim,
         }}
         testID="settlement-payment-claim"
       >
         <TextInput
-          accessibilityLabel={`Payment amount (${baseCurrency})`}
+          accessibilityLabel={`Payment amount (${paymentClaim?.currency || baseCurrency})`}
           placeholder="Leave blank for the full balance"
           placeholderTextColor={theme.colors.textTertiary}
           keyboardType="decimal-pad"
           value={paymentAmount}
-          onChangeText={setPaymentAmount}
+          editable={
+            !paymentClaim?.receiptLocked && activeAction !== 'mark_paid'
+          }
+          onChangeText={value => {
+            if (!paymentClaim?.receiptLocked && activeAction !== 'mark_paid')
+              setPaymentAmount(value);
+          }}
           style={[
             styles.reasonInput,
             {
@@ -1814,7 +2172,9 @@ function BentoPaymentCard({
                       ? 'Confirmed'
                       : isDisputed
                         ? 'Disputed'
-                        : 'Unsettled'}
+                        : isRejected
+                          ? 'Rejected'
+                          : 'Unsettled'}
                 </Text>
               </View>
             </View>
@@ -2132,61 +2492,66 @@ function BentoPaymentCard({
             </>
           )}
 
-          {type === 'receive' && isInitiated && (
-            <>
-              <Pressable
-                onPress={onReject}
-                disabled={activeTxnId === txn._id}
-                style={({ pressed }) => [
-                  styles.actionBtnDanger,
-                  { borderColor: 'rgba(239,68,68,0.2)' },
-                  activeTxnId === txn._id && { opacity: 0.6 },
-                  pressed && { opacity: 0.8, transform: [{ scale: 0.98 }] },
-                ]}
-              >
-                <AppIcon name="x" size={13} color="#EF4444" />
-                <Text
-                  style={[styles.actionBtnDangerText, { color: '#EF4444' }]}
+          {type === 'receive' &&
+            isInitiated &&
+            typeof txn.claimId === 'string' &&
+            !!txn.claimId && (
+              <>
+                <Pressable
+                  onPress={onReject}
+                  disabled={activeTxnId === txn._id}
+                  style={({ pressed }) => [
+                    styles.actionBtnDanger,
+                    { borderColor: 'rgba(239,68,68,0.2)' },
+                    activeTxnId === txn._id && { opacity: 0.6 },
+                    pressed && { opacity: 0.8, transform: [{ scale: 0.98 }] },
+                  ]}
                 >
-                  Reject
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={onConfirm}
-                disabled={activeTxnId === txn._id}
-                style={({ pressed }) => [
-                  styles.actionBtnPrimary,
-                  { backgroundColor: '#10B981' },
-                  activeTxnId === txn._id && { opacity: 0.6 },
-                  pressed && { opacity: 0.8, transform: [{ scale: 0.98 }] },
-                ]}
-              >
-                {activeTxnId === txn._id && activeAction === 'confirm' ? (
-                  <View
-                    style={{
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 6,
-                    }}
+                  <AppIcon name="x" size={13} color="#EF4444" />
+                  <Text
+                    style={[styles.actionBtnDangerText, { color: '#EF4444' }]}
                   >
-                    <GlobalLoader
-                      variant="inline"
-                      size="small"
-                      color="#FFFFFF"
-                    />
-                    <Text style={styles.actionBtnPrimaryText}>Confirming…</Text>
-                  </View>
-                ) : (
-                  <>
-                    <AppIcon name="check" size={14} color="#FFFFFF" />
-                    <Text style={styles.actionBtnPrimaryText}>
-                      Confirm Received
-                    </Text>
-                  </>
-                )}
-              </Pressable>
-            </>
-          )}
+                    Reject
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={onConfirm}
+                  disabled={activeTxnId === txn._id}
+                  style={({ pressed }) => [
+                    styles.actionBtnPrimary,
+                    { backgroundColor: '#10B981' },
+                    activeTxnId === txn._id && { opacity: 0.6 },
+                    pressed && { opacity: 0.8, transform: [{ scale: 0.98 }] },
+                  ]}
+                >
+                  {activeTxnId === txn._id && activeAction === 'confirm' ? (
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 6,
+                      }}
+                    >
+                      <GlobalLoader
+                        variant="inline"
+                        size="small"
+                        color="#FFFFFF"
+                      />
+                      <Text style={styles.actionBtnPrimaryText}>
+                        Confirming…
+                      </Text>
+                    </View>
+                  ) : (
+                    <>
+                      <AppIcon name="check" size={14} color="#FFFFFF" />
+                      <Text style={styles.actionBtnPrimaryText}>
+                        Confirm Received
+                      </Text>
+                    </>
+                  )}
+                </Pressable>
+              </>
+            )}
         </View>
       )}
 

@@ -1,4 +1,5 @@
-import apiClient, { ApiResponse } from './client';
+import apiClient, { ApiError, ApiResponse } from './client';
+import { readRefreshResponse } from './refreshTokenContract';
 import { IUser } from '../../types/user.types';
 
 interface TokenPair {
@@ -99,7 +100,18 @@ export const authApi = {
   refreshToken: async (
     refreshToken: string,
   ): Promise<ApiResponse<TokenPair>> => {
-    return apiClient.post('/auth/refresh-token', { refreshToken });
+    const response = await apiClient.post<ApiResponse<{ tokens: TokenPair }>>(
+      '/auth/refresh-token',
+      { refreshToken },
+    );
+    const tokens = readRefreshResponse(response);
+    if (!tokens)
+      throw new ApiError(
+        'Invalid session refresh response',
+        502,
+        'INVALID_REFRESH',
+      );
+    return { ...response, data: tokens };
   },
 
   logout: async (refreshToken: string): Promise<ApiResponse<void>> => {

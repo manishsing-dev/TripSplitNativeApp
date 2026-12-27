@@ -89,19 +89,26 @@ class AppLogger {
   }
 
   private forwardToLocalBackend(entry: AppLogEntry): void {
+    // Config errors must not trigger a secondary failure or a fallback network call.
+    let apiUrl: string;
+    try {
+      apiUrl = config.API_URL;
+    } catch {
+      return;
+    }
     // Only forward to local dev server so VS Code shows unified mobile+backend logs
     if (
-      !config.API_URL ||
-      (!config.API_URL.includes('localhost') &&
-        !config.API_URL.includes('10.0.2.2') &&
-        !config.API_URL.includes('192.168.'))
+      !apiUrl ||
+      (!apiUrl.includes('localhost') &&
+        !apiUrl.includes('10.0.2.2') &&
+        !apiUrl.includes('192.168.'))
     ) {
       return;
     }
     if (entry.message.includes('/dev/logs')) return;
     if (entry.level === 'debug') return;
 
-    fetch(`${config.API_URL}/dev/logs/client`, {
+    fetch(`${apiUrl}/dev/logs/client`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(entry),

@@ -1,3 +1,4 @@
+import { reviewBusinessListingPrice } from '../../../../utils/listingPrice';
 import { Business } from '../../../../types/local.types';
 
 export interface CategoryGroup {
@@ -174,14 +175,5 @@ export function getBusinessDistanceKm(
  * Resolves the minimum price for a business
  */
 export function getBusinessPriceMinor(business: Business): number | null {
-  if (typeof business.priceMinor === 'number' && business.priceMinor > 0) {
-    return business.priceMinor;
-  }
-  if (business.services && business.services.length > 0) {
-    const prices = business.services
-      .map(s => s.basePriceMinor ?? (s as any).priceMinor)
-      .filter((p): p is number => typeof p === 'number' && p > 0);
-    if (prices.length > 0) return Math.min(...prices);
-  }
-  return null;
+  return reviewBusinessListingPrice(business)?.minor ?? null;
 }

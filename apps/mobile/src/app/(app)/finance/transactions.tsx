@@ -28,6 +28,13 @@ import { format, isThisYear, isToday, isYesterday, parseISO } from 'date-fns';
 import { useTheme } from '../../../providers/ThemeProvider';
 import { useInfiniteTransactions } from '../../../hooks/useFinance';
 import { haptics } from '../../../utils/haptics';
+import {
+  currencyCode,
+  financeSummaryView,
+  formatFinanceAmount,
+  loadedFinanceSpending,
+  type FinanceSummaryGroup,
+} from '../../../utils/financeTransactionSummary';
 
 import { GlobalBackground } from '../../../components/ui/GlobalBackground';
 import { EmptyState } from '../../../components/ui/EmptyState';
@@ -112,7 +119,6 @@ const TONE = {
 
 // ─── Helpers ─────────────────────────────────────────────────
 const toISODate = (d: Date) => format(d, 'yyyy-MM-dd');
-const inr = (n: number) => `₹${Math.round(n).toLocaleString('en-IN')}`;
 const hairlineFor = (theme: Theme) =>
   theme.isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)';
 
@@ -182,14 +188,6 @@ function dayLabel(key: string): string {
   return format(d, isThisYear(d) ? 'EEEE, MMM d' : 'MMM d, yyyy');
 }
 
-const NON_SPENDING = new Set([
-  'income',
-  'settlement_received',
-  'lent',
-  'borrowed',
-  'repayment',
-]);
-
 // ─── Summary tiles ───────────────────────────────────────────
 interface TileSpec {
   key: string;
@@ -200,78 +198,34 @@ interface TileSpec {
   sub: string;
 }
 
-function buildTiles(filterType: TransactionType, s: any): TileSpec[] {
-  const expense = Number(s.totalExpense || 0);
-  const income = Number(s.totalIncome || 0);
-  const net = Number(s.netAmount ?? income - expense);
-  const lent = Number(s.totalLent || 0);
-  const borrowed = Number(s.totalBorrowed || 0);
-  const repaid = Number(s.totalRepaid || 0);
-
-  if (filterType === 'lent') {
+function buildTiles(
+  filterType: TransactionType,
+  s: FinanceSummaryGroup,
+): TileSpec[] {
+  const money = (value: number) => formatFinanceAmount(value, s.currency);
+  // Lending filters contain only lent OR borrowed entries, not repayments.
+  // Outstanding debt belongs to the authoritative lending ledger, not here.
+  if (filterType === 'lent' || filterType === 'borrowed') {
+    const lent = filterType === 'lent';
     return [
       {
-        key: 'lent',
-        icon: 'arrow-up-right',
-        tone: TONE.amber,
-        label: 'Total lent',
-        value: inr(lent),
-        sub: 'Given to contacts',
-      },
-      {
-        key: 'repaid',
-        icon: 'check-circle',
-        tone: TONE.green,
-        label: 'Repaid',
-        value: inr(repaid),
-        sub: 'Collected back',
-      },
-      {
-        key: 'out',
-        icon: 'clock',
-        tone: TONE.blue,
-        label: 'Outstanding',
-        value: inr(Math.max(0, lent - repaid)),
-        sub: 'Still owed to you',
+        key: 'lending',
+        icon: lent ? 'arrow-up-right' : 'arrow-down-left',
+        tone: lent ? TONE.amber : TONE.pink,
+        label: lent ? 'Total lent' : 'Total borrowed',
+        value: money(lent ? s.totalLent : s.totalBorrowed),
+        sub: 'Recorded transactions',
       },
     ];
   }
-  if (filterType === 'borrowed') {
-    return [
-      {
-        key: 'borrowed',
-        icon: 'arrow-down-left',
-        tone: TONE.pink,
-        label: 'Total borrowed',
-        value: inr(borrowed),
-        sub: 'Money you took',
-      },
-      {
-        key: 'repaid',
-        icon: 'check-circle',
-        tone: TONE.green,
-        label: 'You repaid',
-        value: inr(repaid),
-        sub: 'Paid back by you',
-      },
-      {
-        key: 'out',
-        icon: 'alert-circle',
-        tone: TONE.red,
-        label: 'Outstanding',
-        value: inr(Math.max(0, borrowed - repaid)),
-        sub: 'Still to pay back',
-      },
-    ];
-  }
-  const positive = net >= 0;
+  const positive = s.netAmount >= 0;
   return [
     {
       key: 'exp',
       icon: 'arrow-down-right',
       tone: TONE.red,
       label: 'Expenses',
-      value: inr(expense),
+      value: money(s.totalExpense),
       sub: 'Money out',
     },
     {
@@ -279,7 +233,7 @@ function buildTiles(filterType: TransactionType, s: any): TileSpec[] {
       icon: 'arrow-up-right',
       tone: TONE.green,
       label: 'Income',
-      value: inr(income),
+      value: money(s.totalIncome),
       sub: 'Money in',
     },
     {
@@ -287,7 +241,7 @@ function buildTiles(filterType: TransactionType, s: any): TileSpec[] {
       icon: 'activity',
       tone: positive ? TONE.green : TONE.red,
       label: 'Net cashflow',
-      value: `${positive ? '+' : '−'}${inr(Math.abs(net))}`,
+      value: money(s.netAmount),
       sub: positive ? 'Surplus for this period' : 'Deficit for this period',
     },
   ];
@@ -329,42 +283,57 @@ function SummaryTile({ spec, fluid }: { spec: TileSpec; fluid: boolean }) {
   );
 }
 
-function SummaryStrip({
+export function SummaryStrip({
   summary,
   filterType,
   isDesktop,
 }: {
-  summary: any;
+  summary: unknown;
   filterType: TransactionType;
   isDesktop: boolean;
 }) {
   const theme = useTheme();
   const s = useMemo(() => createTileStyles(theme), [theme]);
-  if (!summary) return null;
-
-  const tiles = buildTiles(filterType, summary);
-
-  // Desktop: the three tiles share the full content width. Mobile: scrollable strip.
-  if (isDesktop) {
-    return (
-      <View style={s.fluidRow}>
-        {tiles.map(t => (
-          <SummaryTile key={t.key} spec={t} fluid />
-        ))}
-      </View>
-    );
-  }
+  const view = financeSummaryView(summary);
   return (
-    <ScrollView
-      horizontal
-      showsHorizontalScrollIndicator={false}
-      style={{ marginHorizontal: -16 }}
-      contentContainerStyle={s.row}
-    >
-      {tiles.map(t => (
-        <SummaryTile key={t.key} spec={t} fluid={false} />
-      ))}
-    </ScrollView>
+    <View style={{ gap: 10 }}>
+      {view.note && (
+        <Text
+          accessibilityRole="alert"
+          style={{ color: theme.colors.textSecondary }}
+        >
+          {view.note}
+        </Text>
+      )}
+      {view.groups.map(group => {
+        const tiles = buildTiles(filterType, group);
+        return (
+          <View key={group.currency} style={{ gap: 4 }}>
+            <Text style={{ color: theme.colors.textSecondary }}>
+              {group.currency}
+            </Text>
+            {isDesktop ? (
+              <View style={s.fluidRow}>
+                {tiles.map(t => (
+                  <SummaryTile key={t.key} spec={t} fluid />
+                ))}
+              </View>
+            ) : (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={{ marginHorizontal: -16 }}
+                contentContainerStyle={s.row}
+              >
+                {tiles.map(t => (
+                  <SummaryTile key={t.key} spec={t} fluid={false} />
+                ))}
+              </ScrollView>
+            )}
+          </View>
+        );
+      })}
+    </View>
   );
 }
 
@@ -564,6 +533,7 @@ export default function TransactionsScreen() {
   const {
     data,
     isLoading,
+    isError,
     isRefetching,
     refetch,
     fetchNextPage,
@@ -579,94 +549,26 @@ export default function TransactionsScreen() {
   const transactions: Transaction[] = useMemo(() => {
     const raw: Transaction[] =
       data?.pages.flatMap((page: any) => page?.transactions || []) || [];
-    const canonicalTripKeys = new Set<string>();
-    for (const row of raw) {
-      if (
-        row.type === 'trip_expense' &&
-        row.expenseId &&
-        row.date &&
-        row.title
-      ) {
-        const day = new Date(row.date).toISOString().slice(0, 10);
-        const titleKey = row.title.trim().toLowerCase();
-        const eff = Math.round(Number(row.myShare ?? row.amount ?? 0) * 100);
-        canonicalTripKeys.add(`${day}|${titleKey}|${eff}`);
-      }
-    }
-    const seenExpenseIds = new Set<string>();
+    // Backend returns the full filtered, deduplicated summary. Only remove
+    // repeated exact records across pages; never guess duplicates by nominal
+    // amount/title/date, which can collapse different currencies or expenses.
+    const seen = new Set<string>();
     const deduped = raw.filter(tx => {
-      if (tx.type === 'trip_expense') {
-        if (tx.expenseId) {
-          if (seenExpenseIds.has(tx.expenseId)) return false;
-          seenExpenseIds.add(tx.expenseId);
-        } else if (tx.isAutoGenerated && !tx.tripId && tx.date && tx.title) {
-          const day = new Date(tx.date).toISOString().slice(0, 10);
-          const titleKey = tx.title.trim().toLowerCase();
-          const eff = Math.round(Number(tx.myShare ?? tx.amount ?? 0) * 100);
-          if (canonicalTripKeys.has(`${day}|${titleKey}|${eff}`)) return false;
-        }
-      }
+      const key =
+        tx.expenseId && tx.type === 'trip_expense'
+          ? `expense:${tx.expenseId}`
+          : tx._id || tx.id;
+      if (!key) return true;
+      if (seen.has(key)) return false;
+      seen.add(key);
       return true;
     });
-    switch (filterType) {
-      case 'regular':
-        return deduped.filter(
-          t =>
-            (t.type === 'expense' || t.type === 'regular') &&
-            !t.tripId &&
-            !t.tripName,
-        );
-      case 'trip_expense':
-        return deduped.filter(
-          t =>
-            t.type === 'trip_expense' ||
-            Boolean(t.tripId) ||
-            Boolean(t.tripName),
-        );
-      case 'income':
-        return deduped.filter(
-          t => t.type === 'income' || t.type === 'settlement_received',
-        );
-      case 'lent':
-        return deduped.filter(t => t.type === 'lent');
-      case 'borrowed':
-        return deduped.filter(t => t.type === 'borrowed');
-      default:
-        return deduped;
-    }
-  }, [data, filterType]);
+    return deduped;
+  }, [data]);
 
+  // Every filter is passed to the backend; use its complete result summary,
+  // never recompute cross-currency totals from the currently loaded page.
   const rawSummary = data?.pages?.[0]?.summary;
-
-  const computedSummary = useMemo(() => {
-    if (filterType === 'all') {
-      return rawSummary || { totalExpense: 0, totalIncome: 0, netAmount: 0 };
-    }
-    let exp = 0,
-      inc = 0,
-      lent = 0,
-      borrowed = 0,
-      repaid = 0;
-    transactions.forEach(t => {
-      const amt =
-        t.type === 'trip_expense'
-          ? Number(t.myShare ?? t.amount ?? 0)
-          : Number(t.amount || 0);
-      if (t.type === 'income' || t.type === 'settlement_received') inc += amt;
-      else if (t.type === 'lent') lent += amt;
-      else if (t.type === 'borrowed') borrowed += amt;
-      else if (t.type === 'repayment') repaid += amt;
-      else exp += amt;
-    });
-    return {
-      totalExpense: exp,
-      totalIncome: inc,
-      totalLent: lent,
-      totalBorrowed: borrowed,
-      totalRepaid: repaid,
-      netAmount: inc - exp,
-    };
-  }, [rawSummary, filterType, transactions]);
 
   // Group by day (Today / Yesterday / date) with a per-day spending total
   const groups = useMemo(() => {
@@ -681,9 +583,7 @@ export default function TransactionsScreen() {
       key,
       label: dayLabel(key),
       items,
-      spent: items
-        .filter(t => !NON_SPENDING.has(t.type))
-        .reduce((sum, t) => sum + Number(t.amount || 0), 0),
+      spent: loadedFinanceSpending(items),
     }));
   }, [transactions]);
 
@@ -844,11 +744,13 @@ export default function TransactionsScreen() {
         }
       >
         <View style={styles.mainWrapper}>
-          <SummaryStrip
-            summary={computedSummary}
-            filterType={filterType}
-            isDesktop={isDesktop}
-          />
+          {!isLoading && (
+            <SummaryStrip
+              summary={isError ? undefined : rawSummary}
+              filterType={filterType}
+              isDesktop={isDesktop}
+            />
+          )}
 
           {/* Toolbar: search, type, period */}
           <GlassCard
@@ -956,6 +858,13 @@ export default function TransactionsScreen() {
           <View style={styles.listSection}>
             {isLoading ? (
               <SkeletonGrid cols={cols} />
+            ) : isError ? (
+              <Text
+                accessibilityRole="alert"
+                style={{ color: theme.colors.textSecondary }}
+              >
+                Transactions are unavailable. Refresh to try again.
+              </Text>
             ) : transactions.length === 0 ? (
               <EmptyState
                 icon="💳"
@@ -995,14 +904,16 @@ export default function TransactionsScreen() {
                       >
                         {group.label}
                       </Text>
-                      {group.spent > 0 && (
+                      {group.spent !== '' && (
                         <Text
                           style={[
                             styles.daySpent,
                             { color: theme.colors.textTertiary },
                           ]}
                         >
-                          {inr(group.spent)} spent
+                          {group.spent === null
+                            ? 'Loaded spending unavailable'
+                            : `Loaded spending: ${group.spent}`}
                         </Text>
                       )}
                     </View>
@@ -1022,7 +933,8 @@ export default function TransactionsScreen() {
                             transaction={{
                               ...tx,
                               currency:
-                                tx.currency || tx.localCurrency || 'INR',
+                                currencyCode(tx.currency ?? tx.localCurrency) ||
+                                '',
                             }}
                             onPress={() => {
                               haptics.light();

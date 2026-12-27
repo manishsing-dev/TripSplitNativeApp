@@ -20,7 +20,8 @@ interface TripCardProps {
     status: string;
     baseCurrency: string;
     totalBudget?: number;
-    totalSpentBase: number;
+    totalSpentBase: number | null;
+    financialReviewRequired?: boolean;
     stops?: any[];
     stopCount?: number;
     expenseCount?: number;
@@ -151,13 +152,19 @@ export function TripCard({ trip, onPress }: TripCardProps) {
             </Typography>
 
             <View style={styles.statsFooter}>
-              <AmountDisplay
-                amount={trip.totalSpentBase}
-                currency={trip.baseCurrency}
-                size="sm"
-                compact
-                color="#FFFFFF"
-              />
+              {trip.financialReviewRequired || trip.totalSpentBase === null ? (
+                <Typography variant="caption" style={{ color: '#FFFFFF' }}>
+                  Spending unavailable · review
+                </Typography>
+              ) : (
+                <AmountDisplay
+                  amount={trip.totalSpentBase}
+                  currency={trip.baseCurrency}
+                  size="sm"
+                  compact
+                  color="#FFFFFF"
+                />
+              )}
               <View style={styles.footerMeta}>
                 <Typography variant="caption" style={styles.metaText}>
                   👥 {memberCount}

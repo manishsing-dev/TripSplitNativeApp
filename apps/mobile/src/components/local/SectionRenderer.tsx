@@ -11,7 +11,10 @@ import { Typography } from '../ui/Typography';
 import { Badge } from '../ui/Badge';
 import AppIcon from '../common/AppIcon';
 import { DynamicSchemaForm } from './DynamicSchemaForm';
-import { formatAmount } from '../../utils/formatters';
+import {
+  bookingSnapshotMoney,
+  formatBookingSnapshotMoney,
+} from '../../utils/bookingSnapshotMoney';
 import type {
   BookingPriceBreakdown,
   ServiceBlueprint,
@@ -38,6 +41,7 @@ export interface SectionRendererProps {
   travelerFormErrors?: Record<string, string>;
   // FeeRuleEngine pricing receipt
   priceBreakdown?: BookingPriceBreakdown | null;
+  priceIsEstimate?: boolean;
   readOnly?: boolean;
 }
 
@@ -57,6 +61,7 @@ export function SectionRenderer({
   onChangeTravelerAttributes,
   travelerFormErrors,
   priceBreakdown,
+  priceIsEstimate = false,
   readOnly = false,
 }: SectionRendererProps) {
   const theme = useTheme();
@@ -249,12 +254,20 @@ export function SectionRenderer({
   const renderPriceBreakdown = () => {
     if (!priceBreakdown) return null;
 
-    const currency = priceBreakdown.currency || 'INR';
-    const platformFeeMinor = priceBreakdown.platformFeeMinor ?? 0;
-    const convenienceFeeMinor = priceBreakdown.convenienceFeeMinor ?? 0;
+    const currency = priceBreakdown.currency;
+    const platformFeeMinor = priceBreakdown.platformFeeMinor;
+    const convenienceFeeMinor = priceBreakdown.convenienceFeeMinor;
+    const feeMinor =
+      typeof platformFeeMinor === 'number' &&
+      typeof convenienceFeeMinor === 'number'
+        ? platformFeeMinor + convenienceFeeMinor
+        : undefined;
     const travelerPaysMinor =
       priceBreakdown.travelerPaysMinor ?? priceBreakdown.totalMinor;
-    const isZeroFee = platformFeeMinor === 0 && convenienceFeeMinor === 0;
+    const isZeroFee =
+      !priceIsEstimate &&
+      feeMinor === 0 &&
+      Boolean(bookingSnapshotMoney(0, currency));
 
     return (
       <View
@@ -271,7 +284,10 @@ export function SectionRenderer({
             Fare & Fee Breakdown
           </Typography>
           {isZeroFee ? (
-            <Badge label="₹0 Platform Fee" variant="success" />
+            <Badge
+              label={`${formatBookingSnapshotMoney(0, currency)} Platform Fee`}
+              variant="success"
+            />
           ) : null}
         </View>
 
@@ -281,11 +297,11 @@ export function SectionRenderer({
             {priceBreakdown.durationCount} {priceBreakdown.durationLabel}
           </Typography>
           <Typography variant="caption" weight="semibold" color="textPrimary">
-            {formatAmount(priceBreakdown.subtotalMinor / 100, currency)}
+            {formatBookingSnapshotMoney(priceBreakdown.subtotalMinor, currency)}
           </Typography>
         </View>
 
-        {priceBreakdown.taxMinor > 0 ? (
+        {!priceIsEstimate && priceBreakdown.taxMinor > 0 ? (
           <View style={styles.receiptRow}>
             <Typography variant="caption" color="textSecondary">
               Taxes & GST
@@ -294,39 +310,40 @@ export function SectionRenderer({
                 : ''}
             </Typography>
             <Typography variant="caption" weight="semibold" color="textPrimary">
-              {formatAmount(priceBreakdown.taxMinor / 100, currency)}
+              {formatBookingSnapshotMoney(priceBreakdown.taxMinor, currency)}
             </Typography>
           </View>
         ) : null}
 
-        {priceBreakdown.discountMinor > 0 ? (
+        {!priceIsEstimate && priceBreakdown.discountMinor > 0 ? (
           <View style={styles.receiptRow}>
             <Typography variant="caption" color="success">
               Discount Applied
             </Typography>
             <Typography variant="caption" weight="semibold" color="success">
-              -{formatAmount(priceBreakdown.discountMinor / 100, currency)}
+              -
+              {formatBookingSnapshotMoney(
+                priceBreakdown.discountMinor,
+                currency,
+              )}
             </Typography>
           </View>
         ) : null}
 
-        <View style={styles.receiptRow}>
-          <Typography variant="caption" color="textSecondary">
-            Platform / Convenience Fee
-          </Typography>
-          <Typography
-            variant="caption"
-            weight="bold"
-            color={isZeroFee ? 'success' : 'textPrimary'}
-          >
-            {isZeroFee
-              ? '₹0 (Launch Offer)'
-              : formatAmount(
-                  (platformFeeMinor + convenienceFeeMinor) / 100,
-                  currency,
-                )}
-          </Typography>
-        </View>
+        {!priceIsEstimate && (
+          <View style={styles.receiptRow}>
+            <Typography variant="caption" color="textSecondary">
+              Platform / Convenience Fee
+            </Typography>
+            <Typography
+              variant="caption"
+              weight="bold"
+              color={isZeroFee ? 'success' : 'textPrimary'}
+            >
+              {formatBookingSnapshotMoney(feeMinor, currency)}
+            </Typography>
+          </View>
+        )}
 
         <View
           style={[
@@ -337,10 +354,10 @@ export function SectionRenderer({
 
         <View style={styles.receiptRow}>
           <Typography variant="bodySm" weight="bold" color="textPrimary">
-            Total Payable
+            {priceIsEstimate ? 'Estimated price before fees' : 'Total Payable'}
           </Typography>
           <Typography variant="subtitle" weight="bold" color="primary">
-            {formatAmount(travelerPaysMinor / 100, currency)}
+            {formatBookingSnapshotMoney(travelerPaysMinor, currency)}
           </Typography>
         </View>
       </View>

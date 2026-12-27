@@ -1,3 +1,8 @@
+import {
+  bookingExpenseDraftParams,
+  formatBookingSnapshotMoney,
+  visibleBookingTrips,
+} from '../../../utils/bookingSnapshotMoney';
 import React, { useState, useEffect } from 'react';
 import {
   View,
@@ -18,17 +23,15 @@ import { Button } from '../../../components/ui/Button';
 import { GlobalBackground } from '../../../components/ui/GlobalBackground';
 import GlobalLoader from '../../../components/common/GlobalLoader';
 import AppIcon from '../../../components/common/AppIcon';
-import { VoucherQRCode } from '../../../components/local/VoucherQRCode';
 import { VenueLocationMapCard } from '../../../components/local/VenueLocationMapCard';
 import { TripSplitPickerModal } from '../bookings/components/TripSplitPickerModal';
 import { useTravelerReservationDetail } from '../../../hooks/useLocal';
 import { useMyTrips } from '../../../hooks';
-import { tripsApi } from '../../../services/api/trips.api';
 import { offlineVoucherVault } from '../../../services/local/offlineVoucherVault';
+import { getSessionEpoch, getSyncAccountId } from '../../../db/sessionEpoch';
 import { networkStateService } from '../../../services/network/networkState';
 import { BottomSheet } from '../../../components/ui/BottomSheet';
 import { appAlert, showConfirmDialog } from '../../../utils/dialog';
-import { formatAmount } from '../../../utils/formatters';
 import { haptics } from '../../../utils/haptics';
 import { showToast } from '../../../utils/toast';
 
@@ -38,15 +41,12 @@ export default function ReservationDetailScreen() {
   const insets = useSafeAreaInsets();
 
   const { data: reservation, isLoading } = useTravelerReservationDetail(id);
+  const epoch = getSessionEpoch();
   const { data: myTripsData } = useMyTrips();
-  const trips =
-    myTripsData?.pages?.flatMap((p: any) => p?.trips || []) ||
-    (myTripsData as any)?.trips ||
-    (Array.isArray(myTripsData) ? myTripsData : []);
+  const trips = visibleBookingTrips(myTripsData);
 
   const [showPinModal, setShowPinModal] = useState(false);
   const [showSplitModal, setShowSplitModal] = useState(false);
-  const [isPinning, setIsPinning] = useState(false);
   const [isOnline, setIsOnline] = useState(
     () => networkStateService.getStatus().isOnline,
   );
@@ -62,20 +62,20 @@ export default function ReservationDetailScreen() {
   }, []);
 
   useEffect(() => {
-    if (reservation) {
-      offlineVoucherVault.saveVoucher(reservation);
-      setIsSavedOffline(true);
-    }
-  }, [reservation]);
+    setIsSavedOffline(
+      Boolean(
+        reservation && offlineVoucherVault.isVoucherSaved(reservation.id),
+      ),
+    );
+  }, [reservation, epoch]);
 
   const handleManualSaveOffline = () => {
-    if (reservation) {
-      offlineVoucherVault.saveVoucher(reservation);
+    if (reservation && offlineVoucherVault.saveVoucher(reservation, epoch)) {
       setIsSavedOffline(true);
       haptics.success();
       showToast.success(
         'Saved to Offline Vault! 📱',
-        'Available anytime in remote areas with zero network.',
+        'Saved reservation information is available offline; no access credential is stored.',
       );
     }
   };
@@ -124,7 +124,7 @@ export default function ReservationDetailScreen() {
                 textAlign: 'center',
               }}
             >
-              Voucher Not Available Offline
+              Reservation Details Not Available Offline
             </Typography>
             <Typography
               variant="body"
@@ -152,8 +152,12 @@ export default function ReservationDetailScreen() {
   }
 
   const biz = reservation.business as any;
-  const bookingRef =
-    reservation.bookingReference || reservation.id?.slice(0, 8)?.toUpperCase();
+  const actualBookingRef =
+    typeof reservation.bookingReference === 'string' &&
+    reservation.bookingReference.trim()
+      ? reservation.bookingReference
+      : null;
+  const bookingRef = actualBookingRef ?? 'Reference unavailable';
   const phone =
     biz?.phone || biz?.contactInfo?.phone || (reservation as any).businessPhone;
   const address =
@@ -163,12 +167,12 @@ export default function ReservationDetailScreen() {
     (reservation as any).businessLocation;
 
   // Status & Presentation Resolution
-  const normalizedStatus = (reservation.status || 'CONFIRMED').toUpperCase();
+  const normalizedStatus = String(reservation.status || '').toUpperCase();
   const isCompleted = normalizedStatus === 'COMPLETED';
   const isCancelled = normalizedStatus === 'CANCELLED';
   const isDeclined =
     normalizedStatus === 'DECLINED' || normalizedStatus === 'REJECTED';
-  const isConfirmed = !isCompleted && !isCancelled && !isDeclined;
+  const isConfirmed = normalizedStatus === 'CONFIRMED';
 
   const headerTitle = isCompleted
     ? 'Completed Stay'
@@ -176,15 +180,19 @@ export default function ReservationDetailScreen() {
       ? 'Cancelled Reservation'
       : isDeclined
         ? 'Reservation Declined'
-        : 'Confirmed Reservation';
+        : isConfirmed
+          ? 'Confirmed Reservation'
+          : 'Reservation Status Unavailable';
 
   const headerSubtitle = isCompleted
-    ? 'Archived Check-in Voucher'
+    ? 'Archived Reservation Details'
     : isCancelled
-      ? 'Deactivated Check-in Pass'
+      ? 'Cancelled Reservation Details'
       : isDeclined
-        ? 'Host Notice & Pass Void'
-        : 'Digital Check-in Voucher';
+        ? 'Host Notice'
+        : isConfirmed
+          ? 'Reservation Details'
+          : 'Check-in not verified';
 
   const bannerBadgeLabel = isCompleted
     ? '✓ COMPLETED & VERIFIED'
@@ -192,21 +200,27 @@ export default function ReservationDetailScreen() {
       ? '✕ CANCELLED'
       : isDeclined
         ? '✕ DECLINED BY HOST'
-        : '✓ CONFIRMED & GUARANTEED';
+        : isConfirmed
+          ? '✓ CONFIRMED RESERVATION'
+          : 'STATUS UNAVAILABLE';
 
   const bannerBadgeVariant = isCompleted
     ? 'verified'
     : isCancelled || isDeclined
       ? 'danger'
-      : 'verified';
+      : isConfirmed
+        ? 'verified'
+        : 'neutral';
 
   const bannerSubtitle = isCompleted
     ? 'This stay & itinerary concluded successfully. Voucher archived for your records.'
     : isCancelled
-      ? 'This reservation was cancelled. The room hold and voucher code have been deactivated.'
+      ? 'This reservation was cancelled. No check-in credential is available.'
       : isDeclined
         ? 'The host was unable to accommodate this reservation inquiry for the selected dates.'
-        : 'Present this digital voucher upon arrival for guaranteed check-in.';
+        : isConfirmed && actualBookingRef
+          ? 'Reservation confirmed. Check-in credentials have not been verified.'
+          : 'A verified check-in reference is unavailable.';
 
   const rejectionReason =
     reservation.rejectionReason ||
@@ -270,7 +284,10 @@ export default function ReservationDetailScreen() {
       pathname: `/(app)/trips/${targetTripId}/add-expense`,
       params: {
         presetTitle: `${reservation.businessName || 'Sanctuary Booking'} (#${bookingRef})`,
-        presetAmount: (reservation.priceSnapshotMinor / 100).toString(),
+        ...bookingExpenseDraftParams(
+          reservation.priceSnapshotMinor,
+          reservation.currency,
+        ),
         presetCategory: category,
         presetNotes: `Reservation Ref: #${bookingRef}. Service: ${reservation.serviceName || 'Stay'}.`,
       },
@@ -332,11 +349,18 @@ export default function ReservationDetailScreen() {
 
   // Share voucher handler
   const handleShareVoucher = async () => {
+    if (
+      !getSyncAccountId() ||
+      epoch !== getSessionEpoch() ||
+      !isConfirmed ||
+      !actualBookingRef
+    )
+      return;
     try {
       haptics.light();
       await Share.share({
-        title: `Voucher: ${reservation.businessName}`,
-        message: `🎟️ Confirmed Digital Check-in Voucher\n\nVenue: ${reservation.businessName || 'Verified Experience'}\nBooking Ref: #${bookingRef}\nDate: ${reservation.bookingDate}\nService: ${reservation.serviceName || 'General Service'}\nStatus: Confirmed & Guaranteed\n\nPresent this code upon arrival for express check-in.`,
+        title: `Reservation reference: ${reservation.businessName}`,
+        message: `Reservation details\nVenue: ${reservation.businessName || 'Experience'}\nBooking reference: ${bookingRef}\nDate: ${reservation.bookingDate}\nService: ${reservation.serviceName || 'Service'}\nThis reference is not an access or check-in credential.`,
       });
     } catch {}
   };
@@ -348,7 +372,7 @@ export default function ReservationDetailScreen() {
       showConfirmDialog({
         title: 'No Trips Available',
         message:
-          'Create a trip first to sync this reservation to your itinerary or accommodations.',
+          'Create a trip first to open its planner and review this reservation manually.',
         cancelLabel: 'Cancel',
         confirmLabel: 'Create Trip',
         onConfirm: () => router.push('/(app)/create-trip' as any),
@@ -364,134 +388,21 @@ export default function ReservationDetailScreen() {
     setShowPinModal(true);
   };
 
-  const executePin = async (targetTripId: string) => {
-    setIsPinning(true);
-    try {
-      const bookingType = (
-        reservation.bookingType ||
-        (reservation as any).businessCategory ||
-        ''
-      ).toLowerCase();
-      const isStay = [
-        'stay',
-        'hotel',
-        'resort',
-        'homestay',
-        'hostel',
-        'villa',
-      ].some(k => bookingType.includes(k));
-
-      const rawLat = biz?.latitude ?? (reservation as any).businessLatitude;
-      const rawLng = biz?.longitude ?? (reservation as any).businessLongitude;
-      const numLat = typeof rawLat === 'number' ? rawLat : Number(rawLat);
-      const numLng = typeof rawLng === 'number' ? rawLng : Number(rawLng);
-      const hasValidCoords =
-        !isNaN(numLat) &&
-        !isNaN(numLng) &&
-        numLat >= -90 &&
-        numLat <= 90 &&
-        numLng >= -180 &&
-        numLng <= 180;
-      const validLocationCoords = hasValidCoords
-        ? { lat: numLat, lng: numLng }
-        : undefined;
-
-      const rawCountry = (biz?.country || 'IN').trim().toUpperCase();
-      const twoLetterCountry =
-        rawCountry === 'IND' ? 'IN' : rawCountry.substring(0, 2) || 'IN';
-
-      // 1. Add as Itinerary Stop
-      try {
-        const emoji = isStay
-          ? '🏨'
-          : bookingType.includes('dine') || bookingType.includes('food')
-            ? '🍽️'
-            : bookingType.includes('rent')
-              ? '🚗'
-              : '🎒';
-        await tripsApi.addStop(targetTripId, {
-          name: `${reservation.businessName || 'Venue'} - ${reservation.serviceName || 'Booking'}`.substring(
-            0,
-            100,
-          ),
-          emoji,
-          country: twoLetterCountry,
-          location: hasValidCoords
-            ? {
-                lat: numLat,
-                lng: numLng,
-                formattedAddress: (address || '').substring(0, 300),
-              }
-            : undefined,
-          currency: reservation.currency || 'INR',
-          startDate: reservation.startAt || undefined,
-          endDate: reservation.endAt || undefined,
-          budget: reservation.priceSnapshotMinor
-            ? reservation.priceSnapshotMinor / 100
-            : undefined,
-          notes: `Confirmed Reservation #${bookingRef}`,
-          clientOperationId: `booking_${reservation.id || bookingRef}`,
-        });
-      } catch (stopErr: any) {
-        console.warn('Could not auto-add stop subdocument:', stopErr);
-      }
-
-      // 2. Also register in Accommodations or Itinerary
-      if (isStay) {
-        await tripsApi.addAccommodation(targetTripId, {
-          hotelName: reservation.businessName || 'Booked Accommodation',
-          address: address || '',
-          checkIn: reservation.startAt
-            ? new Date(reservation.startAt).toISOString().split('T')[0]
-            : reservation.bookingDate || '',
-          checkOut: reservation.endAt
-            ? new Date(reservation.endAt).toISOString().split('T')[0]
-            : reservation.bookingDate || '',
-          confirmationNo: bookingRef,
-          contact: phone || '',
-          cost: (reservation.priceSnapshotMinor || 0) / 100,
-          status: 'confirmed',
-          notes: `Wakeru Local reservation #${bookingRef}`,
-        });
-      } else {
-        const detailNotes = [
-          `Reserved: ${reservation.serviceName || reservation.businessName} (Ref: #${bookingRef})`,
-          address ? `📍 ${address}` : null,
-          phone ? `📞 ${phone}` : null,
-        ]
-          .filter(Boolean)
-          .join('\n');
-
-        await tripsApi.addItineraryDay(targetTripId, {
-          date:
-            reservation.bookingDate ||
-            (reservation.startAt
-              ? new Date(reservation.startAt).toISOString().split('T')[0]
-              : '') ||
-            new Date().toISOString().split('T')[0],
-          day: 'Scheduled Reservation',
-          destination: reservation.businessName || 'Local Activity',
-          transport: '',
-          accommodation: '',
-          notes: detailNotes,
-          location: validLocationCoords,
-        });
-      }
-
-      showToast.success(
-        'Synced to Trip Itinerary! 📍',
-        'Reservation added to stops & itinerary plan.',
-      );
-
-      setShowPinModal(false);
-    } catch (err: any) {
-      appAlert(
-        'Sync Error',
-        err?.message || 'Could not pin reservation to trip planner.',
-      );
-    } finally {
-      setIsPinning(false);
-    }
+  const executePin = (targetTripId: string) => {
+    setShowPinModal(false);
+    // No authoritative atomic marketplace-to-trip attach endpoint exists.
+    // Never make two partial writes or invent a converted planned cost.
+    showConfirmDialog({
+      title: 'Review reservation in trip planner',
+      message: `Reservation #${bookingRef} · ${formatBookingSnapshotMoney(reservation.priceSnapshotMinor, reservation.currency)}. Automatic pinning is unavailable. Open the planner to add the itinerary details manually. No stop, accommodation or expense has been added.`,
+      cancelLabel: 'Cancel',
+      confirmLabel: 'Open Planner',
+      onConfirm: () =>
+        router.push({
+          pathname: `/(app)/trips/${targetTripId}`,
+          params: { tab: 'Planner' },
+        } as any),
+    });
   };
 
   return (
@@ -649,7 +560,7 @@ export default function ReservationDetailScreen() {
               >
                 {isDeclined
                   ? 'No payment was debited. You can browse other available stays nearby.'
-                  : 'The room hold has been released. The voucher code is inactive.'}
+                  : 'The reservation is inactive. No check-in credential is available.'}
               </Typography>
             </GlassCard>
           )}
@@ -785,7 +696,7 @@ export default function ReservationDetailScreen() {
                   weight="bold"
                   style={{ color: '#F59E0B', marginLeft: 6 }}
                 >
-                  Remote Check-in Pass Verified
+                  Reservation information saved offline
                 </Typography>
               </View>
               <Typography
@@ -796,9 +707,8 @@ export default function ReservationDetailScreen() {
                   lineHeight: 16,
                 }}
               >
-                You are offline. This official pass is secured on your device.
-                Show the QR code below or state Reference #{bookingRef} for
-                instant check-in.
+                You are offline. Your reservation reference is available; no
+                check-in credential is verified.
               </Typography>
             </GlassCard>
           )}
@@ -813,7 +723,16 @@ export default function ReservationDetailScreen() {
             ]}
           >
             <View style={{ alignItems: 'center' }}>
-              <VoucherQRCode code={bookingRef} size={170} />
+              <Typography variant="bodySm" weight="bold">
+                Check-in credential unavailable
+              </Typography>
+              <Typography variant="caption" color="textSecondary">
+                {actualBookingRef
+                  ? 'Booking reference: ' +
+                    actualBookingRef +
+                    '. Not an access code.'
+                  : 'Booking reference unavailable.'}
+              </Typography>
               {(isCancelled || isDeclined) && (
                 <View
                   style={[
@@ -835,7 +754,7 @@ export default function ReservationDetailScreen() {
                       fontSize: 11,
                     }}
                   >
-                    VOUCHER VOID / INACTIVE
+                    RESERVATION INACTIVE
                   </Typography>
                 </View>
               )}
@@ -864,7 +783,7 @@ export default function ReservationDetailScreen() {
                       fontSize: 11,
                     }}
                   >
-                    CHECKED IN / FULFILLED
+                    RESERVATION COMPLETED
                   </Typography>
                 </View>
               )}
@@ -983,7 +902,7 @@ export default function ReservationDetailScreen() {
                   fontSize: 12,
                 }}
               >
-                Pin to Plan
+                Open Planner
               </Typography>
             </TouchableOpacity>
           </View>
@@ -1081,8 +1000,8 @@ export default function ReservationDetailScreen() {
                 weight="bold"
                 style={{ color: theme.colors.primary }}
               >
-                {formatAmount(
-                  reservation.priceSnapshotMinor / 100,
+                {formatBookingSnapshotMoney(
+                  reservation.priceSnapshotMinor,
                   reservation.currency,
                 )}
               </Typography>
@@ -1141,7 +1060,7 @@ export default function ReservationDetailScreen() {
             phone={phone}
             rating={biz?.rating ?? (reservation as any)?.rating}
             cardTitle="Arrival & Location Map"
-            isConfirmedBooking={true}
+            isConfirmedBooking={isConfirmed}
             bookingRef={bookingRef}
           />
 
@@ -1205,7 +1124,7 @@ export default function ReservationDetailScreen() {
       <BottomSheet
         visible={showPinModal}
         onClose={() => setShowPinModal(false)}
-        title="Pin to Trip Planner"
+        title="Choose Trip Planner"
         snapPoints={['60%', '85%']}
         scrollable={false}
         testID="reservation-pin-trip-sheet"
@@ -1217,8 +1136,8 @@ export default function ReservationDetailScreen() {
             marginBottom: 16,
           }}
         >
-          Select which trip to sync this booking to. Stays will be added to
-          Accommodations and activities will be pinned to Itinerary.
+          Select the trip planner to review this reservation manually. No
+          reservation cost or itinerary item is added automatically.
         </Typography>
 
         <ScrollView style={{ maxHeight: 300 }}>
@@ -1232,7 +1151,6 @@ export default function ReservationDetailScreen() {
                   { borderBottomColor: theme.colors.borderLight },
                 ]}
                 onPress={() => executePin(tripId)}
-                disabled={isPinning}
               >
                 <View
                   style={[

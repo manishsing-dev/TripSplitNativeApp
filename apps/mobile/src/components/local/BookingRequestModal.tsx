@@ -20,7 +20,6 @@ import { Badge } from '../ui/Badge';
 import { Card } from '../ui/Card';
 import AppIcon from '../common/AppIcon';
 import {
-  BookingCheckoutResult,
   BookingPriceBreakdown,
   Business,
   BusinessService,
@@ -39,10 +38,14 @@ import {
 import { SectionRenderer } from './SectionRenderer';
 import { PriceDetailsAccordion } from './PriceDetailsAccordion';
 import { validateSchemaForm } from './DynamicSchemaForm';
-import { PaymentGatewaySheet } from './PaymentGatewaySheet';
 import { useMyTrips } from '../../hooks/useTrips';
 import { useQueryClient } from '@tanstack/react-query';
-import { formatAmount } from '../../utils/formatters';
+import {
+  bookingSnapshotMoney,
+  formatBookingSnapshotMoney,
+} from '../../utils/bookingSnapshotMoney';
+import { reviewBookingQuote } from '../../utils/bookingCheckoutReview';
+import { getSessionEpoch, getSyncAccountId } from '../../db/sessionEpoch';
 import { showToast } from '../../utils/toast';
 import { normalizeApiError } from '../../utils/error';
 import { appLogger } from '../../services/logger/appLogger';
@@ -145,12 +148,6 @@ export function BookingRequestModal({
     Record<string, string>
   >({});
   const completedCheckoutRef = useRef<boolean>(false);
-  const [gatewaySheet, setGatewaySheet] = useState<{
-    bookingId: string;
-    bookingRef: string;
-    result: BookingCheckoutResult;
-  } | null>(null);
-
   const selectedService = services.find(s => s.id === selectedServiceId);
   const blueprintSlug =
     (selectedService?.serviceType && selectedService.serviceType !== 'room'
@@ -217,14 +214,20 @@ export function BookingRequestModal({
     return Math.max(1, diff);
   }, [isStayCategory, selectedDate, selectedCheckOutDate]);
 
-  const basePriceMinor = selectedService
-    ? (selectedService.priceMinor ??
-      (selectedService as any).basePriceMinor ??
-      0)
-    : business.priceMinor || 0;
-  const estimatedPriceMinor = isStayCategory
-    ? basePriceMinor * stayNights
-    : basePriceMinor;
+  const sourcePrice = bookingSnapshotMoney(
+    selectedService
+      ? (selectedService.priceMinor ?? (selectedService as any).basePriceMinor)
+      : business.priceMinor,
+    selectedService ? selectedService.currency : business.currency,
+  );
+  const basePriceMinor = sourcePrice?.minor;
+  const estimatedPrice =
+    sourcePrice &&
+    bookingSnapshotMoney(
+      sourcePrice.minor * (isStayCategory ? stayNights : 1),
+      sourcePrice.currency,
+    );
+  const estimatedPriceMinor = estimatedPrice?.minor;
 
   const checkInStr = format(selectedDate, 'yyyy-MM-dd');
   const checkOutStr = isStayCategory
@@ -241,29 +244,32 @@ export function BookingRequestModal({
 
   const isHoldExpired = Boolean(activeHold && holdRemainingSec <= 0);
 
-  const priceBreakdown: BookingPriceBreakdown = useMemo(
-    () => ({
-      unitPriceMinor: basePriceMinor,
-      unitLabel: isStayCategory ? 'night' : 'unit',
-      unitsCount: 1,
-      durationCount: stayNights,
-      durationLabel: isStayCategory
-        ? stayNights === 1
-          ? 'night'
-          : 'nights'
-        : 'booking',
-      subtotalMinor: estimatedPriceMinor,
-      taxMinor: 0,
-      discountMinor: 0,
-      platformFeeMinor: 0,
-      convenienceFeeMinor: 0,
-      totalMinor: estimatedPriceMinor,
-      travelerPaysMinor: estimatedPriceMinor,
-      currency: business.currency || 'INR',
-    }),
+  const priceBreakdown: BookingPriceBreakdown | null = useMemo(
+    () =>
+      sourcePrice && estimatedPriceMinor !== undefined
+        ? {
+            unitPriceMinor: sourcePrice.minor,
+            unitLabel: isStayCategory ? 'night' : 'unit',
+            unitsCount: 1,
+            durationCount: stayNights,
+            durationLabel: isStayCategory
+              ? stayNights === 1
+                ? 'night'
+                : 'nights'
+              : 'booking',
+            subtotalMinor: estimatedPriceMinor,
+            taxMinor: 0,
+            discountMinor: 0,
+            platformFeeMinor: 0,
+            convenienceFeeMinor: 0,
+            totalMinor: estimatedPriceMinor,
+            travelerPaysMinor: estimatedPriceMinor,
+            currency: sourcePrice.currency,
+          }
+        : null,
     [
       basePriceMinor,
-      business.currency,
+      sourcePrice?.currency,
       estimatedPriceMinor,
       isStayCategory,
       stayNights,
@@ -411,6 +417,15 @@ export function BookingRequestModal({
   };
 
   const handleSubmit = async () => {
+    const epoch = getSessionEpoch();
+    if (!getSyncAccountId()) return;
+    if (!priceBreakdown || !estimatedPrice || estimatedPrice.minor <= 0) {
+      appAlert(
+        'Price unavailable',
+        'Review the service price and currency before submitting a booking.',
+      );
+      return;
+    }
     if (isOwnListing || business.isOwnedByCurrentUser) {
       appLogger.warn(
         'BOOKING',
@@ -481,73 +496,70 @@ export function BookingRequestModal({
         },
       });
 
-      const bookingRef =
-        (res as any)?.bookingReference ||
-        (res as any)?.data?.bookingReference ||
-        (res as any)?.reference ||
-        `BK-${Date.now().toString().slice(-4)}`;
-      const bookingId = (res as any)?.id || (res as any)?.data?.id;
-
-      let requiresGateway = false;
-      let checkoutData: BookingCheckoutResult | null = null;
-      if (bookingId) {
+      if (epoch !== getSessionEpoch()) return;
+      const booking = res?.success === true ? res.data : null;
+      if (!booking || typeof booking.id !== 'string' || !booking.id)
+        throw new Error(
+          'Booking request not verified. Review your existing bookings before retrying.',
+        );
+      const bookingId = booking.id;
+      const bookingRef = booking.bookingReference;
+      const quote = reviewBookingQuote(booking, bookingId);
+      // A booking request may exist independently of payment. Never create
+      // online orders until verified online payment status is usable.
+      let hostConfirmed = false;
+      if (
+        paymentMode === 'PAY_AT_HOST' &&
+        quote &&
+        quote.currency === estimatedPrice.currency &&
+        quote.minor === estimatedPrice.minor &&
+        booking.paymentMode === 'PAY_AT_HOST'
+      ) {
         try {
-          const checkoutRes: any = await checkoutMutation.mutateAsync({
+          await checkoutMutation.mutateAsync({
             bookingRequestId: bookingId,
-            paymentMode,
+            paymentMode: 'PAY_AT_HOST',
             idempotencyKey: `chk_${idempotencyKeyRef.current}`,
+            reviewedBooking: booking,
           });
-          checkoutData = checkoutRes?.data || checkoutRes || null;
-          requiresGateway = Boolean(checkoutData?.requiresGatewayCheckout);
-        } catch (checkoutErr: any) {
-          appLogger.warn(
-            'BOOKING',
-            `Post-booking checkout warning: ${normalizeApiError(checkoutErr).message}`,
-            { bookingId },
-          );
+          hostConfirmed = epoch === getSessionEpoch();
+        } catch {
+          // A failed or uncertain response is not a confirmed reservation.
         }
       }
-
-      if (selectedTripId) {
+      if (epoch !== getSessionEpoch()) return;
+      if (selectedTripId)
         queryClient.invalidateQueries({
           queryKey: ['trips', selectedTripId, 'plan'],
         });
-      }
-
       completedCheckoutRef.current = true;
-
-      localNotificationService.notifyBookingCreated(
-        business.businessName,
-        bookingRef,
-        bookingId,
-      );
-
-      if (requiresGateway && checkoutData && bookingId) {
-        setStep('details');
-        setActiveHold(null);
-        setHoldRemainingSec(0);
-        setGatewaySheet({
-          bookingId,
+      if (!hostConfirmed && typeof bookingRef === 'string' && bookingRef)
+        void localNotificationService.notifyBookingCreated(
+          business.businessName,
           bookingRef,
-          result: checkoutData,
-        });
-        return;
-      }
+          bookingId,
+        );
 
-      showToast.success(
-        paymentMode === 'PAY_AT_HOST'
-          ? 'Booking confirmed! Pay host on arrival.'
-          : 'Booking locked & confirmed!',
-      );
+      if (hostConfirmed)
+        showToast.success('Booking confirmed! Pay host on arrival.');
+      else if (paymentMode === 'ONLINE_ESCROW')
+        showToast.info(
+          'Booking request saved',
+          'Online payment verification is unavailable. No new online payment was initiated here.',
+        );
+      else
+        showToast.info(
+          'Booking request saved',
+          'Pay-at-host confirmation is not verified. Review the exact saved booking before continuing.',
+        );
 
       setStep('details');
       setActiveHold(null);
       setHoldRemainingSec(0);
       onClose();
-      if (bookingId) {
-        router.push(`/(app)/bookings/${bookingId}` as any);
-      }
+      router.push(`/(app)/bookings/${bookingId}` as any);
     } catch (err: any) {
+      if (epoch !== getSessionEpoch()) return;
       const normalized = normalizeApiError(err);
       appLogger.error(
         'BOOKING',
@@ -584,7 +596,7 @@ export function BookingRequestModal({
   return (
     <>
       <BottomSheet
-        visible={visible && !gatewaySheet}
+        visible={visible}
         onClose={handleCloseModal}
         title={selectedService?.name || business.businessName}
         subtitle={`📍 ${business.address ? `${business.address}, ` : ''}${
@@ -639,10 +651,16 @@ export function BookingRequestModal({
                 style={{ minWidth: 96 }}
               />
               <Button
-                title={isHoldExpired ? 'Hold Expired' : 'Confirm & Pay'}
+                title={
+                  isHoldExpired
+                    ? 'Hold Expired'
+                    : paymentMode === 'PAY_AT_HOST'
+                      ? 'Request pay at host'
+                      : 'Save Booking Request'
+                }
                 variant="primary"
                 size="lg"
-                disabled={isHoldExpired}
+                disabled={isHoldExpired || !priceBreakdown}
                 loading={
                   createBookingMutation.isPending || checkoutMutation.isPending
                 }
@@ -678,7 +696,10 @@ export function BookingRequestModal({
                 { color: theme.colors.textPrimary },
               ]}
             >
-              {formatAmount(basePriceMinor / 100, business.currency || 'INR')}
+              {formatBookingSnapshotMoney(
+                basePriceMinor,
+                sourcePrice?.currency,
+              )}
             </Text>
           </View>
         </View>
@@ -732,7 +753,10 @@ export function BookingRequestModal({
                 { color: theme.colors.textPrimary },
               ]}
             >
-              {formatAmount(basePriceMinor / 100, business.currency || 'INR')}
+              {formatBookingSnapshotMoney(
+                basePriceMinor,
+                sourcePrice?.currency,
+              )}
             </Text>
           </View>
           <View style={styles.modalSpecDivider} />
@@ -845,8 +869,8 @@ export function BookingRequestModal({
                     [
                       {
                         mode: 'ONLINE_ESCROW' as const,
-                        title: 'Pay Online Escrow',
-                        subtitle: 'Instant hold & protected release',
+                        title: 'Online Escrow (unavailable)',
+                        subtitle: 'Save request without starting payment',
                       },
                       {
                         mode: 'PAY_AT_HOST' as const,
@@ -903,6 +927,7 @@ export function BookingRequestModal({
                 <PriceDetailsAccordion
                   breakdown={priceBreakdown}
                   defaultExpanded
+                  isEstimate
                   isLockedHold={Boolean(activeHold)}
                   holdCountdownText={
                     activeHold && !isHoldExpired
@@ -966,7 +991,10 @@ export function BookingRequestModal({
                             weight="bold"
                             style={{ color: theme.colors.accent }}
                           >
-                            {formatAmount(svc.priceMinor / 100, svc.currency)}
+                            {formatBookingSnapshotMoney(
+                              svc.priceMinor,
+                              svc.currency,
+                            )}
                           </Typography>
                         </TouchableOpacity>
                       );
@@ -1478,36 +1506,13 @@ export function BookingRequestModal({
                   onChangeTravelerAttributes={setTravelerAttributes}
                   travelerFormErrors={travelerFormErrors}
                   priceBreakdown={priceBreakdown}
+                  priceIsEstimate
                 />
               </View>
             </>
           )}
         </ScrollView>
       </BottomSheet>
-
-      <PaymentGatewaySheet
-        visible={Boolean(gatewaySheet)}
-        checkoutResult={gatewaySheet?.result || null}
-        bookingId={gatewaySheet?.bookingId || ''}
-        businessName={business.businessName}
-        bookingReference={gatewaySheet?.bookingRef}
-        onClose={() => {
-          const bId = gatewaySheet?.bookingId;
-          setGatewaySheet(null);
-          onClose();
-          if (bId) {
-            router.push(`/(app)/bookings/${bId}` as any);
-          }
-        }}
-        onSuccess={() => {
-          const bId = gatewaySheet?.bookingId;
-          setGatewaySheet(null);
-          onClose();
-          if (bId) {
-            router.push(`/(app)/bookings/${bId}` as any);
-          }
-        }}
-      />
     </>
   );
 }

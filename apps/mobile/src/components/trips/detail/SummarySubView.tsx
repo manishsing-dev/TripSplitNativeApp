@@ -1,3 +1,4 @@
+import { formatVerifiedReportMoney } from '../../../utils/reportMoney';
 import GlobalLoader from '../../common/GlobalLoader';
 import AppIcon from '../../common/AppIcon';
 import React from 'react';
@@ -220,8 +221,8 @@ export const SummarySubView = ({
             letterSpacing: -1,
           }}
         >
-          {cs}
-          {totalSpent.toLocaleString('en-IN')}
+          {formatVerifiedReportMoney(totalSpent, summary.baseCurrency) ??
+            'Amount unavailable'}
         </Text>
         <Text
           style={{
@@ -230,8 +231,10 @@ export const SummarySubView = ({
             marginTop: 4,
           }}
         >
-          {stopsList.length} stop{stopsList.length !== 1 ? 's' : ''} •{' '}
-          {membersList.length} member{membersList.length !== 1 ? 's' : ''} •{' '}
+          {summary.offlineSnapshot
+            ? 'Cached totals · destination breakdown unavailable'
+            : `${stopsList.length} stop${stopsList.length !== 1 ? 's' : ''}`}{' '}
+          • {membersList.length} member{membersList.length !== 1 ? 's' : ''} •{' '}
           {durDays} days duration
         </Text>
       </LinearGradient>
@@ -282,9 +285,14 @@ export const SummarySubView = ({
           <View style={{ gap: 14 }}>
             {stopsList.map((stop: any, idx: number) => {
               const stopSpent =
-                stop.totalSpentBase || stop.totalSpentLocal || 0;
+                typeof stop.totalSpentBase === 'number' &&
+                Number.isFinite(stop.totalSpentBase)
+                  ? stop.totalSpentBase
+                  : null;
               const percent =
-                totalSpent > 0 ? Math.round((stopSpent / totalSpent) * 100) : 0;
+                stopSpent !== null && totalSpent > 0
+                  ? Math.round((stopSpent / totalSpent) * 100)
+                  : null;
               return (
                 <View key={stop.stopId || stop._id || idx}>
                   <View
@@ -335,8 +343,10 @@ export const SummarySubView = ({
                           color: theme.colors.textPrimary,
                         }}
                       >
-                        {cs}
-                        {stopSpent.toLocaleString('en-IN')}
+                        {formatVerifiedReportMoney(
+                          stopSpent,
+                          summary.baseCurrency,
+                        ) ?? 'Base unavailable'}
                       </Text>
                       <Text
                         style={{
@@ -345,7 +355,7 @@ export const SummarySubView = ({
                           color: theme.colors.textSecondary,
                         }}
                       >
-                        {percent}%
+                        {percent === null ? '—' : `${percent}%`}
                       </Text>
                     </View>
                   </View>
@@ -361,7 +371,7 @@ export const SummarySubView = ({
                   >
                     <View
                       style={{
-                        width: `${Math.max(percent, 4)}%`,
+                        width: `${percent ?? 0}%`,
                         height: '100%',
                         backgroundColor: '#2563EB',
                         borderRadius: 3,

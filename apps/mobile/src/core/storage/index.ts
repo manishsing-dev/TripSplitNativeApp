@@ -8,16 +8,19 @@ export const storage = {
   async saveTokens(tokens: {
     accessToken: string;
     refreshToken?: string;
+    ownerId?: string;
   }): Promise<void> {
     await SecureStorage.saveTokens({
       accessToken: tokens.accessToken,
       refreshToken: tokens.refreshToken,
+      ...(tokens.ownerId ? { ownerId: tokens.ownerId } : {}),
     });
   },
 
   async getTokens(): Promise<{
     accessToken: string;
     refreshToken?: string;
+    ownerId?: string;
   } | null> {
     return SecureStorage.getTokens();
   },

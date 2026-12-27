@@ -26,11 +26,11 @@ import {
   VendorPayoutsResponse,
   VendorWalletSummary,
 } from '../../types/local.types';
+import { resolveMediaUri } from '../../utils/formatters';
 import {
-  formatAmount,
-  formatCurrency,
-  resolveMediaUri,
-} from '../../utils/formatters';
+  formatRecordedMinor,
+  vendorRecordedWallet,
+} from '../../utils/vendorPayoutReview';
 import { haptics } from '../../utils/haptics';
 
 export interface VendorHomeCockpitProps {
@@ -57,32 +57,6 @@ const SPRING_PRESS = {
   stiffness: 360,
   mass: 0.85,
 };
-
-function safeFormatMinorBigInt(
-  val: string | number | null | undefined,
-  currency = 'INR',
-): string {
-  try {
-    const clean =
-      val === null || val === undefined || val === ''
-        ? '0'
-        : String(val).trim().split('.')[0] || '0';
-    const amount = Number(BigInt(clean)) / 100;
-    try {
-      return formatCurrency(amount, currency);
-    } catch {
-      return formatAmount(amount, currency);
-    }
-  } catch {
-    const fallbackNum = Number(val || 0) / 100;
-    const safeNum = Number.isFinite(fallbackNum) ? fallbackNum : 0;
-    try {
-      return formatCurrency(safeNum, currency);
-    } catch {
-      return formatAmount(safeNum, currency);
-    }
-  }
-}
 
 interface QuickActionItem {
   key: string;
@@ -158,7 +132,6 @@ export function VendorHomeCockpit({
   organization,
   businesses,
   dashboardStats,
-  walletSummary,
   payoutsData,
   pendingBookings = [],
   onAcceptBooking,
@@ -176,13 +149,10 @@ export function VendorHomeCockpit({
 
   const activeBiz = businesses[0] || null;
   const activeBizId = activeBiz?.id || activeBiz?._id;
-  const currency =
-    walletSummary?.currency || payoutsData?.summary?.currency || 'INR';
 
   const rawKycState = String(
     activeBiz?.kycState ||
       activeBiz?.kycStatus ||
-      walletSummary?.kycStatus ||
       vendorProfile?.kycStatus ||
       (activeBiz?.isVerified ? 'APPROVED_LIVE' : 'PENDING'),
   ).toUpperCase();
@@ -235,20 +205,13 @@ export function VendorHomeCockpit({
     activeBiz?.name ||
     'Your Hospitality Hub';
 
-  const availablePayoutText = safeFormatMinorBigInt(
-    walletSummary?.walletBalanceMinor ??
-      payoutsData?.summary?.walletBalanceMinor ??
-      payoutsData?.summary?.completedEarningsMinor ??
-      '0',
-    currency,
+  const availablePayoutText = vendorRecordedWallet(
+    payoutsData,
+    'walletBalanceMinor',
   );
-
-  const escrowHeldText = safeFormatMinorBigInt(
-    walletSummary?.pendingEscrowMinor ??
-      payoutsData?.summary?.pendingEscrowMinor ??
-      payoutsData?.summary?.upcomingConfirmedMinor ??
-      '0',
-    currency,
+  const escrowHeldText = vendorRecordedWallet(
+    payoutsData,
+    'pendingEscrowMinor',
   );
 
   const activeBookingsCount =
@@ -456,7 +419,7 @@ export function VendorHomeCockpit({
             <Text
               style={[styles.bentoLabel, { color: theme.colors.textSecondary }]}
             >
-              Available Payout
+              Recorded Wallet
             </Text>
             <View
               style={[
@@ -494,7 +457,7 @@ export function VendorHomeCockpit({
             <Text
               style={[styles.bentoLabel, { color: theme.colors.textSecondary }]}
             >
-              Escrow Held
+              Recorded Escrow
             </Text>
             <View
               style={[
@@ -637,13 +600,9 @@ export function VendorHomeCockpit({
           </View>
 
           {visiblePending.map(booking => {
-            const minor =
-              booking.priceBreakdown?.hostReceivesMinor ??
-              booking.priceSnapshotMinor ??
-              0;
-            const payoutFormatted = safeFormatMinorBigInt(
-              minor,
-              booking.currency || currency,
+            const payoutFormatted = formatRecordedMinor(
+              booking.priceSnapshotMinor,
+              booking.currency,
             );
             return (
               <TouchableOpacity

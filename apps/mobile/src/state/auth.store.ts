@@ -5,10 +5,17 @@ import {
   statusCodes,
 } from '@react-native-google-signin/google-signin';
 import { authApi, usersApi } from '@/services/api';
-import { clearApiEtagCache } from '@/services/api/client';
+import { ApiError, clearApiEtagCache } from '@/services/api/client';
+import { readVerifiedTokenPair } from '../services/api/refreshTokenContract';
+import { isTransientOfflineError } from '../utils/networkErrors';
 import { biometricAuth } from '@/services/biometrics/biometricAuth';
 
-import { bindSyncAccount, getSessionEpoch } from '../db/sessionEpoch';
+import {
+  AccountSessionChangedError,
+  assertSessionEpoch,
+  bindSyncAccount,
+  getSessionEpoch,
+} from '../db/sessionEpoch';
 
 const sessionResetListeners = new Set<() => void>();
 export function registerSessionResetListener(listener: () => void): () => void {
@@ -96,10 +103,56 @@ function withTimeout<T>(
   });
 }
 
+// A new auth intent supersedes older initialization/sign-in work immediately,
+// before the first await. The session epoch also cancels account-bound reads.
+let authIntentGeneration = 0;
+type AuthIntent = { generation: number; epoch: number };
+function beginAuthIntent(invalidate = false): AuthIntent {
+  const generation = ++authIntentGeneration;
+  if (invalidate) bindSyncAccount(null, true);
+  return { generation, epoch: getSessionEpoch() };
+}
+function isCurrentIntent(intent: AuthIntent) {
+  return (
+    intent.generation === authIntentGeneration &&
+    intent.epoch === getSessionEpoch()
+  );
+}
+function assertAuthIntent(intent: AuthIntent) {
+  if (!isCurrentIntent(intent)) throw new AccountSessionChangedError();
+}
+function verifiedOwner(user: IUser | null | undefined): string {
+  const owner = user?._id || (user as any)?.id;
+  if (typeof owner !== 'string' || !owner)
+    throw new ApiError('Invalid account identity', 403, 'INVALID_ACCOUNT');
+  return owner;
+}
+function isAuthDenied(error: any) {
+  return [401, 403].includes(error?.statusCode ?? error?.response?.status);
+}
+function isStartupOffline(error: any) {
+  const status = error?.statusCode ?? error?.response?.status;
+  if (typeof status === 'number' && status !== 0) return false;
+  return (
+    isTransientOfflineError(error) &&
+    (status === 0 ||
+      !!error?.isAxiosError ||
+      [
+        'NETWORK_OFFLINE',
+        'NETWORK_ERROR',
+        'TIMEOUT',
+        'ECONNABORTED',
+        'ERR_NETWORK',
+      ].includes(error?.code) ||
+      /offline|network error/i.test(String(error?.message || '')))
+  );
+}
+
 const fetchAndApplyPreferences = async () => {
+  const epoch = getSessionEpoch();
   try {
     const response = await usersApi.getPreferences();
-    if (response.success && response.data) {
+    if (epoch === getSessionEpoch() && response.success && response.data) {
       const prefs = (response.data as any).preferences || response.data;
       if (prefs.appearance || prefs.theme) {
         useThemeStore
@@ -229,126 +282,191 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
   error: null,
 
   initialize: async () => {
-    try {
-      set({ isLoading: true, error: null });
-      const storedTokens = await storage.getTokens();
-
-      if (storedTokens && storedTokens.accessToken) {
-        const tokenPair: TokenPair = {
-          accessToken: storedTokens.accessToken,
-          refreshToken: storedTokens.refreshToken || '',
-        };
-        set({ tokens: tokenPair });
-
-        try {
-          const response = await authApi.getProfile();
-          if (response.success && response.data?.user) {
-            const hydrated = hydrateUserWithPersistedMode(response.data.user);
-            storage.setObject('cached_user', hydrated);
-            set({
-              user: hydrated,
-              isAuthenticated: true,
-              isLoading: false,
-              isInitialized: true,
-            });
-            fetchAndApplyPreferences();
-            return;
-          }
-        } catch (profileError: any) {
-          const status =
-            profileError?.response?.status || profileError?.statusCode;
-          if (status === 401 && storedTokens.refreshToken) {
-            try {
-              const refreshResponse = await authApi.refreshToken(
-                storedTokens.refreshToken,
-              );
-              if (refreshResponse.success && refreshResponse.data) {
-                await storage.saveTokens(refreshResponse.data);
-                set({ tokens: refreshResponse.data });
-
-                const profileResponse = await authApi.getProfile();
-                if (profileResponse.success && profileResponse.data?.user) {
-                  const hydrated = hydrateUserWithPersistedMode(
-                    profileResponse.data.user,
-                  );
-                  storage.setObject('cached_user', hydrated);
-                  set({
-                    user: hydrated,
-                    isAuthenticated: true,
-                    isLoading: false,
-                    isInitialized: true,
-                  });
-                  fetchAndApplyPreferences();
-                  return;
-                }
-              }
-            } catch (refreshErr: any) {
-              const refreshStatus =
-                refreshErr?.response?.status || refreshErr?.statusCode;
-              if (refreshStatus === 401 || refreshStatus === 403) {
-                await storage.clearTokens();
-                storage.delete('cached_user');
-              } else {
-                const cachedUser = storage.getObject<IUser>('cached_user');
-                if (cachedUser) {
-                  set({
-                    user: hydrateUserWithPersistedMode(cachedUser),
-                    isAuthenticated: true,
-                    isLoading: false,
-                    isInitialized: true,
-                  });
-                  return;
-                }
-              }
-            }
-          } else {
-            const cachedUser = storage.getObject<IUser>('cached_user');
-            if (cachedUser) {
-              set({
-                user: hydrateUserWithPersistedMode(cachedUser),
-                isAuthenticated: true,
-                isLoading: false,
-                isInitialized: true,
-              });
-              return;
-            }
-          }
-        }
-      }
-
+    const intent = beginAuthIntent();
+    const finishSignedOut = (error = null as string | null) => {
+      if (!isCurrentIntent(intent)) return;
       set({
         user: null,
         tokens: null,
         isAuthenticated: false,
         isLoading: false,
         isInitialized: true,
+        error,
       });
-    } catch {
+    };
+    const clearDenied = async () => {
+      assertAuthIntent(intent);
+      await storage.clearTokens();
+      assertAuthIntent(intent);
+      storage.delete('cached_user');
+    };
+    const establishVerifiedProfile = async (user: IUser) => {
+      const ownerId = verifiedOwner(user);
+      const latest = await storage.getTokens();
+      assertAuthIntent(intent);
+      if (
+        !latest?.accessToken ||
+        (latest.ownerId && latest.ownerId !== ownerId) ||
+        get().tokens?.accessToken !== latest.accessToken
+      )
+        throw new ApiError(
+          'Account credentials do not match',
+          403,
+          'ACCOUNT_MISMATCH',
+        );
+      // Legacy ownerless secure credentials are bound only by a successful
+      // member's own server profile, never by the global cached user.
+      if (!latest.ownerId) {
+        await storage.saveTokens({ ...latest, ownerId });
+        assertAuthIntent(intent);
+      }
+      const hydrated = hydrateUserWithPersistedMode(user);
+      storage.setObject('cached_user', hydrated);
       set({
+        user: hydrated,
+        tokens: {
+          accessToken: latest.accessToken,
+          refreshToken: latest.refreshToken || '',
+        },
+        isAuthenticated: true,
         isLoading: false,
         isInitialized: true,
-        error: 'Failed to initialize auth',
+        error: null,
       });
+      fetchAndApplyPreferences();
+    };
+    const restoreOwnedOfflineProfile = async (ownerId?: string) => {
+      if (!ownerId) return false;
+      const latest = await storage.getTokens();
+      assertAuthIntent(intent);
+      const cached = storage.getObject<IUser>('cached_user');
+      if (
+        !latest?.accessToken ||
+        latest.ownerId !== ownerId ||
+        !cached ||
+        (cached._id || (cached as any).id) !== ownerId ||
+        get().tokens?.accessToken !== latest.accessToken
+      )
+        return false;
+      set({
+        user: hydrateUserWithPersistedMode(cached),
+        tokens: {
+          accessToken: latest.accessToken,
+          refreshToken: latest.refreshToken || '',
+        },
+        isAuthenticated: true,
+        isLoading: false,
+        isInitialized: true,
+        error: null,
+      });
+      return true;
+    };
+
+    try {
+      set({ isLoading: true, error: null });
+      const stored = await storage.getTokens();
+      assertAuthIntent(intent);
+      if (!stored?.accessToken) {
+        finishSignedOut();
+        return;
+      }
+      set({
+        tokens: {
+          accessToken: stored.accessToken,
+          refreshToken: stored.refreshToken || '',
+        },
+      });
+      try {
+        const response = await authApi.getProfile();
+        assertAuthIntent(intent);
+        if (!response.success || !response.data?.user)
+          throw new ApiError('Invalid account profile', 502, 'INVALID_PROFILE');
+        await establishVerifiedProfile(response.data.user);
+        return;
+      } catch (profileError: any) {
+        assertAuthIntent(intent);
+        const status =
+          profileError?.statusCode ?? profileError?.response?.status;
+        if (status === 401 && stored.refreshToken) {
+          try {
+            const refreshResponse = await authApi.refreshToken(
+              stored.refreshToken,
+            );
+            assertAuthIntent(intent);
+            const tokens = refreshResponse.success
+              ? readVerifiedTokenPair(refreshResponse.data)
+              : null;
+            if (!tokens)
+              throw new ApiError(
+                'Invalid session refresh response',
+                502,
+                'INVALID_REFRESH',
+              );
+            await storage.saveTokens({
+              ...tokens,
+              ...(stored.ownerId ? { ownerId: stored.ownerId } : {}),
+            });
+            assertAuthIntent(intent);
+            set({ tokens });
+            const profileResponse = await authApi.getProfile();
+            assertAuthIntent(intent);
+            if (!profileResponse.success || !profileResponse.data?.user)
+              throw new ApiError(
+                'Invalid account profile',
+                502,
+                'INVALID_PROFILE',
+              );
+            await establishVerifiedProfile(profileResponse.data.user);
+            return;
+          } catch (refreshError: any) {
+            assertAuthIntent(intent);
+            if (isAuthDenied(refreshError)) await clearDenied();
+            // Once the server denied the profile, a failed refresh cannot
+            // turn that denial into an authenticated cached session, even on
+            // a subsequent offline restart. Keep tokens for an online retry.
+            else storage.delete('cached_user');
+          }
+        } else if (isAuthDenied(profileError)) await clearDenied();
+        else if (
+          isStartupOffline(profileError) &&
+          (await restoreOwnedOfflineProfile(stored.ownerId))
+        )
+          return;
+      }
+      finishSignedOut();
+    } catch {
+      finishSignedOut('Failed to initialize auth');
     }
   },
 
   loginWithEmail: async (email: string, password: string) => {
+    const intent = beginAuthIntent(true);
     try {
-      set({ isLoading: true, error: null });
+      set({
+        user: null,
+        tokens: null,
+        isAuthenticated: false,
+        isLoading: true,
+        error: null,
+      });
 
       const userCredential = await auth().signInWithEmailAndPassword(
         email,
         password,
       );
+      assertAuthIntent(intent);
       try {
         await userCredential.user.reload();
       } catch {}
+      assertAuthIntent(intent);
 
       if (!userCredential.user.emailVerified) {
         try {
           await userCredential.user.sendEmailVerification();
         } catch {}
+        assertAuthIntent(intent);
         await auth().signOut();
+        assertAuthIntent(intent);
         set({
           user: null,
           tokens: null,
@@ -365,8 +483,10 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       }
 
       const idToken = await userCredential.user.getIdToken(true);
+      assertAuthIntent(intent);
 
       const response = await authApi.login(idToken);
+      assertAuthIntent(intent);
       if (response.success && response.data) {
         if (response.data.requires2FA && response.data.pending2faToken) {
           set({
@@ -389,12 +509,15 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
           throw new Error(response.message || 'Login failed');
         }
         const hydrated = hydrateUserWithPersistedMode(user);
-        bindSyncAccount(null, true);
-        const loginEpoch = getSessionEpoch();
+        assertAuthIntent(intent);
+        if (!readVerifiedTokenPair(tokens))
+          throw new Error('Invalid sign-in credentials');
         storage.delete('cached_user');
-        await storage.saveTokens(tokens);
-        if (loginEpoch !== getSessionEpoch())
-          throw new Error('Sign-in superseded');
+        await storage.saveTokens({
+          ...tokens,
+          ownerId: verifiedOwner(hydrated),
+        });
+        assertAuthIntent(intent);
         storage.setObject('cached_user', hydrated);
 
         set({
@@ -410,6 +533,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         throw new Error(response.message || 'Login failed');
       }
     } catch (error: any) {
+      if (!isCurrentIntent(intent)) throw error;
       const normalized = normalizeApiError(error);
       set({
         isLoading: false,
@@ -428,6 +552,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       throw new Error('Two-factor session expired. Please sign in again.');
     }
 
+    const intent = beginAuthIntent(true);
     try {
       set({ isLoading: true, error: null });
       const response = await authApi.verify2FALogin({
@@ -436,6 +561,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         isBackupCode: options?.isBackupCode,
       });
 
+      assertAuthIntent(intent);
       if (!response.success || !response.data?.user || !response.data?.tokens) {
         throw new Error(response.message || 'Two-factor verification failed.');
       }
@@ -443,12 +569,12 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       const { user, tokens, usedBackupCode, backupCodesRemaining } =
         response.data;
       const hydrated = hydrateUserWithPersistedMode(user);
-      bindSyncAccount(null, true);
-      const loginEpoch = getSessionEpoch();
+      assertAuthIntent(intent);
+      if (!readVerifiedTokenPair(tokens))
+        throw new Error('Invalid sign-in credentials');
       storage.delete('cached_user');
-      await storage.saveTokens(tokens);
-      if (loginEpoch !== getSessionEpoch())
-        throw new Error('Sign-in superseded');
+      await storage.saveTokens({ ...tokens, ownerId: verifiedOwner(hydrated) });
+      assertAuthIntent(intent);
       storage.setObject('cached_user', hydrated);
 
       set({
@@ -471,6 +597,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
             : (hydrated.twoFactorBackupCodesRemaining ?? 0),
       };
     } catch (error: any) {
+      if (!isCurrentIntent(intent)) throw error;
       const normalized = normalizeApiError(error);
       set({
         isLoading: false,
@@ -481,6 +608,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
   },
 
   cancelPendingTwoFactor: () => {
+    beginAuthIntent(true);
     set({ pending2fa: null, error: null, isLoading: false });
   },
 
@@ -491,8 +619,15 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
     phoneNumber: string,
   ) => {
     let createdFirebaseUser: any = null;
+    const intent = beginAuthIntent(true);
     try {
-      set({ isLoading: true, error: null });
+      set({
+        user: null,
+        tokens: null,
+        isAuthenticated: false,
+        isLoading: true,
+        error: null,
+      });
 
       const antiSpam = validateRegistrationAntiSpam(
         email,
@@ -509,14 +644,17 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         email,
         password,
       );
+      assertAuthIntent(intent);
       createdFirebaseUser = userCredential.user;
       const idToken = await createdFirebaseUser.getIdToken(true);
+      assertAuthIntent(intent);
 
       const response = await authApi.register(idToken, {
         displayName,
         phoneNumber: phoneNumber || undefined,
       });
 
+      assertAuthIntent(intent);
       if (!response.success) {
         throw new Error(response.message || 'Registration failed');
       }
@@ -525,7 +663,9 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         await createdFirebaseUser.sendEmailVerification();
       } catch {}
 
+      assertAuthIntent(intent);
       await auth().signOut();
+      assertAuthIntent(intent);
 
       set({
         user: null,
@@ -535,9 +675,11 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         isLoading: false,
       });
     } catch (error: any) {
+      if (!isCurrentIntent(intent)) throw error;
       if (createdFirebaseUser) {
         await createdFirebaseUser.delete().catch(() => {});
       }
+      if (!isCurrentIntent(intent)) throw error;
       const normalized = normalizeApiError(error);
       set({
         isLoading: false,
@@ -548,8 +690,15 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
   },
 
   loginWithGoogle: async () => {
+    const intent = beginAuthIntent(true);
     try {
-      set({ isLoading: true, error: null });
+      set({
+        user: null,
+        tokens: null,
+        isAuthenticated: false,
+        isLoading: true,
+        error: null,
+      });
 
       ensureGoogleSignInConfigured();
       await withTimeout(
@@ -557,11 +706,13 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         8000,
         'Google Play Services check',
       );
+      assertAuthIntent(intent);
       const signInResult = await withTimeout(
         GoogleSignin.signIn(),
         60000,
         'Google Sign-In',
       );
+      assertAuthIntent(intent);
       const googleTokens =
         typeof GoogleSignin.getTokens === 'function'
           ? await withTimeout(
@@ -580,20 +731,24 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         throw new Error('Google Sign-In failed to return a valid ID token.');
       }
 
+      assertAuthIntent(intent);
       const googleCredential = auth.GoogleAuthProvider.credential(
         idToken,
         accessToken,
       );
       const userCredential =
         await auth().signInWithCredential(googleCredential);
+      assertAuthIntent(intent);
       const firebaseUser = userCredential.user;
 
       const firebaseIdToken = await firebaseUser.getIdToken(true);
 
+      assertAuthIntent(intent);
       let response: any;
       try {
         response = await authApi.login(firebaseIdToken);
       } catch (loginError: any) {
+        assertAuthIntent(intent);
         if (
           loginError?.response?.status === 404 ||
           loginError.message?.includes('No account found')
@@ -606,6 +761,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         }
       }
 
+      assertAuthIntent(intent);
       if (response.success && response.data) {
         if (response.data.requires2FA && response.data.pending2faToken) {
           set({
@@ -628,12 +784,15 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
           throw new Error(response.message || 'Google login failed');
         }
         const hydrated = hydrateUserWithPersistedMode(user);
-        bindSyncAccount(null, true);
-        const loginEpoch = getSessionEpoch();
+        assertAuthIntent(intent);
+        if (!readVerifiedTokenPair(tokens))
+          throw new Error('Invalid sign-in credentials');
         storage.delete('cached_user');
-        await storage.saveTokens(tokens);
-        if (loginEpoch !== getSessionEpoch())
-          throw new Error('Sign-in superseded');
+        await storage.saveTokens({
+          ...tokens,
+          ownerId: verifiedOwner(hydrated),
+        });
+        assertAuthIntent(intent);
         storage.setObject('cached_user', hydrated);
 
         set({
@@ -649,6 +808,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         throw new Error(response.message || 'Google login failed');
       }
     } catch (error: any) {
+      if (!isCurrentIntent(intent)) throw error;
       set({
         isLoading: false,
         error: error.message || 'Google login failed. Please try again.',
@@ -658,26 +818,38 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
   },
 
   loginWithGoogleIdToken: async (idToken: string) => {
+    const intent = beginAuthIntent(true);
     try {
-      set({ isLoading: true, error: null });
+      set({
+        user: null,
+        tokens: null,
+        isAuthenticated: false,
+        isLoading: true,
+        error: null,
+      });
 
+      assertAuthIntent(intent);
       const googleTokens =
         typeof GoogleSignin.getTokens === 'function'
           ? await GoogleSignin.getTokens().catch(() => null)
           : null;
+      assertAuthIntent(intent);
       const googleCredential = auth.GoogleAuthProvider.credential(
         idToken,
         googleTokens?.accessToken || undefined,
       );
       const userCredential =
         await auth().signInWithCredential(googleCredential);
+      assertAuthIntent(intent);
       const firebaseUser = userCredential.user;
       const firebaseIdToken = await firebaseUser.getIdToken(true);
 
+      assertAuthIntent(intent);
       let response: any;
       try {
         response = await authApi.login(firebaseIdToken);
       } catch (loginError: any) {
+        assertAuthIntent(intent);
         if (
           loginError?.response?.status === 404 ||
           loginError.message?.includes('No account found')
@@ -690,6 +862,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         }
       }
 
+      assertAuthIntent(intent);
       if (response.success && response.data) {
         if (response.data.requires2FA && response.data.pending2faToken) {
           set({
@@ -712,12 +885,15 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
           throw new Error(response.message || 'Google login failed');
         }
         const hydrated = hydrateUserWithPersistedMode(user);
-        bindSyncAccount(null, true);
-        const loginEpoch = getSessionEpoch();
+        assertAuthIntent(intent);
+        if (!readVerifiedTokenPair(tokens))
+          throw new Error('Invalid sign-in credentials');
         storage.delete('cached_user');
-        await storage.saveTokens(tokens);
-        if (loginEpoch !== getSessionEpoch())
-          throw new Error('Sign-in superseded');
+        await storage.saveTokens({
+          ...tokens,
+          ownerId: verifiedOwner(hydrated),
+        });
+        assertAuthIntent(intent);
         storage.setObject('cached_user', hydrated);
 
         set({
@@ -733,6 +909,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         throw new Error(response.message || 'Google login failed');
       }
     } catch (error: any) {
+      if (!isCurrentIntent(intent)) throw error;
       set({
         isLoading: false,
         error: error.message || 'Google login failed.',
@@ -742,8 +919,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
   },
 
   logout: async () => {
-    bindSyncAccount(null, true);
-    const logoutEpoch = getSessionEpoch();
+    const intent = beginAuthIntent(true);
     set({ isLoading: true });
     const { tokens } = get();
 
@@ -754,7 +930,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       auth().signOut(),
     ]);
 
-    if (logoutEpoch !== getSessionEpoch()) return;
+    if (!isCurrentIntent(intent)) return;
     try {
       clearPersistedActiveMode();
       clearApiEtagCache();
@@ -766,7 +942,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
     } catch (e) {
       console.error('Failed to clear storage:', e);
     } finally {
-      if (logoutEpoch !== getSessionEpoch()) return;
+      if (!isCurrentIntent(intent)) return;
       set({
         user: null,
         tokens: null,
@@ -780,13 +956,12 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
   },
 
   logoutAll: async () => {
-    bindSyncAccount(null, true);
-    const logoutEpoch = getSessionEpoch();
+    const intent = beginAuthIntent(true);
     set({ isLoading: true });
 
     await Promise.allSettled([authApi.logoutAll(), auth().signOut()]);
 
-    if (logoutEpoch !== getSessionEpoch()) return;
+    if (!isCurrentIntent(intent)) return;
     try {
       clearPersistedActiveMode();
       clearApiEtagCache();
@@ -798,7 +973,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
     } catch (e) {
       console.error('Failed to clear tokens:', e);
     } finally {
-      if (logoutEpoch !== getSessionEpoch()) return;
+      if (!isCurrentIntent(intent)) return;
       set({
         user: null,
         tokens: null,
@@ -924,6 +1099,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
     newPassword: string,
     options?: { signOutOtherDevices?: boolean },
   ) => {
+    const epoch = getSessionEpoch();
     try {
       set({ isLoading: true, error: null });
       const signOutOtherDevices = options?.signOutOtherDevices !== false;
@@ -944,18 +1120,30 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         targetEmail,
         currentPassword,
       );
+      assertSessionEpoch(epoch);
       const response = await authApi.changePassword({
         idToken,
         newPassword,
         signOutOtherDevices,
       });
 
+      assertSessionEpoch(epoch);
       if (!response.success || !response.data?.user) {
         throw new Error(response.message || 'Failed to update password.');
       }
 
+      if (verifiedOwner(response.data.user) !== verifiedOwner(get().user))
+        throw new ApiError(
+          'Account credentials do not match',
+          403,
+          'ACCOUNT_MISMATCH',
+        );
       if (response.data.tokens) {
-        await storage.saveTokens(response.data.tokens);
+        await storage.saveTokens({
+          ...response.data.tokens,
+          ownerId: verifiedOwner(response.data.user),
+        });
+        assertSessionEpoch(epoch);
         set({ tokens: response.data.tokens });
       }
 
@@ -970,7 +1158,9 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         await auth().currentUser?.reload();
       } catch {}
 
+      assertSessionEpoch(epoch);
       await biometricAuth.disableForSecurityChange('password_changed');
+      assertSessionEpoch(epoch);
 
       set({
         user: updatedUser,
@@ -978,6 +1168,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         isLoading: false,
       });
     } catch (error: any) {
+      if (epoch !== getSessionEpoch()) throw error;
       const normalized = normalizeApiError(error);
       set({
         isLoading: false,
@@ -991,6 +1182,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
     password: string,
     options?: { signOutOtherDevices?: boolean; forceReauth?: boolean },
   ) => {
+    const epoch = getSessionEpoch();
     try {
       set({ isLoading: true, error: null });
       const signOutOtherDevices = options?.signOutOtherDevices !== false;
@@ -1015,6 +1207,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       };
 
       let idToken = await getFreshToken(Boolean(options?.forceReauth));
+      assertSessionEpoch(epoch);
       let response: any;
       try {
         response = await authApi.setPassword({
@@ -1023,9 +1216,11 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
           signOutOtherDevices,
         });
       } catch (apiErr: any) {
+        assertSessionEpoch(epoch);
         const normalized = normalizeApiError(apiErr);
         if (normalized.code === 'REAUTH_REQUIRED' && !options?.forceReauth) {
           idToken = await getFreshToken(true);
+          assertSessionEpoch(epoch);
           response = await authApi.setPassword({
             idToken,
             newPassword: password,
@@ -1036,12 +1231,23 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         }
       }
 
+      assertSessionEpoch(epoch);
       if (!response.success || !response.data?.user) {
         throw new Error(response.message || 'Failed to set password.');
       }
 
+      if (verifiedOwner(response.data.user) !== verifiedOwner(get().user))
+        throw new ApiError(
+          'Account credentials do not match',
+          403,
+          'ACCOUNT_MISMATCH',
+        );
       if (response.data.tokens) {
-        await storage.saveTokens(response.data.tokens);
+        await storage.saveTokens({
+          ...response.data.tokens,
+          ownerId: verifiedOwner(response.data.user),
+        });
+        assertSessionEpoch(epoch);
         set({ tokens: response.data.tokens });
       }
 
@@ -1062,7 +1268,9 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         } catch {}
       }
 
+      assertSessionEpoch(epoch);
       await biometricAuth.disableForSecurityChange('password_changed');
+      assertSessionEpoch(epoch);
 
       set({
         user: updatedUser,
@@ -1070,6 +1278,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         isLoading: false,
       });
     } catch (error: any) {
+      if (epoch !== getSessionEpoch()) throw error;
       const normalized = normalizeApiError(error);
       set({
         isLoading: false,
@@ -1080,19 +1289,23 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
   },
 
   updateProfile: async (data: Partial<IUser>) => {
+    const epoch = getSessionEpoch();
     try {
       const response = await authApi.updateProfile(data);
+      assertSessionEpoch(epoch);
       if (response.success && response.data?.user) {
         storage.setObject('cached_user', response.data.user);
         set({ user: response.data.user });
       }
     } catch (error: any) {
+      if (epoch !== getSessionEpoch()) throw error;
       set({ error: error.message });
       throw error;
     }
   },
 
   switchActiveMode: async (mode: UserActiveMode) => {
+    const epoch = getSessionEpoch();
     appLogger.info('AUTH', `Switching active mode -> ${mode}`);
     const previousUser = get().user;
     if (previousUser) {
@@ -1104,6 +1317,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
 
     try {
       const response = await authApi.switchActiveMode(mode);
+      assertSessionEpoch(epoch);
       if (response.success && response.data?.user) {
         const updatedUser = response.data.user;
         const confirmedMode = updatedUser.activeMode || mode;
@@ -1117,6 +1331,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       }
       return get().user;
     } catch (error: any) {
+      if (epoch !== getSessionEpoch()) throw error;
       if (previousUser) {
         const fallbackMode = previousUser.activeMode || 'customer';
         writePersistedActiveMode(fallbackMode);
@@ -1134,8 +1349,10 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
   },
 
   refreshProfile: async () => {
+    const epoch = getSessionEpoch();
     try {
       const response = await authApi.getProfile();
+      assertSessionEpoch(epoch);
       if (response.success && response.data?.user) {
         storage.setObject('cached_user', response.data.user);
         set({ user: response.data.user });
@@ -1148,12 +1365,15 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
   },
 
   setUpiId: async (upiId: string) => {
+    const epoch = getSessionEpoch();
     try {
       const response = await authApi.setUpiId(upiId);
+      assertSessionEpoch(epoch);
       if (response.success && response.data?.user) {
         set({ user: response.data.user });
       }
     } catch (error: any) {
+      if (epoch !== getSessionEpoch()) throw error;
       set({ error: error.message });
       throw error;
     }

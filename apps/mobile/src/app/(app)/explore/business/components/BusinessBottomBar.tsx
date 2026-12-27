@@ -9,7 +9,10 @@ import {
 import { tabularNumbersStyle } from '@tripsplit/design-system';
 import { useTheme } from '../../../../../providers/ThemeProvider';
 import AppIcon from '../../../../../components/common/AppIcon';
-import { formatAmount } from '../../../../../utils/formatters';
+import {
+  bookingSnapshotMoney,
+  formatBookingSnapshotMoney,
+} from '../../../../../utils/bookingSnapshotMoney';
 import { haptics } from '../../../../../utils/haptics';
 
 interface BusinessBottomBarProps {
@@ -31,7 +34,7 @@ interface BusinessBottomBarProps {
 export function BusinessBottomBar({
   insetsBottom,
   startingPriceMinor,
-  currency = 'INR',
+  currency,
   isOwnListing = false,
   isPreviewAsCustomer = false,
   isVendorPreview = false,
@@ -46,8 +49,9 @@ export function BusinessBottomBar({
   const theme = useTheme();
 
   const formattedPrice =
-    startingPriceMinor != null && startingPriceMinor > 0
-      ? formatAmount(Math.round(startingPriceMinor / 100), currency)
+    bookingSnapshotMoney(startingPriceMinor, currency) &&
+    startingPriceMinor! > 0
+      ? formatBookingSnapshotMoney(startingPriceMinor, currency)
       : null;
 
   return (

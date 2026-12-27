@@ -2,25 +2,27 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { notificationsApi } from '../services/api';
 import { queryKeys } from './queryKeys';
 import { showToast } from '../utils/toast';
+import { assertSessionEpoch, getSessionEpoch } from '../db/sessionEpoch';
+import { reconcileClaimNotifications } from '../utils/notificationClaims';
 
 // ============================================================
 // Notifications List
 // ============================================================
 
 export function useNotifications(filters?: Record<string, any>) {
+  const queryClient = useQueryClient();
   return useQuery({
     queryKey: queryKeys.notifications.all(filters),
     queryFn: async () => {
-      try {
-        const response = await notificationsApi.getNotifications(filters);
-        return response.data;
-      } catch {
-        return {
-          notifications: [],
-          pagination: { total: 0, page: 1, limit: 20, pages: 1 },
-        };
+      const epoch = getSessionEpoch();
+      const response = await notificationsApi.getNotifications(filters);
+      assertSessionEpoch(epoch);
+      if (!response.success || !Array.isArray(response.data?.notifications)) {
+        throw new Error('Notifications unavailable');
       }
+      return reconcileClaimNotifications(queryClient, response.data, epoch);
     },
+    refetchOnMount: 'always',
   });
 }
 
@@ -32,12 +34,19 @@ export function useUnreadCount() {
   return useQuery({
     queryKey: queryKeys.notifications.unreadCount,
     queryFn: async () => {
-      try {
-        const response = await notificationsApi.getUnreadCount();
-        return response.data?.unreadCount ?? 0;
-      } catch {
-        return 0;
+      const epoch = getSessionEpoch();
+      const response = await notificationsApi.getUnreadCount();
+      assertSessionEpoch(epoch);
+      const count = response.data?.unreadCount;
+      if (
+        !response.success ||
+        typeof count !== 'number' ||
+        !Number.isFinite(count) ||
+        count < 0
+      ) {
+        throw new Error('Unread notification count unavailable');
       }
+      return count;
     },
     staleTime: 15000,
   });

@@ -7,7 +7,10 @@ import { Badge } from '../ui/Badge';
 import { Card } from '../ui/Card';
 import AppIcon from '../common/AppIcon';
 import { Business } from '../../types/local.types';
-import { formatAmount } from '../../utils/formatters';
+import {
+  reviewBusinessListingPrice,
+  formatListingPrice,
+} from '../../utils/listingPrice';
 import { haptics } from '../../utils/haptics';
 
 interface BusinessCardProps {
@@ -105,35 +108,10 @@ function BusinessCardComponent({
     label: business.category,
   };
 
-  const displayPriceMinor = useMemo(() => {
-    if (business.priceMinor && business.priceMinor > 0)
-      return business.priceMinor;
-    if (business.services && business.services.length > 0) {
-      const prices = business.services
-        .map(s => s.basePriceMinor ?? s.priceMinor)
-        .filter((p): p is number => typeof p === 'number' && p > 0);
-      if (prices.length > 0) return Math.min(...prices);
-    }
-    return null;
-  }, [business.priceMinor, business.services]);
-
-  const priceUnit = useMemo(() => {
-    if (business.services && business.services.length > 0) {
-      const firstWithUnit = business.services.find(s => s.priceUnit);
-      if (firstWithUnit?.priceUnit) return firstWithUnit.priceUnit;
-    }
-    const cat = (business.category || '').toLowerCase();
-    if (['stay', 'hotel', 'resort', 'homestay', 'hostel'].includes(cat))
-      return 'night';
-    if (['bike_rental', 'car_rental', 'rental'].includes(cat)) return 'day';
-    if (
-      ['activity', 'tour_guide', 'tour_operator', 'activity_provider'].includes(
-        cat,
-      )
-    )
-      return 'person';
-    return 'unit';
-  }, [business.category, business.services]);
+  const displayedPrice = useMemo(
+    () => reviewBusinessListingPrice(business),
+    [business.priceMinor, business.currency, business.services],
+  );
 
   const ratingValue = useMemo(() => {
     if (business.rating && business.rating > 0) return business.rating;
@@ -328,7 +306,7 @@ function BusinessCardComponent({
             </View>
 
             {/* Floating Price Pill */}
-            {displayPriceMinor ? (
+            {displayedPrice ? (
               <View
                 style={[
                   styles.pricePill,
@@ -342,21 +320,20 @@ function BusinessCardComponent({
                   weight="bold"
                   style={{ color: theme.colors.accentOn, fontSize: 12 }}
                 >
-                  {formatAmount(
-                    displayPriceMinor / 100,
-                    business.currency || 'INR',
+                  {formatListingPrice(displayedPrice)}
+                  {displayedPrice.unit && (
+                    <Typography
+                      variant="caption"
+                      style={{
+                        color: theme.colors.accentOn,
+                        fontSize: 10,
+                        fontWeight: 'normal',
+                      }}
+                    >
+                      {' '}
+                      / {displayedPrice.unit.replace(/^per\s+|^\//i, '')}
+                    </Typography>
                   )}
-                  <Typography
-                    variant="caption"
-                    style={{
-                      color: theme.colors.accentOn,
-                      fontSize: 10,
-                      fontWeight: 'normal',
-                    }}
-                  >
-                    {' '}
-                    / {priceUnit}
-                  </Typography>
                 </Typography>
               </View>
             ) : (
@@ -374,7 +351,7 @@ function BusinessCardComponent({
                   variant="caption"
                   style={{ color: '#FFFFFF', fontSize: 11 }}
                 >
-                  Rates on Request
+                  See service prices
                 </Typography>
               </View>
             )}

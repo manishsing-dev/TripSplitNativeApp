@@ -130,11 +130,25 @@ export interface PublishBlueprintInput {
 }
 
 export interface CloneBlueprintInput {
+  previewId?: string;
   startDate: string;
   groupSize: number;
   tripTitle?: string;
   includeBudgetExpenses?: boolean;
   targetCurrency?: string;
+}
+
+export interface CloneBlueprintPreview {
+  previewId: string;
+  title: string;
+  groupSize: number;
+  startDate: string;
+  endDate: string;
+  currency: string;
+  totalBudget: number;
+  expenseCount: number;
+  dayCount: number;
+  activityCount: number;
 }
 
 export interface CloneBlueprintResponse {

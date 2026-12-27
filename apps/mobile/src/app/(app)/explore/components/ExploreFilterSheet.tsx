@@ -1,3 +1,10 @@
+import {
+  reviewBusinessListingPrice,
+  sortListingPricesWithinCurrency,
+  listingPriceMatchesBucket,
+  verifiedListingPriceBucket,
+} from '../../../../utils/listingPrice';
+import { serverCurrencyExponent } from '../../../../utils/bookingSnapshotMoney';
 import React from 'react';
 import {
   Platform,
@@ -24,7 +31,6 @@ import {
 import {
   CATEGORY_GROUPS,
   getBusinessDistanceKm,
-  getBusinessPriceMinor,
   matchesCategory,
 } from './categoryMatching';
 
@@ -167,6 +173,7 @@ export function applyExploreFilters(
     activeMode: 'nearby' | 'destination';
     effectiveCoords: { lat: number; lng: number };
     priceBuckets?: DiscoverFilterOption[];
+    priceCurrency?: string;
   },
 ): Business[] {
   const {
@@ -175,6 +182,7 @@ export function applyExploreFilters(
     activeMode,
     effectiveCoords,
     priceBuckets,
+    priceCurrency,
   } = options;
   let items = [...source];
 
@@ -244,28 +252,19 @@ export function applyExploreFilters(
 
   if (filters.priceRange !== 'all') {
     const selectedBucket = priceBuckets?.find(b => b.id === filters.priceRange);
-    items = items.filter(b => {
-      const priceMinor = getBusinessPriceMinor(b);
-      if (priceMinor === null) return true;
-      if (
-        selectedBucket &&
-        (typeof selectedBucket.minMinor === 'number' ||
-          typeof selectedBucket.maxMinor === 'number')
-      ) {
-        const minOk =
-          selectedBucket.minMinor === undefined ||
-          priceMinor >= selectedBucket.minMinor;
-        const maxOk =
-          selectedBucket.maxMinor === undefined ||
-          priceMinor <= selectedBucket.maxMinor;
-        return minOk && maxOk;
-      }
-      const price = priceMinor / 100;
-      if (filters.priceRange === 'budget') return price <= 2000;
-      if (filters.priceRange === 'mid') return price > 2000 && price <= 5000;
-      if (filters.priceRange === 'luxury') return price > 5000;
-      return true;
-    });
+    // Minor-unit bounds belong to the explicit discover currency. An unknown
+    // price or different denomination is not a verified match for a budget.
+    items =
+      serverCurrencyExponent(priceCurrency) === null ||
+      !verifiedListingPriceBucket(selectedBucket)
+        ? []
+        : items.filter(b =>
+            listingPriceMatchesBucket(
+              reviewBusinessListingPrice(b),
+              priceCurrency,
+              selectedBucket,
+            ),
+          );
   }
 
   if (filters.stayAmenities?.length) {
@@ -341,18 +340,15 @@ export function applyExploreFilters(
       const distB = getBusinessDistanceKm(b, effectiveCoords) ?? 9999;
       return distA - distB;
     });
-  } else if (filters.sortBy === 'price_asc') {
-    items.sort((a, b) => {
-      const pA = getBusinessPriceMinor(a) ?? 9999999;
-      const pB = getBusinessPriceMinor(b) ?? 9999999;
-      return pA - pB;
-    });
-  } else if (filters.sortBy === 'price_desc') {
-    items.sort((a, b) => {
-      const pA = getBusinessPriceMinor(a) ?? 0;
-      const pB = getBusinessPriceMinor(b) ?? 0;
-      return pB - pA;
-    });
+  } else if (
+    filters.sortBy === 'price_asc' ||
+    filters.sortBy === 'price_desc'
+  ) {
+    items = sortListingPricesWithinCurrency(
+      items,
+      reviewBusinessListingPrice,
+      filters.sortBy === 'price_asc',
+    );
   } else {
     items.sort((a, b) => {
       if (a.isSponsored && !b.isSponsored) return -1;
@@ -376,6 +372,7 @@ export function ExploreFilterSheet({
   const theme = useTheme();
   const {
     priceBuckets,
+    filters: discoverPriceConfig,
     categoryFilters,
     ratingThresholds,
     sortOptions,
@@ -383,6 +380,13 @@ export function ExploreFilterSheet({
     resolveLabel,
   } = useDiscoverFilters();
   const { activeBusinessCategories } = useMasterBootstrap();
+  const priceCurrency =
+    serverCurrencyExponent(discoverPriceConfig?.currency) === null
+      ? null
+      : discoverPriceConfig?.currency;
+  const verifiedPriceBuckets = priceBuckets.filter(
+    p => p.id === 'all' || (priceCurrency && verifiedListingPriceBucket(p)),
+  );
 
   const experienceCategoryOptions = React.useMemo(() => {
     const knownAliases = new Set(
@@ -662,7 +666,11 @@ export function ExploreFilterSheet({
                         fontSize: 12,
                       }}
                     >
-                      {resolveLabel(s)}
+                      {s.id === 'price_asc'
+                        ? 'Price low to high (within currency)'
+                        : s.id === 'price_desc'
+                          ? 'Price high to low (within currency)'
+                          : resolveLabel(s)}
                     </Typography>
                   </TouchableOpacity>
                 );
@@ -677,10 +685,12 @@ export function ExploreFilterSheet({
             weight="bold"
             style={[styles.sectionTitle, { color: theme.colors.textSecondary }]}
           >
-            BUDGET PRESETS
+            {priceCurrency
+              ? 'BUDGET PRESETS · ' + priceCurrency
+              : 'BUDGET PRESETS UNAVAILABLE'}
           </Typography>
           <View style={styles.priceGrid}>
-            {priceBuckets.map(p => {
+            {verifiedPriceBuckets.map(p => {
               const isSelected = filters.priceRange === p.id;
               return (
                 <TouchableOpacity

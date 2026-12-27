@@ -295,7 +295,12 @@ export default function ExploreScreen() {
     return Array.isArray(list) ? list : [];
   }, [activeMode, nearbyBusinesses, destBusinesses]);
 
-  const { priceBuckets, quickFilters, resolveLabel } = useDiscoverFilters();
+  const {
+    priceBuckets,
+    quickFilters,
+    resolveLabel,
+    filters: discoverPriceConfig,
+  } = useDiscoverFilters();
   const { activeBusinessCategories } = useMasterBootstrap();
 
   // Filter & Sort Logic (Unified with ExploreFilterSheet)
@@ -307,6 +312,7 @@ export default function ExploreScreen() {
         activeMode,
         effectiveCoords,
         priceBuckets,
+        priceCurrency: discoverPriceConfig?.currency,
       }),
     [
       activeList,
@@ -315,6 +321,7 @@ export default function ExploreScreen() {
       activeMode,
       effectiveCoords,
       priceBuckets,
+      discoverPriceConfig?.currency,
     ],
   );
 

@@ -1,4 +1,4 @@
-import { getSessionEpoch } from '../../db/sessionEpoch';
+import { getSessionEpoch, onSyncAccountChange } from '../../db/sessionEpoch';
 import axios, {
   AxiosInstance,
   AxiosRequestConfig,
@@ -33,6 +33,11 @@ export function clearApiEtagCache(): void {
   getEtagCache.clear();
   for (const read of pendingReads) read.abort();
   pendingReads.clear();
+}
+// Bind eviction and cancellation to the actual account boundary, not simply
+// whichever sign-out/auth path happened to call a manual cache reset.
+if (typeof onSyncAccountChange === 'function') {
+  onSyncAccountChange(clearApiEtagCache);
 }
 
 function buildGetCacheKey(
@@ -117,7 +122,9 @@ export async function reactNativeFetchAdapter(
 
   const binary = reqConfig.responseType === 'blob';
   const cacheKey =
-    method === 'GET' && !binary ? buildGetCacheKey(fullUrl, headers) : null;
+    method === 'GET' && !binary && !(reqConfig as any)._skipEtagCache
+      ? buildGetCacheKey(fullUrl, headers)
+      : null;
   if (
     cacheKey &&
     !readHeaderCaseInsensitive(headers, 'If-None-Match') &&
@@ -274,7 +281,14 @@ export async function reactNativeFetchAdapter(
 
 // Stamp at invocation, before Axios schedules asynchronous request interceptors.
 function sessionConfig(config: AxiosRequestConfig | undefined, epoch: number) {
-  return { ...config, _sessionEpoch: epoch };
+  // Axios merges its default 2xx validateStatus even when the caller omitted
+  // one. Stamp the caller's intent before merging; strict fresh-membership
+  // checks retain their explicit 200-only validator.
+  return {
+    ...config,
+    _sessionEpoch: epoch,
+    _allowNotModified: config?.validateStatus === undefined,
+  };
 }
 
 function requestEpoch(config?: AxiosRequestConfig) {
@@ -516,7 +530,7 @@ class ApiClient {
         }
 
         // Allow HTTP 304 Not Modified for GET requests so cached ETag responses never throw
-        if (method === 'GET' && !axiosConfig.validateStatus) {
+        if (method === 'GET' && (axiosConfig as any)._allowNotModified) {
           axiosConfig.validateStatus = status =>
             (status >= 200 && status < 300) || status === 304;
         }
@@ -558,7 +572,11 @@ class ApiClient {
         const reqUrl = response.config.url ?? '';
         const method = (response.config.method ?? 'GET').toUpperCase();
 
-        if (method === 'GET' && response.config.responseType !== 'blob') {
+        if (
+          method === 'GET' &&
+          response.config.responseType !== 'blob' &&
+          !(response.config as any)._skipEtagCache
+        ) {
           const fullUrl = this.client.getUri(response.config);
           const rawReqHeaders = response.config.headers as
             Record<string, any> | undefined;
@@ -701,7 +719,25 @@ class ApiClient {
   // Token Refresh
   // ============================================================
 
-  private async refreshAccessToken(): Promise<string> {
+  /** Socket expiry uses the same epoch-scoped single-flight refresh as
+   * ordinary HTTP, never an independent token write. */
+  public async refreshSocketSession(
+    expectedAccessToken: string,
+    epoch: number,
+  ): Promise<boolean> {
+    assertApiSession(epoch);
+    const stored = await storage.getTokens();
+    assertApiSession(epoch);
+    if (!stored?.refreshToken || stored.accessToken !== expectedAccessToken)
+      return false;
+    await this.refreshAccessToken(expectedAccessToken);
+    assertApiSession(epoch);
+    return true;
+  }
+
+  private async refreshAccessToken(
+    expectedAccessToken?: string,
+  ): Promise<string> {
     // Deduplicate concurrent refresh attempts
     const epoch = getSessionEpoch();
     if (this.refreshPromise && this.refreshEpoch === epoch) {
@@ -716,6 +752,8 @@ class ApiClient {
         if (!tokens?.refreshToken) {
           throw new Error('No refresh token available');
         }
+        if (expectedAccessToken && tokens.accessToken !== expectedAccessToken)
+          return tokens.accessToken;
 
         const isJest =
           typeof process !== 'undefined' &&
@@ -727,10 +765,20 @@ class ApiClient {
         );
 
         const newTokens = response.data.data?.tokens;
-        if (!newTokens) throw new Error('No tokens in response');
+        if (
+          !newTokens ||
+          typeof newTokens.accessToken !== 'string' ||
+          !newTokens.accessToken ||
+          typeof newTokens.refreshToken !== 'string' ||
+          !newTokens.refreshToken
+        )
+          throw new Error('No valid token pair in response');
 
         assertApiSession(epoch);
-        await storage.saveTokens(newTokens);
+        await storage.saveTokens({
+          ...newTokens,
+          ...(tokens.ownerId ? { ownerId: tokens.ownerId } : {}),
+        });
         assertApiSession(epoch);
         try {
           getAuthStore().setState({ tokens: newTokens });
@@ -840,6 +888,9 @@ class ApiClient {
       sessionConfig(config, epoch),
     );
     assertApiSession(epoch);
+    if (response.status === 304 && isEmptyPayload(response.data)) {
+      throw new ApiError('Cached response unavailable', 502, 'CACHE_MISS');
+    }
     return response.data;
   }
 

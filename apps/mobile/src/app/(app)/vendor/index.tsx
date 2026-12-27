@@ -27,7 +27,6 @@ import {
   useVendorOrganization,
   useVendorPayouts,
   useVendorSession,
-  useVendorWallet,
 } from '../../../hooks/useLocal';
 import { useAuthStore } from '../../../stores/auth.store';
 import { Business } from '../../../types/local.types';
@@ -102,7 +101,6 @@ function VendorDashboardInner() {
   const { data: dashboardStats, refetch: refetchDash } =
     useVendorDashboardSummary(hasVendor);
   const { data: organization, refetch: refetchOrg } = useVendorOrganization();
-  const { data: walletSummary, refetch: refetchWallet } = useVendorWallet();
   const { data: payoutsData, refetch: refetchPayouts } =
     useVendorPayouts(hasVendor);
   const { data: rawBookings = [], refetch: refetchBookings } =
@@ -179,7 +177,6 @@ function VendorDashboardInner() {
       refetchBiz();
       refetchDash();
       refetchOrg();
-      refetchWallet();
       refetchPayouts();
       refetchBookings();
     }
@@ -278,7 +275,6 @@ function VendorDashboardInner() {
                 organization={organization}
                 businesses={businesses}
                 dashboardStats={dashboardStats}
-                walletSummary={walletSummary}
                 payoutsData={payoutsData}
                 pendingBookings={pendingBookings}
                 onAddBusiness={() =>

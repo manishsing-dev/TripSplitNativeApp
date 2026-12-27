@@ -1,18 +1,20 @@
-import Config from 'react-native-config';
+import { createRuntimeConfig, readNativeEnvConfig } from './runtimeConfig';
+const Config = readNativeEnvConfig();
 
 export const config = {
   // App
   APP_NAME: 'TripSplit',
-  ENVIRONMENT:
-    Config.ENVIRONMENT || Config.EXPO_PUBLIC_ENVIRONMENT || 'development',
-  IS_DEV:
-    (Config.ENVIRONMENT || Config.EXPO_PUBLIC_ENVIRONMENT) === 'development',
+  get ENVIRONMENT() {
+    return createRuntimeConfig().environment;
+  },
+  get IS_DEV() {
+    return createRuntimeConfig().environment === 'development';
+  },
 
-  // API
-  API_URL:
-    Config.API_URL ||
-    Config.EXPO_PUBLIC_API_URL ||
-    'https://wakeru.onrender.com/api/v1',
+  // Both legacy and core clients resolve the same validated endpoint.
+  get API_URL() {
+    return createRuntimeConfig().apiBaseUrl;
+  },
   API_TIMEOUT: parseInt(Config.API_TIMEOUT || '15000', 10),
 
   // Firebase

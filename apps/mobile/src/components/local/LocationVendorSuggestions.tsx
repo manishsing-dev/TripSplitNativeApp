@@ -23,7 +23,10 @@ import AppIcon from '../common/AppIcon';
 import GlobalLoader from '../common/GlobalLoader';
 import { useNearbyBusinesses } from '../../hooks/useLocal';
 import { Business } from '../../types/local.types';
-import { formatAmount } from '../../utils/formatters';
+import {
+  reviewBusinessListingPrice,
+  formatListingPrice,
+} from '../../utils/listingPrice';
 import { haptics } from '../../utils/haptics';
 
 type CategoryKey = 'ALL' | 'STAY' | 'DINING' | 'RENTAL' | 'ACTIVITY';
@@ -614,7 +617,7 @@ export function LocationVendorSuggestions({
                     ]}
                   >
                     <View style={styles.priceColumn}>
-                      {business.priceMinor ? (
+                      {reviewBusinessListingPrice(business) ? (
                         <>
                           <Typography
                             variant="caption"
@@ -633,9 +636,8 @@ export function LocationVendorSuggestions({
                               fontSize: 13,
                             }}
                           >
-                            {formatAmount(
-                              business.priceMinor / 100,
-                              business.currency || 'INR',
+                            {formatListingPrice(
+                              reviewBusinessListingPrice(business),
                             )}
                           </Typography>
                         </>

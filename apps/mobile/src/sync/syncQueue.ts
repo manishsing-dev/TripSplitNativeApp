@@ -1,3 +1,4 @@
+import { requiresExpenseRateReview } from '../utils/expenseFxReview';
 import { getSessionEpoch, hasSyncAccount } from '../db/sessionEpoch';
 // src/sync/syncQueue.ts
 import {
@@ -91,7 +92,7 @@ export class SyncQueueManager {
     const item = items.find(
       entry => entry.id === id && entry.status === 'CONFLICT',
     );
-    if (!item) return false;
+    if (!item || requiresExpenseRateReview(item)) return false;
     await this.db.updateSyncQueueItem(id, {
       status: 'PENDING',
       retryCount: 0,

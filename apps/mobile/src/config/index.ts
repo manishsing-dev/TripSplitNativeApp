@@ -1,5 +1,9 @@
 import { Platform } from 'react-native';
 import {
+  createRuntimeConfig,
+  readNativeEnvConfig,
+} from '../core/config/runtimeConfig';
+import {
   APP_NAME,
   APP_SHORT_NAME,
   APP_TAGLINE,
@@ -8,78 +12,6 @@ import {
   SUPPORT_EMAIL,
   SITE_URL,
 } from './branding';
-
-function readNativeEnvConfig(): Record<string, string | undefined> {
-  try {
-    const mod = require('react-native-config');
-    return mod?.default || mod || {};
-  } catch {
-    return {};
-  }
-}
-
-function resolveApiUrl(): string {
-  const nativeEnv = readNativeEnvConfig();
-  const isRnDev = typeof __DEV__ !== 'undefined' && __DEV__;
-
-  // 1. If running in a web browser:
-  if (typeof window !== 'undefined' && window.location) {
-    const hostname = window.location.hostname;
-    const isLocalHost = hostname === 'localhost' || hostname === '127.0.0.1';
-
-    // If on public web domain (www.wakeru.net, vercel.app, etc.):
-    if (!isLocalHost) {
-      const envApi =
-        process.env.EXPO_PUBLIC_API_URL || nativeEnv.EXPO_PUBLIC_API_URL;
-      // Never allow insecure HTTP or private LAN IP on public HTTPS web
-      if (
-        envApi &&
-        envApi.startsWith('https://') &&
-        !envApi.includes('10.') &&
-        !envApi.includes('192.168.') &&
-        !envApi.includes('localhost')
-      ) {
-        return envApi;
-      }
-      return 'https://wakeru.onrender.com/api/v1';
-    }
-  }
-
-  // 2. Native local development (__DEV__): use non-onrender URL if explicitly configured, else local USB-reversed port 8000
-  const devCandidate =
-    process.env.EXPO_PUBLIC_API_URL ||
-    process.env.EXPO_PUBLIC_API_URL_DEV ||
-    nativeEnv.API_URL ||
-    nativeEnv.EXPO_PUBLIC_API_URL;
-
-  if (isRnDev && Platform.OS !== 'web') {
-    if (devCandidate && !devCandidate.includes('onrender.com')) {
-      return devCandidate;
-    }
-    return 'http://localhost:8000/api/v1';
-  }
-
-  // 3. In production environment (release native builds or production web):
-  const isProd =
-    (process.env.EXPO_PUBLIC_ENVIRONMENT ||
-      nativeEnv.ENVIRONMENT ||
-      'development') === 'production';
-  if (isProd && !isRnDev) {
-    const prodApi = devCandidate;
-    if (
-      prodApi &&
-      !prodApi.includes('10.') &&
-      !prodApi.includes('192.168.') &&
-      !prodApi.includes('localhost')
-    ) {
-      return prodApi;
-    }
-    return 'https://wakeru.onrender.com/api/v1';
-  }
-
-  // 4. Fallback:
-  return devCandidate || 'http://localhost:8000/api/v1';
-}
 
 const nativeEnv = readNativeEnvConfig();
 
@@ -92,21 +24,18 @@ export const config = {
   COMPANY_NAME,
   SUPPORT_EMAIL,
   APP_VERSION: '1.0.0',
-  ENVIRONMENT:
-    typeof __DEV__ !== 'undefined' && __DEV__
-      ? 'development'
-      : process.env.EXPO_PUBLIC_ENVIRONMENT ||
-        nativeEnv.ENVIRONMENT ||
-        'development',
-  IS_DEV:
-    (typeof __DEV__ !== 'undefined' && __DEV__) ||
-    (process.env.EXPO_PUBLIC_ENVIRONMENT ||
-      nativeEnv.ENVIRONMENT ||
-      'development') === 'development',
+  get ENVIRONMENT() {
+    return createRuntimeConfig().environment;
+  },
+  get IS_DEV() {
+    return createRuntimeConfig().environment === 'development';
+  },
   SITE_URL,
 
   // API
-  API_URL: resolveApiUrl(),
+  get API_URL() {
+    return createRuntimeConfig().apiBaseUrl;
+  },
   API_TIMEOUT: parseInt(
     process.env.EXPO_PUBLIC_API_TIMEOUT || nativeEnv.API_TIMEOUT || '45000',
     10,

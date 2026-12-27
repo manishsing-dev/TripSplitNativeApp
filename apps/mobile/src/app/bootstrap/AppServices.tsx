@@ -7,8 +7,10 @@ import React, {
 import type { AuthRepository, SessionRepository } from '@tripsplit/domain';
 import { createAuthRepository } from '@/features/authentication/infrastructure/authRepository';
 import { HttpClient } from '@/core/network/HttpClient';
-import { createRuntimeConfig } from '@/core/config/runtimeConfig';
+import { EnvironmentContext } from './EnvironmentLoader';
+import type { RuntimeConfig } from '@/core/config/runtimeConfig';
 import { EncryptedSessionRepository } from '@/core/storage/EncryptedSessionRepository';
+import { refreshStoredSession } from '../../features/authentication/application/refreshStoredSession';
 
 export type AppServices = Readonly<{
   authRepository: AuthRepository;
@@ -18,8 +20,7 @@ export type AppServices = Readonly<{
 
 const AppServicesContext = createContext<AppServices | null>(null);
 
-function createServices(): AppServices {
-  const runtimeConfig = createRuntimeConfig();
+function createServices(runtimeConfig: RuntimeConfig): AppServices {
   const sessionRepository = new EncryptedSessionRepository();
   const publicHttpClient = new HttpClient({
     baseUrl: runtimeConfig.apiBaseUrl,
@@ -29,24 +30,15 @@ function createServices(): AppServices {
     baseUrl: runtimeConfig.apiBaseUrl,
     tokenProvider: {
       async clear() {
-        await sessionRepository.clear();
+        // refreshStoredSession already clears a confirmed current denial;
+        // a null result means no remaining session to clear. Never erase a
+        // newer session while the HTTP client completes an older request.
       },
       async getAccessToken() {
         return (await sessionRepository.read())?.tokens.accessToken ?? null;
       },
       async refreshAccessToken() {
-        const session = await sessionRepository.read();
-        if (session === null) return null;
-        try {
-          const tokens = await authRepository.refreshSession(
-            session.tokens.refreshToken,
-          );
-          await sessionRepository.write({ ...session, tokens });
-          return tokens.accessToken;
-        } catch {
-          await sessionRepository.clear();
-          return null;
-        }
+        return refreshStoredSession(authRepository, sessionRepository);
       },
     },
   });
@@ -58,7 +50,11 @@ function createServices(): AppServices {
 }
 
 export function AppServicesProvider({ children }: PropsWithChildren) {
-  const services = useMemo(createServices, []);
+  const runtimeConfig = useContext(EnvironmentContext);
+  const services = useMemo(() => {
+    if (!runtimeConfig) throw new Error('Application configuration is missing');
+    return createServices(runtimeConfig);
+  }, [runtimeConfig]);
   return (
     <AppServicesContext.Provider value={services}>
       {children}

@@ -1,4 +1,18 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  getSessionEpoch,
+  onSyncAccountChange,
+} from '../../../../db/sessionEpoch';
+import {
+  parseVendorServiceMinor,
+  verifyDraftVendorPrice,
+} from '../../../../utils/vendorServicePrice';
+import React, {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import {
   View,
   Text,
@@ -51,6 +65,8 @@ import {
 } from '../../../../utils/businessValidation';
 import {
   clearOnboardingWizardDraft,
+  captureWizardDraftScope,
+  currentWizardDraftScope,
   createEmptyOnboardingDraft,
   loadOnboardingWizardDraft,
   OnboardingWizardDraft,
@@ -91,9 +107,15 @@ function extractCoordsFromUrl(url?: string): { lat?: number; lng?: number } {
 }
 
 export default function CreateBusinessScreen() {
+  const epoch = useSyncExternalStore(
+    onSyncAccountChange,
+    getSessionEpoch,
+    getSessionEpoch,
+  );
+  const region = useRegionStore(s => s.regionCode);
   return (
     <BusinessThemeScope>
-      <CreateBusinessWizardInner />
+      <CreateBusinessWizardInner key={`${epoch}:${region}`} />
     </BusinessThemeScope>
   );
 }
@@ -104,16 +126,23 @@ function CreateBusinessWizardInner() {
   const createBusiness = useCreateVendorBusiness();
   const activeRegionCode = useRegionStore(s => s.regionCode);
   const regionMeta = getRegionMeta(activeRegionCode);
+  const [draftScope] = useState(() =>
+    captureWizardDraftScope(activeRegionCode),
+  );
+  const isCurrentDraft = () =>
+    currentWizardDraftScope(draftScope, useRegionStore.getState().regionCode);
   const [kycDocuments, setKycDocuments] = useState<KycDocumentDraft[]>([]);
   const [isKycModalOpen, setIsKycModalOpen] = useState(false);
 
   const [draft, setDraft] = useState<OnboardingWizardDraft>(
-    () => loadOnboardingWizardDraft() || createEmptyOnboardingDraft(),
+    () =>
+      loadOnboardingWizardDraft(draftScope, activeRegionCode) ||
+      createEmptyOnboardingDraft(),
   );
   const [hadRestoredDraft] = useState(() =>
     Boolean(
-      loadOnboardingWizardDraft()?.businessName ||
-      loadOnboardingWizardDraft()?.category,
+      loadOnboardingWizardDraft(draftScope, activeRegionCode)?.businessName ||
+      loadOnboardingWizardDraft(draftScope, activeRegionCode)?.category,
     ),
   );
   const { activeBusinessCategories, resolveLabel } = useMasterBootstrap();
@@ -152,6 +181,7 @@ function CreateBusinessWizardInner() {
   const [svcName, setSvcName] = useState('');
   const [svcType, setSvcType] = useState('room');
   const [svcPrice, setSvcPrice] = useState('');
+  const [svcCurrency, setSvcCurrency] = useState('');
   const [svcUnit, setSvcUnit] = useState('per night');
   const [svcDesc, setSvcDesc] = useState('');
   const [svcAttrs, setSvcAttrs] = useState<Record<string, any>>({});
@@ -225,12 +255,16 @@ function CreateBusinessWizardInner() {
     if (submittedResult) return;
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     saveTimerRef.current = setTimeout(() => {
-      saveOnboardingWizardDraft(draft);
+      saveOnboardingWizardDraft(
+        draft,
+        draftScope,
+        useRegionStore.getState().regionCode,
+      );
     }, 400);
     return () => {
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     };
-  }, [draft, submittedResult]);
+  }, [draft, submittedResult, draftScope]);
 
   const updateField = <K extends keyof OnboardingWizardDraft>(
     key: K,
@@ -294,7 +328,11 @@ function CreateBusinessWizardInner() {
       confirmLabel: 'Clear',
       destructive: true,
       onConfirm: () => {
-        clearOnboardingWizardDraft();
+        if (!isCurrentDraft()) return;
+        clearOnboardingWizardDraft(
+          draftScope,
+          useRegionStore.getState().regionCode,
+        );
         setFieldErrors({});
         setDraft(createEmptyOnboardingDraft());
       },
@@ -391,13 +429,19 @@ function CreateBusinessWizardInner() {
 
   const handleAddService = () => {
     setSvcError(null);
-    const priceMinor = Math.round((parseFloat(svcPrice) || 0) * 100);
+    const priceMinor = parseVendorServiceMinor(svcPrice, svcCurrency);
+    if (priceMinor === null) {
+      setSvcError(
+        'Enter a supported currency and exact price (0 for on request).',
+      );
+      return;
+    }
     const parsed = businessServiceFormSchema.safeParse({
       serviceName: svcName,
       serviceType: svcType,
       description: svcDesc || undefined,
-      priceMinor: isNaN(priceMinor) ? -1 : priceMinor,
-      currency: regionMeta.currency,
+      priceMinor,
+      currency: svcCurrency,
       priceUnit: svcUnit || 'per person',
       totalInventory: 1,
       status: 'published',
@@ -416,6 +460,8 @@ function CreateBusinessWizardInner() {
       serviceName: parsed.data.serviceName,
       serviceType: parsed.data.serviceType,
       price: svcPrice.trim(),
+      currency: svcCurrency,
+      priceMinor,
       priceUnit: svcUnit.trim() || 'per item',
       description: svcDesc.trim(),
       attributes: Object.keys(svcAttrs).length > 0 ? svcAttrs : undefined,
@@ -424,6 +470,7 @@ function CreateBusinessWizardInner() {
     updateField('initialServices', [...draft.initialServices, nextSvc]);
     setSvcName('');
     setSvcPrice('');
+    setSvcCurrency('');
     setSvcDesc('');
     setSvcAttrs({});
     setShowServiceForm(false);
@@ -431,6 +478,13 @@ function CreateBusinessWizardInner() {
   };
 
   const handleSubmit = async () => {
+    if (!isCurrentDraft()) {
+      appAlert(
+        'Review Draft',
+        'Account or marketplace region changed. Reopen the business wizard before submitting.',
+      );
+      return;
+    }
     const check = validateWizardStep(5, draft);
     if (!check.valid) {
       setFieldErrors(check.errors);
@@ -441,6 +495,13 @@ function CreateBusinessWizardInner() {
       return;
     }
 
+    if (draft.initialServices.some(s => !verifyDraftVendorPrice(s))) {
+      appAlert(
+        'Review Service Prices',
+        'Remove and re-enter services with an unverified saved currency or price before submitting.',
+      );
+      return;
+    }
     haptics.medium();
     try {
       let websiteFormatted: string | undefined;
@@ -474,6 +535,7 @@ function CreateBusinessWizardInner() {
         payload.longitude = parseFloat(draft.longitude);
 
       const createdRes: any = await createBusiness.mutateAsync(payload);
+      if (!isCurrentDraft()) return;
       const newBizId =
         createdRes?.data?.id ||
         createdRes?.data?.business?.id ||
@@ -491,6 +553,7 @@ function CreateBusinessWizardInner() {
       }
 
       for (const extraUrl of draft.galleryUrls) {
+        if (!isCurrentDraft()) return;
         if (!newBizId || !extraUrl.trim()) continue;
         await localVendorApi
           .uploadMedia(newBizId, {
@@ -503,15 +566,16 @@ function CreateBusinessWizardInner() {
 
       let createdServices = 0;
       for (const s of draft.initialServices) {
+        if (!isCurrentDraft()) return;
         if (!newBizId) continue;
         try {
           await localVendorApi.createService(newBizId, {
             serviceName: s.serviceName,
             serviceType: s.serviceType,
-            basePriceMinor: Math.round((parseFloat(s.price) || 0) * 100),
+            basePriceMinor: s.priceMinor!,
             priceUnit: s.priceUnit,
             description: s.description || undefined,
-            currency: regionMeta.currency,
+            currency: s.currency!,
             status: 'published',
             attributes: s.attributes,
           });
@@ -521,13 +585,18 @@ function CreateBusinessWizardInner() {
         }
       }
 
+      if (!isCurrentDraft()) return;
       if (newBizId) {
         await localVendorApi
           .requestVerification(newBizId, kycDocuments)
           .catch(() => {});
       }
 
-      clearOnboardingWizardDraft();
+      if (!isCurrentDraft()) return;
+      clearOnboardingWizardDraft(
+        draftScope,
+        useRegionStore.getState().regionCode,
+      );
       haptics.success();
       setSubmittedResult({
         id: newBizId || '',
@@ -536,6 +605,7 @@ function CreateBusinessWizardInner() {
         servicesCreated: createdServices,
       });
     } catch (err: any) {
+      if (!isCurrentDraft()) return;
       appAlert(
         'Submission Error',
         normalizeApiError(err).message || 'Could not submit business.',
@@ -1520,7 +1590,19 @@ function CreateBusinessWizardInner() {
               reviewCount={0}
               serviceName={svcName || draft.initialServices[0]?.serviceName}
               serviceType={svcType || draft.initialServices[0]?.serviceType}
-              basePriceMajor={svcPrice || draft.initialServices[0]?.price || 0}
+              basePriceMajor={
+                showServiceForm
+                  ? svcPrice
+                  : draft.initialServices[0]?.price || ''
+              }
+              currency={
+                showServiceForm
+                  ? svcCurrency
+                  : draft.initialServices[0] &&
+                      verifyDraftVendorPrice(draft.initialServices[0])
+                    ? draft.initialServices[0].currency
+                    : undefined
+              }
               priceUnit={svcUnit || draft.initialServices[0]?.priceUnit}
               attributes={
                 showServiceForm
@@ -1555,8 +1637,10 @@ function CreateBusinessWizardInner() {
                       { color: theme.colors.textSecondary },
                     ]}
                   >
-                    {regionMeta.symbol}
-                    {s.price} {s.priceUnit} · {s.serviceType}
+                    {verifyDraftVendorPrice(s)
+                      ? `${s.currency} ${s.price}`
+                      : 'Price requires review'}{' '}
+                    {s.priceUnit} · {s.serviceType}
                   </Text>
                 </View>
                 <Pressable
@@ -1681,6 +1765,25 @@ function CreateBusinessWizardInner() {
                   />
                 </View>
 
+                <View style={styles.fieldGroup}>
+                  <Text
+                    style={[
+                      styles.label,
+                      { color: theme.colors.textSecondary },
+                    ]}
+                  >
+                    CURRENCY (ISO CODE) *
+                  </Text>
+                  <TextInput
+                    style={inputStyle}
+                    value={svcCurrency}
+                    onChangeText={v => setSvcCurrency(v.toUpperCase())}
+                    autoCapitalize="characters"
+                    maxLength={3}
+                    placeholder={`e.g. ${regionMeta.currency}, JPY, KWD`}
+                    placeholderTextColor={theme.colors.textTertiary}
+                  />
+                </View>
                 <View style={styles.twoCol}>
                   <View style={[styles.fieldGroup, { flex: 1 }]}>
                     <Text
@@ -1689,13 +1792,13 @@ function CreateBusinessWizardInner() {
                         { color: theme.colors.textSecondary },
                       ]}
                     >
-                      PRICE ({regionMeta.currency}) *
+                      PRICE ({svcCurrency || 'currency required'}) *
                     </Text>
                     <TextInput
                       style={inputStyle}
                       value={svcPrice}
                       onChangeText={setSvcPrice}
-                      keyboardType="numeric"
+                      keyboardType="decimal-pad"
                       placeholder="3500"
                       placeholderTextColor={theme.colors.textTertiary}
                     />

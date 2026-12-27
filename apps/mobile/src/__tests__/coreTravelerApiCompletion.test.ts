@@ -1,4 +1,14 @@
 import React from 'react';
+const mockPlannerTokens = new Map<string, string>();
+jest.mock('../core/storage/MMKVStorage', () => ({
+  MMKVStorage: {
+    getString: (k: string) => mockPlannerTokens.get(k),
+    setItem: (k: string, v: string) => mockPlannerTokens.set(k, v),
+    getObject: jest.fn(),
+    setObject: jest.fn(),
+    deleteItem: jest.fn(),
+  },
+}));
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createTestQueryClient } from '../../test-utils/queryClient';
 import { renderHook, waitFor, act } from '@testing-library/react-native';
@@ -44,6 +54,7 @@ import { uploadApi as coreUploadApi } from '../core/api/services/upload.api';
 import { tripsApi } from '../services/api/trips.api';
 import { tripsApi as coreTripsApi } from '../core/api/services/trips.api';
 import { settlementsApi } from '../services/api/settlements.api';
+import { bindSyncAccount } from '../db/sessionEpoch';
 import {
   useReceipts,
   useUpdateReceipt,
@@ -229,6 +240,10 @@ describe('Core Traveler Remaining API Contracts & Hooks', () => {
     });
 
     it('hydrates planner query hooks and exposes addDocument/verifyDocument/completeTrip', async () => {
+      bindSyncAccount('planner-aux-fixture', true);
+      jest
+        .spyOn(require('../db'), 'getLocalDatabase')
+        .mockReturnValue({ getCanonicalTripId: async () => null });
       jest.spyOn(tripsApi, 'getUrgentChecklistItems').mockResolvedValue({
         status: 'success',
         data: [{ _id: 'c1', item: 'Print boarding pass' }],
@@ -279,6 +294,7 @@ describe('Core Traveler Remaining API Contracts & Hooks', () => {
       expect(typeof mutations.current.addDocument).toBe('function');
       expect(typeof mutations.current.verifyDocument).toBe('function');
       expect(typeof mutations.current.completeTrip).toBe('function');
+      bindSyncAccount(null);
     });
   });
 
@@ -312,7 +328,23 @@ describe('Core Traveler Remaining API Contracts & Hooks', () => {
         .mockResolvedValueOnce({ success: true, data: {} } as any)
         .mockResolvedValueOnce({
           success: true,
+          data: { settlement: null },
+        } as any)
+        .mockResolvedValueOnce({
+          success: true,
           data: { settlement: { transactions: [] }, summary: {} },
+        } as any)
+        .mockResolvedValueOnce({
+          success: true,
+          data: {
+            settlement: {
+              tripId,
+              baseCurrency: 'INR',
+              isStale: false,
+              transactions: [],
+            },
+            summary: {},
+          },
         } as any);
       const { result } = renderHook(() => useSettlement(tripId), {
         wrapper: createWrapper(),
@@ -327,10 +359,20 @@ describe('Core Traveler Remaining API Contracts & Hooks', () => {
       await act(async () => {
         await result.current.refetch();
       });
+      await waitFor(() => expect(result.current.data?.settlement).toBeNull());
+      expect(result.current.isError).toBe(false);
+      await act(async () => {
+        await result.current.refetch();
+      });
+      await waitFor(() => expect(result.current.isError).toBe(true));
+      expect(result.current.data?.settlement).toBeNull();
+      await act(async () => {
+        await result.current.refetch();
+      });
       await waitFor(() =>
         expect(result.current.data?.settlement.transactions).toEqual([]),
       );
-      expect(get).toHaveBeenCalledTimes(3);
+      expect(get).toHaveBeenCalledTimes(5);
       jest
         .spyOn(settlementsApi, 'calculateSettlement')
         .mockRejectedValueOnce(new Error('Unavailable'));
@@ -368,9 +410,12 @@ describe('Core Traveler Remaining API Contracts & Hooks', () => {
     });
 
     it('WAK-UPI-01 fetches a handoff link without posting a payment claim', async () => {
+      bindSyncAccount('synthetic-payer', true);
+      const tripId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+      const review = { currency: 'INR' as const, amountMinor: 1000 };
       const getSpy = jest.spyOn(apiClient, 'get').mockResolvedValue({
         success: true,
-        data: { upiDeepLink: 'upi://pay?pa=test%40upi' },
+        data: { upiDeepLink: 'upi://pay?pa=test%40upi&am=10.00&cu=INR' },
       } as any);
       const postSpy = jest.spyOn(apiClient, 'post');
       const { result } = renderHook(() => usePaymentLink(), {
@@ -379,25 +424,28 @@ describe('Core Traveler Remaining API Contracts & Hooks', () => {
       await act(async () => {
         expect(
           await result.current.mutateAsync({
-            tripId: 'trip-1',
+            tripId,
+            review,
             transactionId: 'txn-1',
           }),
-        ).toEqual({ upiDeepLink: 'upi://pay?pa=test%40upi' });
+        ).toEqual({ upiDeepLink: 'upi://pay?pa=test%40upi&am=10.00&cu=INR' });
       });
       expect(getSpy).toHaveBeenCalledWith(
-        '/settlements/trip/trip-1/transactions/txn-1/payment-link',
+        `/settlements/trip/${tripId}/transactions/txn-1/payment-link`,
       );
       expect(postSpy).not.toHaveBeenCalled();
       getSpy.mockRejectedValueOnce(new Error('Unavailable'));
       await act(async () => {
         await expect(
           result.current.mutateAsync({
-            tripId: 'trip-1',
+            tripId,
+            review,
             transactionId: 'txn-1',
           }),
         ).rejects.toThrow('Unavailable');
       });
       expect(postSpy).not.toHaveBeenCalled();
+      bindSyncAccount(null);
     });
 
     it('wires useSettlementHistory, settlementsApi.exportSettlement, and useRetryPayment', async () => {
@@ -433,6 +481,7 @@ describe('Core Traveler Remaining API Contracts & Hooks', () => {
         const res = await retryHook.current.mutateAsync({
           tripId: 'trip-1',
           transactionId: 'txn-1',
+          review: { version: 1, claimId: null, currency: 'INR', balance: 100 },
         });
         expect(res.upiDeepLink).toBe('upi://pay?pa=test@upi');
       });

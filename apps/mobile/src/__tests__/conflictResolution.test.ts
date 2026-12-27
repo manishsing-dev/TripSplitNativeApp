@@ -55,6 +55,18 @@ describe('PROD-04: SyncQueueManager conflict operations', () => {
     expect(await read).toEqual([]);
   });
 
+  it('does not generically retry a reviewed foreign rate conflict', async () => {
+    mockDb.getConflictSyncQueue.mockResolvedValueOnce([
+      {
+        ...sampleConflict,
+        lastError: 'EXPENSE_RATE_REVIEW_REQUIRED: Review current stop',
+      },
+    ]);
+    const queue = new SyncQueueManager();
+    expect(await queue.retryConflict(sampleConflict.id)).toBe(false);
+    expect(mockDb.updateSyncQueueItem).not.toHaveBeenCalled();
+  });
+
   it('retries only verified CONFLICT items and resets expense syncStatus to PENDING', async () => {
     const queue = new SyncQueueManager();
     const listener = jest.fn();

@@ -620,6 +620,117 @@ describe('Phase 6 Sidebar Isolation, Discovery Filters, Split Pricing & Business
     expect(onResetFilters).toHaveBeenCalledTimes(1);
   });
 
+  it('explore price presets match only explicit currency and price sort preserves cross-currency positions', () => {
+    const listing = (
+      id: string,
+      currency: string | undefined,
+      priceMinor: number,
+    ): any => ({
+      id,
+      businessName: id,
+      category: 'hotel',
+      currency,
+      priceMinor,
+    });
+    const source = [
+      listing('JPY-hi', 'JPY', 1800),
+      listing('KWD', 'KWD', 1500),
+      listing('unknown', undefined, 1200),
+      listing('JPY-lo', 'JPY', 1200),
+      listing('INR', 'INR', 1500),
+    ];
+    const options = {
+      filters: { ...DEFAULT_EXPLORE_FILTERS, priceRange: 'budget' as const },
+      activeMode: 'destination' as const,
+      effectiveCoords: { lat: 0, lng: 0 },
+      priceBuckets: [
+        {
+          id: 'budget',
+          slug: 'budget',
+          label: 'Budget',
+          isActive: true,
+          sortOrder: 0,
+          minMinor: 1000,
+          maxMinor: 2000,
+        },
+      ],
+    };
+    expect(
+      applyExploreFilters(source, { ...options, priceCurrency: 'JPY' })
+        .map(b => b.id)
+        .sort(),
+    ).toEqual(['JPY-hi', 'JPY-lo']);
+    expect(applyExploreFilters(source, options)).toEqual([]);
+    const ranked = applyExploreFilters(source, {
+      ...options,
+      filters: { ...DEFAULT_EXPLORE_FILTERS, sortBy: 'price_asc' },
+    });
+    expect(ranked.map(b => b.id)).toEqual([
+      'JPY-lo',
+      'KWD',
+      'unknown',
+      'JPY-hi',
+      'INR',
+    ]);
+  });
+
+  it('listing card displays exact JPY and KWD rather than default INR, and unknown service price remains unavailable', () => {
+    for (const [currency, minor, expected] of [
+      ['JPY', 12345, 'JPY 12,345'],
+      ['KWD', 12345, 'KWD 12.345'],
+      ['INR', 12345, 'INR 123.45'],
+    ] as const) {
+      const tree = render(
+        <UniversalServiceCard
+          variant="editorial"
+          business={
+            {
+              id: 'fixture-biz',
+              businessName: 'Synthetic listing',
+              category: 'hotel',
+            } as any
+          }
+          service={
+            {
+              id: 'fixture-service',
+              serviceName: 'Synthetic room',
+              serviceType: 'room',
+              basePriceMinor: minor,
+              currency,
+            } as any
+          }
+          onPress={jest.fn()}
+        />,
+      );
+      expect(tree.getByText(expected)).toBeTruthy();
+      tree.unmount();
+    }
+    const unknown = render(
+      <UniversalServiceCard
+        variant="editorial"
+        business={
+          {
+            id: 'fixture-biz',
+            businessName: 'Synthetic listing',
+            category: 'hotel',
+            priceMinor: 50000,
+            currency: 'INR',
+          } as any
+        }
+        service={
+          {
+            id: 'unknown-service',
+            serviceName: 'Unknown price room',
+            serviceType: 'room',
+            basePriceMinor: 12345,
+          } as any
+        }
+        onPress={jest.fn()}
+      />,
+    );
+    expect(unknown.getByText('Price unavailable')).toBeTruthy();
+  });
+
   it('calculates per-person group split prices cleanly and formats compact 360dp Bento date ranges', () => {
     const splitCardTree = render(
       <UniversalServiceCard
@@ -650,8 +761,10 @@ describe('Phase 6 Sidebar Isolation, Discovery Filters, Split Pricing & Business
       />,
     );
 
-    expect(splitCardTree.getByText('₹1K')).toBeTruthy();
-    expect(splitCardTree.getByText('/person · split 4 ways')).toBeTruthy();
+    expect(splitCardTree.getByText('INR 1,000.00')).toBeTruthy();
+    expect(
+      splitCardTree.getByText('/person · estimated split 4 ways'),
+    ).toBeTruthy();
 
     const bentoTree = render(
       <BentoSearchCard

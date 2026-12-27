@@ -13,7 +13,8 @@ export interface ISettlementTransaction {
   status: PaymentStatus;
   upiDeepLink?: string;
   paymentId?: string;
-  claimId?: string;
+  claimId?: string | null;
+  version?: number; // absent old clients cannot authorize a reviewed reversal
   initiatedAt?: string;
   confirmedAt?: string;
 }

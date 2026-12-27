@@ -214,6 +214,7 @@ describe('P1c: useAuthStore Two-Factor Login & Re-Auth Transitions', () => {
     expect(storage.saveTokens).toHaveBeenCalledWith({
       accessToken: 'real-access-jwt',
       refreshToken: 'real-refresh-jwt',
+      ownerId: 'u-bob',
     });
     expect(useAuthStore.getState().isAuthenticated).toBe(true);
     expect(useAuthStore.getState().pending2fa).toBeNull();

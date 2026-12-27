@@ -1,5 +1,6 @@
 // src/sync/conflictResolver.ts
 import { LocalExpense } from '../db';
+import { verifiedSnapshotMinor } from '../utils/money/verifiedSnapshotMoney';
 
 export interface ConflictResolutionResult {
   hasConflict: boolean;
@@ -30,21 +31,45 @@ export class ConflictResolver {
       server.updatedAt || server.createdAt,
     ).getTime();
 
-    // If local is PENDING and server has a newer modification by another user
-    if (local.syncStatus === 'PENDING' && serverUpdated > localUpdated) {
-      // Check if amounts or splits differ
-      const amountDiffers =
-        local.amountMinor !== Math.round((server.amountLocal || 0) * 100);
-      if (amountDiffers) {
+    // An unsynced local record is not an acknowledgement. Preserve it when
+    // the pull is older or the currency/amount is absent or unverified. Only
+    // a verified newer conflicting monetary edit needs manual resolution.
+    if (serverUpdated > localUpdated && local.syncStatus !== 'CONFLICT') {
+      const serverLocal = verifiedSnapshotMinor(
+        server.amountLocal,
+        server.localCurrency ?? server.currency,
+      );
+      const serverBase = verifiedSnapshotMinor(
+        server.amountBase,
+        server.baseCurrency,
+      );
+      const differs = (
+        value: ReturnType<typeof verifiedSnapshotMinor>,
+        localMinor: number,
+        currency: string,
+      ) =>
+        value !== null &&
+        Number.isSafeInteger(localMinor) &&
+        verifiedSnapshotMinor(0, currency) !== null &&
+        (value.currency !== currency.toUpperCase() ||
+          value.minor !== localMinor);
+      if (
+        differs(serverLocal, local.amountMinor, local.currency) ||
+        differs(serverBase, local.amountBaseMinor, local.baseCurrency)
+      ) {
         return {
           hasConflict: true,
           resolution: 'FLAG_CONFLICT',
           reason:
-            'Both local device and server modified this expense with different amounts.',
+            'Both local device and server modified this expense with different amounts or currencies.',
         };
       }
     }
 
-    return { hasConflict: false, resolution: 'USE_SERVER' };
+    return {
+      hasConflict: false,
+      resolution: 'USE_LOCAL',
+      resolvedRecord: local,
+    };
   }
 }

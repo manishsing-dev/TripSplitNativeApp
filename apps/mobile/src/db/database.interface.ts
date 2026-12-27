@@ -117,6 +117,11 @@ export interface ILocalDatabase {
   getTrips(): Promise<LocalTrip[]>;
   getTripById(id: string): Promise<LocalTrip | null>;
   saveTrip(trip: Partial<LocalTrip>): Promise<void>;
+  applyAuthoritativeTripSnapshot(
+    trip: LocalTrip,
+    members: LocalTripMember[],
+    assertCurrent?: () => void,
+  ): Promise<'applied' | 'protected'>;
   saveTrips(trips: Partial<LocalTrip>[]): Promise<void>;
   deleteTrip(id: string): Promise<void>;
   remapTripId(
@@ -141,6 +146,11 @@ export interface ILocalDatabase {
     expense: Partial<LocalExpense>,
     splits?: LocalSplit[],
   ): Promise<void>;
+  applyAuthoritativeExpenseSnapshot(
+    expense: LocalExpense,
+    splits: LocalSplit[],
+    assertCurrent?: () => void,
+  ): Promise<'applied' | 'protected'>;
   updateExpense(id: string, updates: Partial<LocalExpense>): Promise<void>;
   deleteExpense(id: string, soft?: boolean): Promise<void>;
   remapExpenseId(localId: string, serverId: string): Promise<void>;

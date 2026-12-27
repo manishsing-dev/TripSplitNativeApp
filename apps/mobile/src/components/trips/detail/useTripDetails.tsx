@@ -1,3 +1,5 @@
+import { recentExpensePanelState } from '../../../utils/reportMoney';
+import { getPassportTrip } from './passportModel';
 import GlobalLoader from '../../common/GlobalLoader';
 import AppIcon from '../../common/AppIcon';
 import React, {
@@ -102,20 +104,53 @@ export function useTripDetails() {
 
   const [refreshing, setRefreshing] = useState(false);
 
-  useEffect(() => {
-    if (id) {
-      subscribeToTrip(id);
-      return () => unsubscribeFromTrip(id);
-    }
-  }, [id, subscribeToTrip, unsubscribeFromTrip]);
+  const {
+    data: trip,
+    isLoading,
+    isError: tripError,
+    isPlaceholderData: tripPlaceholder,
+    refetch: refetchTrip,
+  } = useTrip(id);
 
-  const { data: trip, isLoading, refetch: refetchTrip } = useTrip(id);
-
-  const { data: settlementData, isError: settlementError } = useSettlement(
-    id as string,
+  const roomUser = useAuthStore(state => state.user);
+  const roomMember = trip?.members?.find(
+    (member: { isActive?: boolean; userId: string; joinedAt?: string }) =>
+      member.isActive === true &&
+      [roomUser?._id, roomUser?.firebaseUid, (roomUser as any)?.id].includes(
+        member.userId,
+      ),
   );
+  const roomId =
+    !tripError && !tripPlaceholder && roomMember ? trip?._id : undefined;
+  const roomProof = useRef(trip);
+  roomProof.current = trip;
+  useEffect(() => {
+    if (!roomId || !roomProof.current) return;
+    subscribeToTrip(roomId, roomProof.current, id);
+    return () => unsubscribeFromTrip(roomId);
+  }, [
+    id,
+    roomId,
+    roomMember?.joinedAt,
+    roomUser?._id,
+    subscribeToTrip,
+    unsubscribeFromTrip,
+  ]);
+
+  const {
+    data: settlementData,
+    isError: settlementError,
+    isFetching: settlementFetching,
+    isPlaceholderData: settlementPlaceholder,
+    fetchStatus: settlementFetchStatus,
+  } = useSettlement(id as string);
   const settlementBalancesAvailable =
-    !settlementError && Array.isArray(settlementData?.settlement?.transactions);
+    !settlementError &&
+    !settlementFetching &&
+    !settlementPlaceholder &&
+    settlementFetchStatus !== 'paused' &&
+    settlementData?.settlement?.localPreview !== true &&
+    Array.isArray(settlementData?.settlement?.transactions);
 
   const { user } = useAuthStore();
 
@@ -172,9 +207,12 @@ export function useTripDetails() {
     useState(false);
 
   // Fetch recent expenses for the overview tab
-  const { data: expensesInfiniteData } = useInfiniteTripExpenses(id as string, {
+  const recentExpenseQuery = useInfiniteTripExpenses(id as string, {
     limit: 5,
   });
+  const expensesInfiniteData = recentExpenseQuery.data;
+  const recentExpensesState = recentExpensePanelState(recentExpenseQuery);
+  const retryRecentExpenses = recentExpenseQuery.refetch;
 
   const recentExpenses = useMemo(() => {
     return expensesInfiniteData?.pages?.[0]?.expenses?.slice(0, 4) || [];
@@ -679,13 +717,24 @@ export function useTripDetails() {
     setShowMoreActionsModal,
     activeSubView,
     trip,
+    passportTrip: getPassportTrip(
+      id,
+      trip as any,
+      user as any,
+      Boolean(tripError || tripPlaceholder),
+    ),
     budget,
     isOverBudget,
     spent,
     progressPercent,
     recentExpenses,
+    recentExpensesState,
+    retryRecentExpenses,
     members,
-    settlementData,
+    settlementData:
+      settlementData?.settlement?.localPreview === true
+        ? undefined
+        : settlementData,
     settlementBalancesAvailable,
     isTripAdmin,
     pendingRequests,

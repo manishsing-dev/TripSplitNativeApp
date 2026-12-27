@@ -4,7 +4,11 @@ import {
   useQueryClient,
   useInfiniteQuery,
 } from '@tanstack/react-query';
-import { getSessionEpoch } from '../db/sessionEpoch';
+import {
+  AccountSessionChangedError,
+  assertSessionEpoch,
+  getSessionEpoch,
+} from '../db/sessionEpoch';
 import { tripsApi } from '../services/api';
 import { queryKeys } from './queryKeys';
 import { ITrip } from '../types/trip.types';
@@ -13,6 +17,25 @@ import { tripRepository } from '../repositories/trip.repository';
 import { expenseRepository } from '../repositories/expense.repository';
 import { syncEngine } from '../sync/syncEngine';
 import { isTransientOfflineError } from '../utils/networkErrors';
+import { toMajorUnits } from '../utils/money/money';
+import { CURRENCY_CONFIGS } from '../utils/money/money.types';
+
+// Raw rows have only minor units, so an unknown legacy exponent cannot
+// safely be recovered. These additional explicit backend currency specs
+// match the historical native two-decimal writer. Legacy OMR/BHD/KRW/VND
+// rows without a major-unit snapshot are not reinterpreted.
+const verifiedLegacyTwoDecimal = new Set(['CHF', 'SAR', 'MYR', 'IDR', 'PHP']);
+function cachedTripMajor(minor: number, currency: string): number {
+  if (
+    !Number.isSafeInteger(minor) ||
+    typeof currency !== 'string' ||
+    (!Object.prototype.hasOwnProperty.call(CURRENCY_CONFIGS, currency) &&
+      !verifiedLegacyTwoDecimal.has(currency))
+  ) {
+    throw new Error('Cached trip amount unavailable');
+  }
+  return toMajorUnits(minor, currency);
+}
 
 // ============================================================
 // Trip Templates
@@ -43,6 +66,7 @@ export function useMyTrips(filters?: {
   return useInfiniteQuery({
     queryKey: queryKeys.trips.list(filters),
     queryFn: async ({ pageParam = 1 }) => {
+      const epoch = getSessionEpoch();
       try {
         const response = await tripsApi.getMyTrips({
           ...filters,
@@ -50,38 +74,62 @@ export function useMyTrips(filters?: {
           limit: 10,
           includeStats: pageParam === 1 ? 'true' : 'false',
         });
+        assertSessionEpoch(epoch);
         if (response.data?.trips) {
           await tripRepository
             .reconcileServerTrips(response.data.trips)
             .catch(() => {});
         }
+        assertSessionEpoch(epoch);
         return response.data; // returns { trips, pagination, stats }
       } catch (error) {
+        assertSessionEpoch(epoch);
+        if (!isTransientOfflineError(error)) throw error;
         const localTrips = await tripRepository.getLocalTrips();
+        assertSessionEpoch(epoch);
         if (localTrips.length === 0) {
           throw error;
         }
-        const mappedTrips = localTrips.map(lt => {
-          if (lt.rawJson) {
-            try {
-              return JSON.parse(lt.rawJson);
-            } catch {}
-          }
-          return {
-            _id: lt.id,
-            title: lt.title,
-            description: lt.description,
-            coverImage: lt.coverImage,
-            startDate: lt.startDate,
-            endDate: lt.endDate,
-            status: lt.status,
-            baseCurrency: lt.baseCurrency,
-            totalBudget: lt.totalBudgetMinor / 100,
-            totalSpentBase: lt.totalSpentMinor / 100,
-            members: [],
-            stops: [],
-          };
-        });
+        const mappedTrips = await Promise.all(
+          localTrips.map(async lt => {
+            const financialReviewRequired =
+              await expenseRepository.hasFinancialConflict(lt.id);
+            assertSessionEpoch(epoch);
+            if (lt.rawJson) {
+              try {
+                const parsed = JSON.parse(lt.rawJson);
+                return financialReviewRequired
+                  ? {
+                      ...parsed,
+                      totalSpentBase: null,
+                      financialReviewRequired: true,
+                    }
+                  : parsed;
+              } catch {}
+            }
+            return {
+              _id: lt.id,
+              title: lt.title,
+              description: lt.description,
+              coverImage: lt.coverImage,
+              startDate: lt.startDate,
+              endDate: lt.endDate,
+              status: lt.status,
+              baseCurrency: lt.baseCurrency,
+              totalBudget: cachedTripMajor(
+                lt.totalBudgetMinor,
+                lt.baseCurrency,
+              ),
+              totalSpentBase: financialReviewRequired
+                ? null
+                : cachedTripMajor(lt.totalSpentMinor, lt.baseCurrency),
+              financialReviewRequired,
+              members: [],
+              stops: [],
+            };
+          }),
+        );
+        assertSessionEpoch(epoch);
         return {
           trips: mappedTrips,
           pagination: {
@@ -105,7 +153,8 @@ export function useMyTrips(filters?: {
       return undefined;
     },
     initialPageParam: 1,
-    retry: 1,
+    retry: (count, error) =>
+      !(error instanceof AccountSessionChangedError) && count < 1,
   });
 }
 
@@ -117,19 +166,27 @@ export function useLatestTrip() {
   return useQuery({
     queryKey: queryKeys.trips.latest,
     queryFn: async () => {
+      const epoch = getSessionEpoch();
       try {
         const response = await tripsApi.getMyTrips({
           limit: 1,
           includeStats: 'false',
         });
+        assertSessionEpoch(epoch);
         return response.data?.trips?.[0] || null;
-      } catch {
+      } catch (error) {
+        assertSessionEpoch(epoch);
+        if (!isTransientOfflineError(error)) throw error;
         const localTrips = await tripRepository.getLocalTrips();
-        return localTrips[0]
-          ? localTrips[0].rawJson
-            ? JSON.parse(localTrips[0].rawJson)
-            : null
-          : null;
+        assertSessionEpoch(epoch);
+        const latest = localTrips[0];
+        if (!latest?.rawJson) return null;
+        const review = await expenseRepository.hasFinancialConflict(latest.id);
+        assertSessionEpoch(epoch);
+        const parsed = JSON.parse(latest.rawJson);
+        return review
+          ? { ...parsed, totalSpentBase: null, financialReviewRequired: true }
+          : parsed;
       }
     },
   });
@@ -144,7 +201,26 @@ export function useTrip(tripId: string) {
     queryKey: queryKeys.trips.detail(tripId),
     queryFn: async () => {
       const epoch = getSessionEpoch();
-      const canonicalId = await tripRepository.getCanonicalTripId(tripId);
+      let canonicalId: string | null;
+      try {
+        canonicalId = await tripRepository.getCanonicalTripId(tripId);
+      } catch (error: any) {
+        if (epoch !== getSessionEpoch()) return null;
+        if (error?.statusCode !== 403) throw error;
+        try {
+          const { reauthorizeRevokedTrip } =
+            require('../services/tripMembershipReauthorization') as typeof import('../services/tripMembershipReauthorization');
+          const fresh = await reauthorizeRevokedTrip(tripId, epoch);
+          assertSessionEpoch(epoch);
+          return fresh;
+        } catch (reauthError: any) {
+          if (epoch !== getSessionEpoch()) return null;
+          const status =
+            reauthError?.statusCode ?? reauthError?.response?.status;
+          if ([401, 403, 404, 410].includes(status)) return null;
+          throw reauthError;
+        }
+      }
       if (epoch !== getSessionEpoch()) return null;
       const targetId = canonicalId || tripId;
       try {
@@ -171,6 +247,14 @@ export function useTrip(tripId: string) {
           local = await tripRepository.getLocalTripById(tripId);
           if (epoch !== getSessionEpoch()) return null;
         }
+        if (local && (await expenseRepository.hasFinancialConflict(local.id))) {
+          assertSessionEpoch(epoch);
+          throw Object.assign(
+            new Error('Cached trip financial summary requires review'),
+            { statusCode: 409 },
+          );
+        }
+        assertSessionEpoch(epoch);
         if (local?.rawJson) {
           try {
             const parsed = JSON.parse(local.rawJson);
@@ -179,6 +263,7 @@ export function useTrip(tripId: string) {
                 parsed.stops = [
                   {
                     _id: `stop_${local.id}`,
+                    _localPlaceholder: true,
                     title: 'General',
                     currency: local.baseCurrency || 'INR',
                     currentExchangeRate: 1,
@@ -201,19 +286,32 @@ export function useTrip(tripId: string) {
           endDate: local.endDate,
           status: local.status,
           baseCurrency: local.baseCurrency,
-          totalBudget: local.totalBudgetMinor / 100,
-          totalSpentBase: local.totalSpentMinor / 100,
+          totalBudget: cachedTripMajor(
+            local.totalBudgetMinor,
+            local.baseCurrency,
+          ),
+          totalSpentBase: cachedTripMajor(
+            local.totalSpentMinor,
+            local.baseCurrency,
+          ),
           members: members.map(m => ({
             userId: m.userId,
             displayName: m.displayName,
             role: m.role,
             isActive: m.isActive,
-            totalPaidBase: m.totalPaidMinor / 100,
-            totalOwesBase: m.totalOwesMinor / 100,
+            totalPaidBase: cachedTripMajor(
+              m.totalPaidMinor,
+              local.baseCurrency,
+            ),
+            totalOwesBase: cachedTripMajor(
+              m.totalOwesMinor,
+              local.baseCurrency,
+            ),
           })),
           stops: [
             {
               _id: `stop_${local.id}`,
+              _localPlaceholder: true,
               title: 'General',
               currency: local.baseCurrency || 'INR',
               currentExchangeRate: 1,
@@ -234,34 +332,98 @@ export function useTripSummary(tripId: string) {
   return useQuery({
     queryKey: queryKeys.trips.summary(tripId),
     queryFn: async () => {
+      const epoch = getSessionEpoch();
       const canonicalId = await tripRepository.getCanonicalTripId(tripId);
+      assertSessionEpoch(epoch);
       const targetId = canonicalId || tripId;
       try {
         const response = await tripsApi.getTripSummary(targetId);
-        return (response.data as { summary?: any })?.summary;
-      } catch {
-        const localTrip =
-          (await tripRepository.getLocalTripById(targetId)) ||
-          (canonicalId ? await tripRepository.getLocalTripById(tripId) : null);
-        let localExpenses = await expenseRepository.getTripExpenses(targetId);
-        if (localExpenses.length === 0 && canonicalId) {
-          localExpenses = await expenseRepository.getTripExpenses(tripId);
+        assertSessionEpoch(epoch);
+        const summary = (response.data as { summary?: any })?.summary;
+        if (
+          response.success === false ||
+          !summary ||
+          summary.tripId !== targetId ||
+          typeof summary.baseCurrency !== 'string' ||
+          !Number.isFinite(summary.totalSpentBase)
+        ) {
+          throw Object.assign(new Error('Trip summary unavailable'), {
+            statusCode: 502,
+          });
         }
-        const totalSpent = localExpenses.reduce(
-          (sum, e) => sum + (e.amountBase || 0),
-          0,
+        return summary;
+      } catch (error) {
+        assertSessionEpoch(epoch);
+        if (!isTransientOfflineError(error)) throw error;
+        let localTrip = await tripRepository.getLocalTripById(targetId);
+        assertSessionEpoch(epoch);
+        if (!localTrip && canonicalId) {
+          localTrip = await tripRepository.getLocalTripById(tripId);
+          assertSessionEpoch(epoch);
+        }
+        if (
+          !localTrip ||
+          !/^[A-Z]{3}$/.test(localTrip.baseCurrency) ||
+          !Number.isSafeInteger(localTrip.totalSpentMinor) ||
+          !Number.isSafeInteger(localTrip.totalBudgetMinor)
+        )
+          throw error;
+        if (await expenseRepository.hasFinancialConflict(localTrip.id))
+          throw Object.assign(
+            new Error('Cached trip financial summary requires review'),
+            { statusCode: 409 },
+          );
+        assertSessionEpoch(epoch);
+        const members = await tripRepository.getLocalTripMembers(localTrip.id);
+        assertSessionEpoch(epoch);
+        // Lazy auth-store access avoids a native Firebase/DI import cycle on startup.
+        const { useAuthStore } =
+          require('../stores/auth.store') as typeof import('../stores/auth.store');
+        const account = useAuthStore.getState().user;
+        const ids = new Set(
+          [account?._id, account?.firebaseUid, (account as any)?.id].filter(
+            Boolean,
+          ),
         );
+        if (!members.some(member => member.isActive && ids.has(member.userId)))
+          throw error;
+        // Use the account's cached trip aggregate (minor units), never an
+        // incomplete expense page or unrelated local currency as a total.
+        const currency = localTrip.baseCurrency;
         return {
-          tripId: targetId,
-          totalSpent,
-          totalBudget: (localTrip?.totalBudgetMinor || 0) / 100,
-          expenseCount: localExpenses.length,
-          recentExpenses: localExpenses.slice(0, 5),
+          tripId: localTrip.id,
+          title: localTrip.title,
+          baseCurrency: currency,
+          status: localTrip.status,
+          startDate: localTrip.startDate,
+          endDate: localTrip.endDate,
+          totalSpentBase: cachedTripMajor(localTrip.totalSpentMinor, currency),
+          totalBudget: cachedTripMajor(localTrip.totalBudgetMinor, currency),
+          offlineSnapshot: true,
+          members: members
+            .filter(
+              member =>
+                member.isActive &&
+                Number.isSafeInteger(member.totalPaidMinor) &&
+                Number.isSafeInteger(member.totalOwesMinor),
+            )
+            .map(member => ({
+              userId: member.userId,
+              displayName: member.displayName,
+              role: member.role,
+              photoURL: member.photoURL,
+              totalPaidBase: cachedTripMajor(member.totalPaidMinor, currency),
+              totalOwesBase: cachedTripMajor(member.totalOwesMinor, currency),
+              netBalance: cachedTripMajor(
+                member.totalPaidMinor - member.totalOwesMinor,
+                currency,
+              ),
+            })),
         };
       }
     },
     enabled: !!tripId,
-    staleTime: 1000 * 30, // 30 seconds — frequent updates
+    staleTime: 1000 * 30,
   });
 }
 
@@ -343,7 +505,12 @@ export function useCreateTrip() {
         endDate: localTrip.endDate,
         status: localTrip.status,
         baseCurrency: localTrip.baseCurrency,
-        totalBudget: localTrip.totalBudgetMinor / 100,
+        // This row was just written by the current local writer, so invert
+        // its exact conversion without reinterpreting historical data.
+        totalBudget: toMajorUnits(
+          localTrip.totalBudgetMinor,
+          localTrip.baseCurrency,
+        ),
         totalSpentBase: 0,
         members: [],
         stops: [

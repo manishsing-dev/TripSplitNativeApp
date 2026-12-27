@@ -16,6 +16,8 @@ interface BookingActionDockProps {
   onDiscoverOther: () => void;
   isVendor?: boolean;
   canCompletePayment?: boolean;
+  hasVerifiedReservation?: boolean;
+  paymentMode?: string;
   isCheckingOut?: boolean;
   onCompletePayment?: () => void;
   onAcceptBooking?: () => void;
@@ -34,6 +36,8 @@ export function BookingActionDock({
   onDiscoverOther,
   isVendor = false,
   canCompletePayment = false,
+  hasVerifiedReservation = false,
+  paymentMode,
   isCheckingOut = false,
   onCompletePayment,
   onAcceptBooking,
@@ -44,10 +48,13 @@ export function BookingActionDock({
   const theme = useTheme();
   const normalizedStatus = (status || '').toUpperCase();
 
-  const isConfirmed =
+  const accepted =
     normalizedStatus === 'ACCEPTED' || normalizedStatus === 'CONFIRMED';
+  const isConfirmed = accepted && (isVendor || hasVerifiedReservation);
   const isPending =
-    normalizedStatus === 'REQUESTED' || normalizedStatus === 'PENDING';
+    normalizedStatus === 'REQUESTED' ||
+    normalizedStatus === 'PENDING' ||
+    (!isVendor && accepted && !hasVerifiedReservation);
   const isCompleted = normalizedStatus === 'COMPLETED';
   const isInactive =
     normalizedStatus === 'CANCELLED' ||
@@ -86,8 +93,8 @@ export function BookingActionDock({
                   fontSize: 11,
                 }}
               >
-                Accepting locks the guest itinerary and immediately generates
-                their digital check-in voucher.
+                Accepting records your decision. The check-in voucher appears
+                only after the reservation is verified.
               </Typography>
             </View>
           </View>
@@ -117,8 +124,8 @@ export function BookingActionDock({
                 style={{ color: theme.colors.textInverse, fontSize: 15 }}
               >
                 {isUpdatingStatus
-                  ? 'Approving Reservation...'
-                  : '✓ Accept & Confirm Reservation'}
+                  ? 'Accepting request...'
+                  : '✓ Accept Booking Request'}
               </Typography>
             </TouchableOpacity>
           )}
@@ -176,32 +183,36 @@ export function BookingActionDock({
                 weight="bold"
                 style={{ color: theme.colors.success, fontSize: 12 }}
               >
-                You have approved this reservation pass.
+                {hasVerifiedReservation
+                  ? 'You have approved this reservation pass.'
+                  : 'Request accepted; reservation voucher not yet verified.'}
               </Typography>
             </View>
           )}
 
           {/* Primary View Voucher Pass CTA */}
-          <TouchableOpacity
-            activeOpacity={0.88}
-            onPress={() => {
-              haptics.medium();
-              onViewVoucher();
-            }}
-            style={[styles.primaryVoucherBtn, { backgroundColor: '#10B981' }]}
-          >
-            <AppIcon name="award" size={18} color="#FFFFFF" />
-            <Typography
-              variant="body"
-              weight="bold"
-              style={{ color: '#FFFFFF', fontSize: 15, letterSpacing: 0.2 }}
+          {hasVerifiedReservation && (
+            <TouchableOpacity
+              activeOpacity={0.88}
+              onPress={() => {
+                haptics.medium();
+                onViewVoucher();
+              }}
+              style={[styles.primaryVoucherBtn, { backgroundColor: '#10B981' }]}
             >
-              View Digital Check-in Voucher
-            </Typography>
-          </TouchableOpacity>
+              <AppIcon name="award" size={18} color="#FFFFFF" />
+              <Typography
+                variant="body"
+                weight="bold"
+                style={{ color: '#FFFFFF', fontSize: 15, letterSpacing: 0.2 }}
+              >
+                View Reservation Details
+              </Typography>
+            </TouchableOpacity>
+          )}
 
           {/* Vendor Mark Completed Action */}
-          {isVendor && onCompleteBooking && (
+          {isVendor && hasVerifiedReservation && onCompleteBooking && (
             <TouchableOpacity
               activeOpacity={0.85}
               disabled={isUpdatingStatus}
@@ -283,7 +294,7 @@ export function BookingActionDock({
                 weight="bold"
                 style={{ color: theme.colors.textPrimary }}
               >
-                Request In Review by Host
+                Reservation confirmation pending
               </Typography>
               <Typography
                 variant="caption"
@@ -293,8 +304,8 @@ export function BookingActionDock({
                   fontSize: 11,
                 }}
               >
-                Hosts typically respond within 2 hours. Your reservation rate is
-                locked.
+                Your booking request is saved. The reservation and payment
+                status must be verified.
               </Typography>
             </View>
           </View>
@@ -302,7 +313,11 @@ export function BookingActionDock({
           {/* Complete Online Escrow Payment CTA if awaiting checkout */}
           {canCompletePayment && onCompletePayment && (
             <Button
-              title="Complete Online Escrow Payment"
+              title={
+                paymentMode === 'PAY_AT_HOST'
+                  ? 'Review pay at host'
+                  : 'Review payment status'
+              }
               variant="primary"
               size="lg"
               loading={isCheckingOut}

@@ -1,4 +1,19 @@
-import { useMemo, useCallback } from 'react';
+import {
+  reviewCancellationPreflight,
+  ownedCancellationBooking,
+  isCancelledBookingStatus,
+  reviewCancellationReadback,
+  type CancellationScope,
+} from '../utils/bookingCancellationReview';
+import { reviewVendorPayoutResponse } from '../utils/vendorPayoutReview';
+import { reviewOwnedPaymentStatus } from '../utils/ownedBookingPaymentStatus';
+import { redactUnprovisionedVoucher } from '../utils/unprovisionedVoucherPrivacy';
+import {
+  onlineCheckoutUnavailable,
+  reviewBookingQuote,
+  verifiedPayAtHostReservation,
+} from '../utils/bookingCheckoutReview';
+import { useMemo, useCallback, useRef, useSyncExternalStore } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { queryKeys } from './queryKeys';
 import {
@@ -22,6 +37,12 @@ import type {
   MasterFxRates,
 } from '../types/local.types';
 import { offlineVoucherVault } from '../services/local/offlineVoucherVault';
+import {
+  assertSessionEpoch,
+  getSessionEpoch,
+  getSyncAccountId,
+  onSyncAccountChange,
+} from '../db/sessionEpoch';
 import { useAuthStore } from '../stores/auth.store';
 import { useRegionStore } from '../stores/region.store';
 import { storage } from '../core/storage';
@@ -181,107 +202,301 @@ export function useCompareBusinesses(ids?: string) {
 // Traveler Bookings & Reservations Hooks (Offline First)
 // ============================================================
 
+function useTravelerScope() {
+  const epoch = useSyncExternalStore(
+    onSyncAccountChange,
+    getSessionEpoch,
+    getSessionEpoch,
+  );
+  useSyncExternalStore(
+    offlineVoucherVault.subscribe,
+    offlineVoucherVault.getRevision,
+    offlineVoucherVault.getRevision,
+  );
+  return { owner: getSyncAccountId(), epoch };
+}
+
+function requireTravelerSession(epoch: number) {
+  assertSessionEpoch(epoch);
+  if (!getSyncAccountId())
+    throw Object.assign(new Error('Sign in to view bookings.'), {
+      statusCode: 401,
+    });
+}
+
+function travelerStatus(error: any): number | undefined {
+  return error?.statusCode ?? error?.response?.status ?? error?.status;
+}
+function travelerDenied(error: unknown) {
+  return [401, 403, 404].includes(travelerStatus(error) ?? 0);
+}
+function travelerOffline(error: any) {
+  const status = travelerStatus(error);
+  return (
+    (status === 0 &&
+      ['NETWORK_OFFLINE', 'NETWORK_ERROR'].includes(error?.code)) ||
+    (status === 408 && error?.code === 'TIMEOUT')
+  );
+}
+function travelerUnavailable() {
+  return Object.assign(new Error('Booking information unavailable.'), {
+    statusCode: 502,
+  });
+}
+function travelerRecord(raw: any) {
+  if (raw?.success !== true || !raw.data || typeof raw.data !== 'object')
+    throw travelerUnavailable();
+  return raw.data;
+}
+function exactTravelerId(row: any, id: string) {
+  return (
+    typeof row?.id === 'string' &&
+    !!row.id &&
+    (row.id === id ||
+      row.bookingRequestId === id ||
+      row.reservation?.id === id ||
+      (typeof row.bookingReference === 'string' &&
+        row.bookingReference.toUpperCase() === id.toUpperCase()))
+  );
+}
+
 export function useTravelerBookings() {
-  return useQuery({
-    queryKey: queryKeys.local.travelerBookings,
+  const { owner, epoch } = useTravelerScope();
+  const query = useQuery({
+    networkMode: 'offlineFirst',
+    queryKey: [...queryKeys.local.travelerBookings, owner, epoch],
+    enabled: Boolean(owner),
+    retry: (n, e) => !travelerDenied(e) && n < 1,
     queryFn: async () => {
+      requireTravelerSession(epoch);
       try {
-        const res = await localDiscoverApi.getTravelerBookings();
-        const raw = res as any;
-        let bookings: BookingRequest[] = [];
-        if (Array.isArray(raw)) {
-          bookings = raw;
-        } else if (Array.isArray(raw?.data)) {
-          bookings = raw.data;
-        } else if (Array.isArray(raw?.data?.bookings)) {
-          bookings = raw.data.bookings;
-        } else if (Array.isArray(raw?.data?.requests)) {
-          bookings = raw.data.requests;
-        } else if (Array.isArray(raw?.bookings)) {
-          bookings = raw.bookings;
-        } else if (Array.isArray(raw?.requests)) {
-          bookings = raw.requests;
-        }
-        offlineVoucherVault.saveBookings(bookings);
-        return bookings;
-      } catch (err: any) {
-        const cached = offlineVoucherVault.getBookings();
-        if (Array.isArray(cached) && cached.length > 0) {
-          return cached;
-        }
-        return [];
+        const raw = await localDiscoverApi.getTravelerBookings();
+        requireTravelerSession(epoch);
+        const data = travelerRecord(raw);
+        const bookings = Array.isArray(data)
+          ? data
+          : (data.bookings ?? data.requests);
+        if (
+          !Array.isArray(bookings) ||
+          !bookings.every(row => typeof row?.id === 'string' && row.id)
+        )
+          throw travelerUnavailable();
+        const safeBookings = redactUnprovisionedVoucher(
+          bookings as BookingRequest[],
+        );
+        offlineVoucherVault.saveBookings(safeBookings, epoch, true);
+        return safeBookings
+          .map(row => offlineVoucherVault.maskCancelledBooking(row))
+          .filter((row): row is BookingRequest => Boolean(row));
+      } catch (error) {
+        requireTravelerSession(epoch);
+        if (travelerDenied(error)) offlineVoucherVault.denyBookings(epoch);
+        if (travelerOffline(error)) return offlineVoucherVault.getBookings();
+        throw error;
       }
     },
-    initialData: () => {
-      const cached = offlineVoucherVault.getBookings();
-      return Array.isArray(cached) && cached.length > 0 ? cached : [];
-    },
   });
+  return {
+    ...query,
+    data:
+      !owner ||
+      offlineVoucherVault.isListDenied() ||
+      (query.isError && !travelerOffline(query.error))
+        ? undefined
+        : query.data
+            ?.map(row => offlineVoucherVault.maskCancelledBooking(row))
+            .filter((row): row is BookingRequest =>
+              Boolean(row && !offlineVoucherVault.isBookingDenied(row.id)),
+            ),
+  };
 }
 
 export function useTravelerBookingDetail(id?: string) {
-  return useQuery({
-    queryKey: queryKeys.local.travelerBookingDetail(id || ''),
+  const { owner, epoch } = useTravelerScope();
+  const query = useQuery({
+    networkMode: 'offlineFirst',
+    queryKey: [
+      ...queryKeys.local.travelerBookingDetail(id || ''),
+      owner,
+      epoch,
+    ],
     queryFn: async () => {
+      requireTravelerSession(epoch);
       if (!id) return null;
       try {
-        const res = await localDiscoverApi.getTravelerBookingDetail(id);
-        const raw = res as any;
-        const data = raw?.data || raw?.booking || (raw?.id ? raw : null);
-        if (data && typeof data === 'object') {
-          offlineVoucherVault.saveBookings([data]);
-          return data;
+        const data = travelerRecord(
+          await localDiscoverApi.getTravelerBookingDetail(id),
+        );
+        requireTravelerSession(epoch);
+        if (!exactTravelerId(data, id)) throw travelerUnavailable();
+        const safeBooking = redactUnprovisionedVoucher(data);
+        offlineVoucherVault.saveBookings([safeBooking], epoch);
+        return offlineVoucherVault.maskCancelledBooking(safeBooking);
+      } catch (error) {
+        requireTravelerSession(epoch);
+        if (travelerDenied(error)) offlineVoucherVault.denyBooking(id, epoch);
+        if (travelerOffline(error)) {
+          const cached = offlineVoucherVault.getBookingDetail(id);
+          if (cached) return cached;
         }
-        return null;
-      } catch (err: any) {
-        const cached = offlineVoucherVault.getBookingDetail(id);
-        if (cached) return cached;
-        throw err;
+        throw error;
       }
     },
-    initialData: () =>
-      id ? offlineVoucherVault.getBookingDetail(id) || undefined : undefined,
-    enabled: !!id,
+    enabled: Boolean(owner && id),
+    retry: (n, e) => !travelerDenied(e) && n < 1,
   });
+  return {
+    ...query,
+    data:
+      !owner ||
+      offlineVoucherVault.isBookingDenied(id) ||
+      (query.isError && !travelerOffline(query.error))
+        ? undefined
+        : offlineVoucherVault.maskCancelledBooking(query.data),
+  };
+}
+
+/** Read-only financial status. No cached fallback and no provider action. */
+export function useTravelerBookingPaymentStatus(
+  id: string,
+  reviewedBooking: unknown,
+  visible: boolean,
+) {
+  const { owner, epoch } = useTravelerScope();
+  const quote = reviewBookingQuote(reviewedBooking, id, true);
+  const paymentMode = (reviewedBooking as { paymentMode?: unknown } | null)
+    ?.paymentMode;
+  const reviewScope = useRef<{ id: string; epoch: number } | null>(null);
+  if (!visible) reviewScope.current = null;
+  else if (!reviewScope.current) reviewScope.current = { id, epoch };
+  const enabled = Boolean(
+    visible &&
+    owner &&
+    quote &&
+    (paymentMode === 'ONLINE_ESCROW' || paymentMode === 'PAY_AT_HOST') &&
+    reviewScope.current?.id === id &&
+    reviewScope.current.epoch === epoch,
+  );
+  const query = useQuery({
+    queryKey: [
+      ...queryKeys.local.travelerBookingDetail(id),
+      'payment-status',
+      owner,
+      epoch,
+      quote?.minor,
+      quote?.currency,
+      quote?.exponent,
+      quote?.businessId,
+      quote?.serviceId,
+      paymentMode,
+    ],
+    enabled,
+    staleTime: 0,
+    refetchOnMount: 'always',
+    retry: false,
+    queryFn: async () => {
+      requireTravelerSession(epoch);
+      if (!enabled) throw travelerUnavailable();
+      try {
+        const raw = await localDiscoverApi.getTravelerBookingPaymentStatus(id);
+        requireTravelerSession(epoch);
+        const status = reviewOwnedPaymentStatus(
+          travelerRecord(raw),
+          reviewedBooking,
+          id,
+        );
+        if (!status) throw travelerUnavailable();
+        return status;
+      } catch (error) {
+        requireTravelerSession(epoch);
+        if (travelerDenied(error)) offlineVoucherVault.denyBooking(id, epoch);
+        throw error;
+      }
+    },
+  });
+  return {
+    ...query,
+    accessDenied: query.isError && travelerDenied(query.error),
+    data:
+      !enabled || query.isFetching || query.isError || query.isPlaceholderData
+        ? undefined
+        : query.data,
+  };
 }
 
 export function useTravelerReservationDetail(id?: string) {
-  return useQuery({
-    queryKey: queryKeys.local.travelerReservationDetail(id || ''),
+  const { owner, epoch } = useTravelerScope();
+  const query = useQuery({
+    networkMode: 'offlineFirst',
+    queryKey: [
+      ...queryKeys.local.travelerReservationDetail(id || ''),
+      owner,
+      epoch,
+    ],
     queryFn: async () => {
+      requireTravelerSession(epoch);
       if (!id) return null;
       try {
-        const res = await localDiscoverApi.getTravelerReservationDetail(id);
-        const raw = res as any;
-        const data = raw?.data || raw?.reservation || (raw?.id ? raw : null);
-        if (data && typeof data === 'object') {
-          offlineVoucherVault.saveVoucher(data);
-          return data;
+        const data = travelerRecord(
+          await localDiscoverApi.getTravelerReservationDetail(id),
+        );
+        requireTravelerSession(epoch);
+        if (!exactTravelerId(data, id)) throw travelerUnavailable();
+        const safeReservation = redactUnprovisionedVoucher(data);
+        const visible =
+          offlineVoucherVault.maskCancelledVoucher(safeReservation);
+        if (!visible) throw travelerUnavailable();
+        if (visible !== safeReservation) return visible;
+        if (!offlineVoucherVault.saveVoucher(safeReservation, epoch))
+          throw travelerUnavailable();
+        return safeReservation;
+      } catch (error) {
+        requireTravelerSession(epoch);
+        if (travelerDenied(error))
+          offlineVoucherVault.denyReservation(id, epoch);
+        if (travelerOffline(error)) {
+          const cached = offlineVoucherVault.getVoucher(id);
+          if (cached) return cached;
         }
-        return null;
-      } catch (err: any) {
-        const cached = offlineVoucherVault.getVoucher(id);
-        if (cached) return cached;
-        throw err;
+        throw error;
       }
     },
-    initialData: () =>
-      id ? offlineVoucherVault.getVoucher(id) || undefined : undefined,
-    enabled: !!id,
+    enabled: Boolean(owner && id),
+    retry: (n, e) => !travelerDenied(e) && n < 1,
   });
+  return {
+    ...query,
+    data:
+      !owner ||
+      offlineVoucherVault.isVoucherDenied(id) ||
+      (query.isError && !travelerOffline(query.error))
+        ? undefined
+        : offlineVoucherVault.maskCancelledVoucher(query.data),
+  };
 }
 
 export function useCreateBookingRequest() {
   const queryClient = useQueryClient();
+  const { epoch } = useTravelerScope();
   return useMutation({
-    mutationFn: ({
+    onMutate: () => epoch,
+    mutationFn: async ({
       businessId,
       payload,
     }: {
       businessId: string;
       payload: any;
-    }) => localDiscoverApi.createBookingRequest(businessId, payload),
-    onSuccess: () => {
+    }) => {
+      requireTravelerSession(epoch);
+      const response = await localDiscoverApi.createBookingRequest(
+        businessId,
+        payload,
+      );
+      requireTravelerSession(epoch);
+      return redactUnprovisionedVoucher(response);
+    },
+    onSuccess: (_response, _variables, started) => {
+      if (started !== getSessionEpoch() || !getSyncAccountId()) return;
       queryClient.invalidateQueries({
         queryKey: queryKeys.local.travelerBookings,
       });
@@ -323,20 +538,92 @@ export function useServiceAvailability(
   });
 }
 
+const pendingBookingCancellations = new Set<string>();
+
 export function useCancelBookingRequest() {
   const queryClient = useQueryClient();
+  const assertScope = (scope: CancellationScope) => {
+    requireTravelerSession(scope.epoch);
+    if (
+      scope.owner !== getSyncAccountId() ||
+      scope.region !== useRegionStore.getState().regionCode
+    )
+      throw new Error('Booking account or region changed.');
+  };
   return useMutation({
-    mutationFn: (input: string | { requestId: string; reason?: string }) => {
-      const requestId = typeof input === 'string' ? input : input.requestId;
-      const reason = typeof input === 'string' ? undefined : input.reason;
-      return localDiscoverApi.cancelBookingRequest(requestId, reason);
+    mutationFn: async (scope: CancellationScope & { reason?: string }) => {
+      assertScope(scope);
+      const key = JSON.stringify([
+        scope.owner,
+        scope.epoch,
+        scope.region,
+        scope.bookingId,
+      ]);
+      if (pendingBookingCancellations.has(key))
+        throw new Error('Cancellation already under review.');
+      pendingBookingCancellations.add(key);
+      try {
+        const before = reviewCancellationPreflight(
+          await localDiscoverApi.getTravelerBookingDetail(scope.bookingId),
+          scope,
+        );
+        assertScope(scope);
+        if (
+          !before ||
+          offlineVoucherVault.maskCancelledBooking(before as BookingRequest) !==
+            before
+        )
+          throw new Error('Review the current booking before cancelling.');
+        const ack = await localDiscoverApi.cancelBookingRequest(
+          scope.bookingId,
+          scope.reason,
+        );
+        assertScope(scope);
+        const acknowledged = ownedCancellationBooking(ack, scope);
+        if (!acknowledged || !isCancelledBookingStatus(acknowledged.status))
+          throw new Error(
+            'Cancellation not verified. Refresh the booking before any further action.',
+          );
+        const readback = await localDiscoverApi.getTravelerBookingDetail(
+          scope.bookingId,
+        );
+        assertScope(scope);
+        const result = reviewCancellationReadback(before, ack, readback, scope);
+        if (!result)
+          throw new Error(
+            'Cancellation readback unavailable. Refresh the booking; do not repeat the request without review.',
+          );
+        if (
+          !offlineVoucherVault.markCancellationConfirmed(
+            redactUnprovisionedVoucher(result.booking) as BookingRequest,
+            scope.epoch,
+          )
+        )
+          throw travelerUnavailable();
+        return { refundStatus: result.refundStatus };
+      } catch (error) {
+        assertScope(scope);
+        if (travelerDenied(error))
+          offlineVoucherVault.denyBooking(scope.bookingId, scope.epoch);
+        throw error;
+      } finally {
+        pendingBookingCancellations.delete(key);
+      }
     },
-    onSuccess: () => {
+    onSettled: (_, __, scope) => {
+      try {
+        assertScope(scope);
+      } catch {
+        return;
+      }
       queryClient.invalidateQueries({
         queryKey: queryKeys.local.travelerBookings,
       });
       queryClient.invalidateQueries({
-        queryKey: ['local', 'travelerBookingDetail'],
+        queryKey: ['local', 'traveler', 'booking'],
+      });
+      queryClient.invalidateQueries({
+        queryKey: ['local', 'traveler', 'reservation'],
       });
       queryClient.invalidateQueries({ queryKey: ['local', 'vendor'] });
       queryClient.invalidateQueries({
@@ -1105,7 +1392,9 @@ export function useVendorBookingDetail(
       if (!requestId) return null;
       const res = await localVendorApi.getBookingRequestDetail(requestId);
       const raw = res as any;
-      return raw?.data || raw?.booking || (raw?.id ? raw : null);
+      return redactUnprovisionedVoucher(
+        raw?.data || raw?.booking || (raw?.id ? raw : null),
+      );
     },
     enabled: !!requestId && enabled,
   });
@@ -1121,12 +1410,16 @@ export function useVendorBookingRequests(businessId?: string, enabled = true) {
         limit: 50,
       });
       const raw = res as any;
-      if (Array.isArray(raw)) return raw;
-      if (Array.isArray(raw?.data)) return raw.data;
-      if (Array.isArray(raw?.requests)) return raw.requests;
-      if (Array.isArray(raw?.bookings)) return raw.bookings;
-      if (Array.isArray(raw?.data?.requests)) return raw.data.requests;
-      if (Array.isArray(raw?.data?.bookings)) return raw.data.bookings;
+      if (Array.isArray(raw)) return redactUnprovisionedVoucher(raw);
+      if (Array.isArray(raw?.data)) return redactUnprovisionedVoucher(raw.data);
+      if (Array.isArray(raw?.requests))
+        return redactUnprovisionedVoucher(raw.requests);
+      if (Array.isArray(raw?.bookings))
+        return redactUnprovisionedVoucher(raw.bookings);
+      if (Array.isArray(raw?.data?.requests))
+        return redactUnprovisionedVoucher(raw.data.requests);
+      if (Array.isArray(raw?.data?.bookings))
+        return redactUnprovisionedVoucher(raw.data.bookings);
       return [];
     },
     enabled: Boolean(businessId) && enabled,
@@ -1140,10 +1433,12 @@ export function useVendorReservations(businessId?: string, enabled = true) {
       if (!businessId) return [];
       const res = await localVendorApi.getReservations(businessId);
       const raw = res as any;
-      if (Array.isArray(raw)) return raw;
-      if (Array.isArray(raw?.data)) return raw.data;
-      if (Array.isArray(raw?.reservations)) return raw.reservations;
-      if (Array.isArray(raw?.data?.reservations)) return raw.data.reservations;
+      if (Array.isArray(raw)) return redactUnprovisionedVoucher(raw);
+      if (Array.isArray(raw?.data)) return redactUnprovisionedVoucher(raw.data);
+      if (Array.isArray(raw?.reservations))
+        return redactUnprovisionedVoucher(raw.reservations);
+      if (Array.isArray(raw?.data?.reservations))
+        return redactUnprovisionedVoucher(raw.data.reservations);
       return [];
     },
     enabled: Boolean(businessId) && enabled,
@@ -1269,9 +1564,10 @@ export function useAllVendorBookingRequests(options?: {
         limit: options?.limit || 30,
       });
       const raw = res as any;
-      if (Array.isArray(raw?.data)) return raw.data;
-      if (Array.isArray(raw?.requests)) return raw.requests;
-      if (Array.isArray(raw)) return raw;
+      if (Array.isArray(raw?.data)) return redactUnprovisionedVoucher(raw.data);
+      if (Array.isArray(raw?.requests))
+        return redactUnprovisionedVoucher(raw.requests);
+      if (Array.isArray(raw)) return redactUnprovisionedVoucher(raw);
       return [];
     },
     enabled: options?.enabled !== false,
@@ -2306,31 +2602,67 @@ export function useStartTravelerConversation() {
   });
 }
 
+function useVendorFinancialScope() {
+  const epoch = useSyncExternalStore(
+    onSyncAccountChange,
+    getSessionEpoch,
+    getSessionEpoch,
+  );
+  const owner = getSyncAccountId();
+  const region = useRegionStore(s => s.regionCode);
+  return { owner, epoch, region };
+}
+function assertVendorFinancialScope(
+  scope: ReturnType<typeof useVendorFinancialScope>,
+) {
+  if (
+    !scope.owner ||
+    scope.owner !== getSyncAccountId() ||
+    scope.epoch !== getSessionEpoch() ||
+    scope.region !== useRegionStore.getState().regionCode
+  )
+    throw new Error('Vendor financial account changed.');
+}
 export function useVendorPayouts(enabled = true) {
-  return useQuery({
-    queryKey: ['local', 'vendor', 'payouts'],
+  const scope = useVendorFinancialScope();
+  const query = useQuery({
+    queryKey: [
+      'local',
+      'vendor',
+      'payouts',
+      scope.owner,
+      scope.epoch,
+      scope.region,
+    ],
     queryFn: async () => {
-      const res = await localVendorApi.getPayoutSettings();
-      return (res as any)?.data || res;
+      assertVendorFinancialScope(scope);
+      const response = await localVendorApi.getPayoutSettings();
+      assertVendorFinancialScope(scope);
+      if (
+        response?.success !== true ||
+        !reviewVendorPayoutResponse(response.data, scope.region)
+      )
+        throw new Error('Payout verification information unavailable.');
+      return response.data;
     },
-    enabled,
+    enabled: enabled && Boolean(scope.owner),
     staleTime: 30 * 1000,
   });
+  return {
+    ...query,
+    data: !scope.owner || query.isError ? undefined : query.data,
+  };
 }
 
+/** Read-only until current provider/financial review can authorize changes. */
 export function useUpdateVendorPayouts() {
-  const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (
-      payload: Parameters<typeof localVendorApi.updatePayoutSettings>[0],
-    ) => localVendorApi.updatePayoutSettings(payload),
-    onSuccess: (res: any) => {
-      if (res?.data) {
-        queryClient.setQueryData(['local', 'vendor', 'payouts'], res.data);
-      }
-      queryClient.invalidateQueries({
-        queryKey: ['local', 'vendor', 'payouts'],
-      });
+    mutationFn: async (
+      _payload: Parameters<typeof localVendorApi.updatePayoutSettings>[0],
+    ) => {
+      throw new Error(
+        'Payout account review required. Settings are read-only.',
+      );
     },
   });
 }
@@ -2506,24 +2838,48 @@ export function useReleaseServiceHold() {
 
 export function useCheckoutBooking() {
   const queryClient = useQueryClient();
+  const { epoch, owner } = useTravelerScope();
   return useMutation({
-    mutationFn: ({
+    onMutate: () => epoch,
+    mutationFn: async ({
       bookingRequestId,
       paymentMode,
       idempotencyKey,
+      reviewedBooking,
     }: {
       bookingRequestId: string;
       paymentMode: 'ONLINE_ESCROW' | 'PAY_AT_HOST';
       idempotencyKey?: string;
-    }) =>
-      localDiscoverApi.checkoutBooking(bookingRequestId, {
+      reviewedBooking?: unknown;
+    }) => {
+      requireTravelerSession(epoch);
+      // Do not create online payment orders until an owned verified status
+      // and provider-mode contract exists.
+      if (paymentMode !== 'PAY_AT_HOST') throw onlineCheckoutUnavailable();
+      const quote = reviewBookingQuote(reviewedBooking, bookingRequestId);
+      if (!quote || !owner)
+        throw new Error(
+          'Review the exact saved booking amount before confirming pay at host.',
+        );
+      const res = await localDiscoverApi.checkoutBooking(bookingRequestId, {
         paymentMode,
         idempotencyKey,
-      }),
-    onSuccess: (res, vars) => {
-      const payload = (res as any)?.data || res;
-      if (payload?.reservation) {
-        offlineVoucherVault.saveVoucher(payload.reservation);
+      });
+      requireTravelerSession(epoch);
+      if (
+        res?.success !== true ||
+        !verifiedPayAtHostReservation(res.data, quote, owner)
+      )
+        throw new Error(
+          'Reservation confirmation not verified. Review your booking status before retrying.',
+        );
+      return redactUnprovisionedVoucher(res);
+    },
+    onSuccess: (res, vars, epoch) => {
+      if (epoch !== getSessionEpoch() || !getSyncAccountId()) return;
+      const payload = res?.data;
+      if (payload?.reservation?.bookingRequestId === vars.bookingRequestId) {
+        offlineVoucherVault.saveVoucher(payload.reservation, epoch);
       }
       queryClient.invalidateQueries({
         queryKey: queryKeys.local.travelerBookings,
@@ -2611,34 +2967,39 @@ export function useVendorWallet() {
 }
 
 export function useVendorLedger(page = 1, limit = 25) {
-  return useQuery({
-    queryKey: queryKeys.local.vendorLedger(page),
+  const scope = useVendorFinancialScope();
+  const query = useQuery({
+    queryKey: [
+      ...queryKeys.local.vendorLedger(page),
+      limit,
+      scope.owner,
+      scope.epoch,
+      scope.region,
+    ],
     queryFn: async () => {
-      const res = await localVendorApi.getLedger(page, limit);
-      return (
-        (res as any)?.data || {
-          items: [],
-          pagination: { page, limit, total: 0, totalPages: 1 },
-        }
-      );
+      assertVendorFinancialScope(scope);
+      const response = await localVendorApi.getLedger(page, limit);
+      assertVendorFinancialScope(scope);
+      if (response?.success !== true || !Array.isArray(response.data?.items))
+        throw new Error('Recorded ledger unavailable.');
+      return response.data;
     },
+    enabled: Boolean(scope.owner),
     staleTime: 20 * 1000,
   });
+  return {
+    ...query,
+    data: !scope.owner || query.isError ? undefined : query.data,
+  };
 }
 
+/** No available-funds or provider proof exists in the current contract. */
 export function useCreateVendorPayoutBatch() {
-  const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (amountMinor?: string | number) =>
-      localVendorApi.createPayoutBatch(amountMinor),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.local.vendorWallet });
-      queryClient.invalidateQueries({
-        queryKey: ['local', 'vendor', 'ledger'],
-      });
-      queryClient.invalidateQueries({
-        queryKey: ['local', 'vendor', 'payouts'],
-      });
+    mutationFn: async (_amountMinor?: string | number) => {
+      throw new Error(
+        'Payout operations unavailable. Provider review required.',
+      );
     },
   });
 }
@@ -2852,16 +3213,29 @@ export function useRemoveBusinessMember(businessId: string) {
 }
 
 export function useVendorInvoices(enabled = true) {
-  return useQuery({
-    queryKey: queryKeys.local.vendorInvoices,
+  const scope = useVendorFinancialScope();
+  const query = useQuery({
+    queryKey: [
+      ...queryKeys.local.vendorInvoices,
+      scope.owner,
+      scope.epoch,
+      scope.region,
+    ],
     queryFn: async () => {
-      const res = await localVendorApi.getInvoices();
-      const raw = (res as any)?.data;
-      return Array.isArray(raw) ? raw : [];
+      assertVendorFinancialScope(scope);
+      const response = await localVendorApi.getInvoices();
+      assertVendorFinancialScope(scope);
+      if (response?.success !== true || !Array.isArray(response.data))
+        throw new Error('Recorded invoices unavailable.');
+      return response.data;
     },
-    enabled,
+    enabled: enabled && Boolean(scope.owner),
     staleTime: 30 * 1000,
   });
+  return {
+    ...query,
+    data: !scope.owner || query.isError ? undefined : query.data,
+  };
 }
 
 export function useVendorSupportTickets(

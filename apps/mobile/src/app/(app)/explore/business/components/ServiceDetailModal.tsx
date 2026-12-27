@@ -1,3 +1,7 @@
+import {
+  reviewServiceListingPrice,
+  formatListingPrice,
+} from '../../../../../utils/listingPrice';
 import React, { useState, useMemo, useRef } from 'react';
 import {
   Modal,
@@ -69,11 +73,8 @@ export function ServiceDetailModal({
 
   const sName =
     service?.serviceName || (service as any)?.name || 'Suite / Service';
-  const rawPrice =
-    (service?.basePriceMinor || (service as any)?.priceMinor || 0) / 100;
-  const price = Number.isFinite(rawPrice) ? rawPrice : 0;
-  const unit =
-    typeof service?.priceUnit === 'string' ? service.priceUnit : 'per night';
+  const price = reviewServiceListingPrice(service);
+  const unit = price?.unit ?? '';
   const attrs =
     service?.attributes && typeof service.attributes === 'object'
       ? service.attributes
@@ -452,14 +453,14 @@ export function ServiceDetailModal({
                   },
                 ]}
               >
-                ₹{price.toLocaleString('en-IN')}{' '}
+                {formatListingPrice(price)}{' '}
                 <Text
                   style={[
                     styles.heroPriceUnit,
                     { color: theme.colors.textInverse },
                   ]}
                 >
-                  / {unit.replace('per ', '')}
+                  {unit ? '/ ' + unit.replace(/^per\s+|^\//i, '') : ''}
                 </Text>
               </Text>
             </View>
@@ -1090,7 +1091,7 @@ export function ServiceDetailModal({
                   { color: theme.colors.textPrimary },
                 ]}
               >
-                ₹{price.toLocaleString('en-IN')}
+                {formatListingPrice(price)}
               </Text>
               <Text
                 style={[
@@ -1098,7 +1099,7 @@ export function ServiceDetailModal({
                   { color: theme.colors.textSecondary },
                 ]}
               >
-                / {unit.replace('per ', '')}
+                {unit ? '/ ' + unit.replace(/^per\s+|^\//i, '') : ''}
               </Text>
             </View>
             <Text

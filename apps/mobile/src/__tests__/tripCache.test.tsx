@@ -10,7 +10,9 @@ import { tripRepository } from '../repositories/trip.repository';
 
 jest.mock('../services/api', () => ({ tripsApi: { getTrip: jest.fn() } }));
 jest.mock('../utils/toast', () => ({}));
-jest.mock('../repositories/expense.repository', () => ({}));
+jest.mock('../repositories/expense.repository', () => ({
+  expenseRepository: { hasFinancialConflict: jest.fn(async () => false) },
+}));
 jest.mock('../sync/syncEngine', () => ({}));
 jest.mock('../repositories/trip.repository', () => ({
   tripRepository: {

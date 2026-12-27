@@ -22,6 +22,10 @@ import {
   useInfiniteTransactions,
 } from '../../../hooks/useFinance';
 import { GlobalBackground } from '../../../components/ui/GlobalBackground';
+import {
+  financeSummaryView,
+  formatFinanceAmount,
+} from '../../../utils/financeTransactionSummary';
 
 const FILTERS = [
   { key: 'all', label: 'All' },
@@ -41,6 +45,7 @@ export default function FinanceTimelineScreen() {
   const {
     data,
     isLoading,
+    isError,
     refetch,
     isFetchingNextPage,
     fetchNextPage,
@@ -49,14 +54,6 @@ export default function FinanceTimelineScreen() {
     type: activeFilter === 'all' ? undefined : activeFilter,
     search: debouncedQuery || undefined,
   });
-
-  const formatCurrency = (amount: number = 0) => {
-    return new Intl.NumberFormat('en-IN', {
-      style: 'currency',
-      currency: 'INR',
-      maximumFractionDigits: 0,
-    }).format(amount);
-  };
 
   const transactions =
     data?.pages.flatMap(page => page?.transactions || []) || [];
@@ -90,12 +87,9 @@ export default function FinanceTimelineScreen() {
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
-  const totalExpense = transactions
-    .filter((t: any) => t.type === 'expense')
-    .reduce((sum: number, t: any) => sum + t.amount, 0);
-  const totalIncome = transactions
-    .filter((t: any) => t.type === 'income')
-    .reduce((sum: number, t: any) => sum + t.amount, 0);
+  const summary = financeSummaryView(
+    isError ? undefined : data?.pages?.[0]?.summary,
+  );
 
   return (
     <GlobalBackground>
@@ -145,47 +139,60 @@ export default function FinanceTimelineScreen() {
           </View>
         </GlassCard>
 
-        {/* Summary Cards */}
-        <View style={styles.summaryRow}>
-          <Card
-            style={[
-              styles.summaryCard,
-              { borderLeftColor: theme.colors.danger, borderLeftWidth: 4 },
-            ]}
+        {/* Full filtered server summary; no nominal sum from partial list. */}
+        {!isLoading && summary.note && (
+          <Text
+            accessibilityRole="alert"
+            style={{ marginHorizontal: 20, color: theme.colors.textSecondary }}
           >
-            <Text
-              style={[
-                styles.summaryLabel,
-                { color: theme.colors.textSecondary },
-              ]}
-            >
-              Total Expenses
-            </Text>
-            <Text style={[styles.summaryValue, { color: theme.colors.danger }]}>
-              {formatCurrency(totalExpense)}
-            </Text>
-          </Card>
-          <Card
-            style={[
-              styles.summaryCard,
-              { borderLeftColor: theme.colors.success, borderLeftWidth: 4 },
-            ]}
-          >
-            <Text
-              style={[
-                styles.summaryLabel,
-                { color: theme.colors.textSecondary },
-              ]}
-            >
-              Total Income
-            </Text>
-            <Text
-              style={[styles.summaryValue, { color: theme.colors.success }]}
-            >
-              {formatCurrency(totalIncome)}
-            </Text>
-          </Card>
-        </View>
+            {summary.note}
+          </Text>
+        )}
+        {!isLoading &&
+          summary.groups.map(group => (
+            <View key={group.currency} style={styles.summaryRow}>
+              <Card
+                style={[
+                  styles.summaryCard,
+                  { borderLeftColor: theme.colors.danger, borderLeftWidth: 4 },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.summaryLabel,
+                    { color: theme.colors.textSecondary },
+                  ]}
+                >
+                  Total Expenses ({group.currency})
+                </Text>
+                <Text
+                  style={[styles.summaryValue, { color: theme.colors.danger }]}
+                >
+                  {formatFinanceAmount(group.totalExpense, group.currency)}
+                </Text>
+              </Card>
+              <Card
+                style={[
+                  styles.summaryCard,
+                  { borderLeftColor: theme.colors.success, borderLeftWidth: 4 },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.summaryLabel,
+                    { color: theme.colors.textSecondary },
+                  ]}
+                >
+                  Total Income ({group.currency})
+                </Text>
+                <Text
+                  style={[styles.summaryValue, { color: theme.colors.success }]}
+                >
+                  {formatFinanceAmount(group.totalIncome, group.currency)}
+                </Text>
+              </Card>
+            </View>
+          ))}
 
         {/* Filter Tabs */}
         <View style={styles.filterContainer}>
@@ -248,6 +255,13 @@ export default function FinanceTimelineScreen() {
                   color={theme.colors.primary}
                 />
               </View>
+            ) : isError ? (
+              <Text
+                accessibilityRole="alert"
+                style={{ color: theme.colors.textSecondary }}
+              >
+                Transactions are unavailable. Refresh to try again.
+              </Text>
             ) : groupedTransactions.length === 0 ? (
               <EmptyState
                 title="No transactions found"
@@ -365,7 +379,10 @@ export default function FinanceTimelineScreen() {
                             ]}
                           >
                             {t.type === 'income' ? '+' : '-'}
-                            {formatCurrency(t.amount)}
+                            {formatFinanceAmount(
+                              t.amount,
+                              t.currency ?? t.localCurrency,
+                            )}
                           </Text>
                         </View>
                       </Card>

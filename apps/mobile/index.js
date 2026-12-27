@@ -18,7 +18,6 @@ if (typeof global.window.removeEventListener === 'undefined') {
 }
 
 import { AppRegistry, LogBox } from 'react-native';
-import { PushNotificationService } from './src/services/notifications/PushService';
 import App from './App.tsx';
 import { name as appName } from './app.json';
 
@@ -27,9 +26,6 @@ if (typeof __DEV__ !== 'undefined' && __DEV__) {
     LogBox.ignoreLogs(['Require cycle:']);
   } catch {}
 }
-
-// Register background and quit-state FCM + Notifee handlers before app boot
-PushNotificationService.setupBackgroundHandlers();
 
 if (typeof __DEV__ !== 'undefined' && __DEV__) {
   console.log(
@@ -56,3 +52,13 @@ AppRegistry.registerComponent(appName, () => {
   );
   return Root;
 });
+
+// Optional background push setup must not import services or contact an API
+// from an invalid build, or prevent the recoverable app root from registering.
+try {
+  require('./src/core/config/runtimeConfig').createRuntimeConfig();
+  require('./src/services/notifications/PushService').PushNotificationService.setupBackgroundHandlers();
+} catch {
+  if (typeof __DEV__ !== 'undefined' && __DEV__)
+    console.warn('Background push setup unavailable; startup can continue.');
+}

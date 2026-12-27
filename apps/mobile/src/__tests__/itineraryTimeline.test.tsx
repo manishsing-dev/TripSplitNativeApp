@@ -37,6 +37,10 @@ jest.mock('expo-linear-gradient', () => {
   };
 });
 
+jest.mock('react-native-safe-area-context', () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+}));
+
 jest.mock('expo-router', () => ({
   router: {
     push: jest.fn(),
@@ -60,6 +64,7 @@ jest.mock('@react-native-vector-icons/lucide', () => {
 });
 
 import { ItineraryTimeline } from '../components/trips/planner/ItineraryTimeline';
+import { ItineraryEventModal } from '../components/trips/planner/ItineraryEventModal';
 
 describe('ItineraryTimeline Editorial Vertical Rail', () => {
   it('renders vertical rail with empty day compact add strip and overflow menu', () => {
@@ -155,4 +160,104 @@ describe('ItineraryTimeline Editorial Vertical Rail', () => {
     fireEvent.press(getByText('Book Stay'));
     expect(onBookPartnerStop).toHaveBeenCalledTimes(1);
   });
+});
+
+it('renders mixed known currency groups without a fake booking pass and passes actual event identity after sorting', () => {
+  const remove = jest.fn();
+  const early = {
+    _id: 'early',
+    time: '09:00',
+    activity: 'Early',
+    category: 'activity' as const,
+    cost: 100,
+    currency: 'JPY',
+  };
+  const late = {
+    _id: 'late',
+    time: '19:00',
+    activity: 'Late',
+    category: 'food' as const,
+    cost: 1.234,
+    currency: 'KWD',
+  };
+  const { getByText, getByLabelText, queryByText } = render(
+    <ThemeProvider mode="light" cardStyle="solid" backgroundBlur={50}>
+      <ItineraryTimeline
+        days={[
+          {
+            _id: 'd1',
+            day: 'Day 1',
+            date: '2026-12-27',
+            destination: 'Kyoto',
+            accommodation: '',
+            transport: '',
+            notes: '',
+            activities: [late, early],
+          },
+        ]}
+        vendorBookings={[
+          {
+            id: 'b1',
+            tripId: 'trip-fixture',
+            bookingDate: '2026-12-27',
+            businessName: 'Actual booking',
+          },
+        ]}
+        currency="INR"
+        tripId="trip-fixture"
+        onEdit={jest.fn()}
+        onDelete={jest.fn()}
+        onDeleteEvent={remove}
+      />
+    </ThemeProvider>,
+  );
+  expect(getByText('JPY 100 · KWD 1.234')).toBeTruthy();
+  expect(getByText('STATUS UNAVAILABLE · View booking details')).toBeTruthy();
+  expect(queryByText('CONFIRMED · Tap to open pass')).toBeNull();
+  fireEvent.press(getByLabelText('Delete Early'));
+  expect(remove).toHaveBeenCalledWith(0, 0, early);
+});
+
+it('event editor preserves explicit KWD cost when trip base is INR, and unknown denomination cannot silently relabel', () => {
+  const save = jest.fn();
+  const event = {
+    _id: 'event1',
+    time: '09:00',
+    activity: 'Foreign planned cost',
+    category: 'activity' as const,
+    cost: 12.345,
+    currency: 'KWD',
+  };
+  const tree = render(
+    <ThemeProvider mode="light" cardStyle="solid" backgroundBlur={50}>
+      <ItineraryEventModal
+        visible
+        dayLabel="Day 1"
+        initialEvent={event}
+        currency="INR"
+        onClose={() => {}}
+        onSave={save}
+      />
+    </ThemeProvider>,
+  );
+  expect(tree.getByText('Est. Cost (KWD)')).toBeTruthy();
+  fireEvent.press(tree.getByText('Save Event'));
+  expect(save).toHaveBeenCalledWith(
+    expect.objectContaining({ cost: 12.345, currency: 'KWD' }),
+  );
+  tree.rerender(
+    <ThemeProvider mode="light" cardStyle="solid" backgroundBlur={50}>
+      <ItineraryEventModal
+        visible
+        dayLabel="Day 1"
+        initialEvent={{ ...event, currency: undefined }}
+        currency="INR"
+        onClose={() => {}}
+        onSave={save}
+      />
+    </ThemeProvider>,
+  );
+  expect(tree.getByText('Est. Cost (currency unavailable)')).toBeTruthy();
+  fireEvent.press(tree.getByText('Save Event'));
+  expect(save).toHaveBeenCalledTimes(1);
 });

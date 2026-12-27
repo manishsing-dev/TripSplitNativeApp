@@ -118,6 +118,8 @@ jest.mock('react-native-reanimated', () => {
     useAnimatedStyle: (fn: () => any) => fn(),
     useReducedMotion: () => false,
     withSpring: (val: number) => val,
+    withTiming: (val: number) => val,
+    Easing: { in: (e: any) => e, out: (e: any) => e, cubic: (v: number) => v },
     interpolate: (val: number) => val,
   };
 });
@@ -159,6 +161,7 @@ jest.mock('react-native-safe-area-context', () => ({
 jest.mock('../providers/ThemeProvider', () => ({
   useTheme: () => ({
     isDark: false,
+    typography: { fontFamily: { preset: 'system' } },
     spacing: { '1': 4, '2': 8, '3': 12, '4': 16 },
     borderRadius: { sm: 6, md: 10, lg: 14, xl: 20 },
     colors: {
@@ -352,6 +355,7 @@ import { BentoSearchCard } from '../app/(app)/explore/components/BentoSearchCard
 import { PriceDetailsAccordion } from '../components/local/PriceDetailsAccordion';
 import { BookingVoucherPass } from '../app/(app)/bookings/components/BookingVoucherPass';
 import { offlineVoucherVault } from '../services/local/offlineVoucherVault';
+import { bindSyncAccount } from '../db/sessionEpoch';
 import { useWishlistStore } from '../stores/wishlist.store';
 import { getRegionMeta, useRegionStore } from '../stores/region.store';
 import { TimeSlotManagerSection } from '../app/(app)/vendor/business/components/TimeSlotManagerSection';
@@ -361,6 +365,7 @@ import { MasterUnitDropdown } from '../components/vendor/MasterUnitDropdown';
 import { VendorHomeCockpit } from '../components/vendor/VendorHomeCockpit';
 import { LiveListingPreviewBanner } from '../components/vendor/LiveListingPreviewBanner';
 import { BookingCard } from '../components/local/BookingCard';
+import { BookingRequestSheet } from '../components/local/BookingRequestSheet';
 import { getServiceTypeOptionsForCategory } from '../constants/serviceCatalog';
 import { resolveMediaUri } from '../utils/formatters';
 import { normalizeApiError, stripInternalErrorTraces } from '../utils/error';
@@ -587,16 +592,17 @@ describe('Phase 5 Editorial UI, Offline Vault & Vendor Controls', () => {
     );
 
     expect(getByText('Price Details')).toBeTruthy();
-    expect(getByText('Platform Fee: ₹0')).toBeTruthy();
+    expect(getByText('Platform Fee: INR 0.00')).toBeTruthy();
     expect(getByText('14:22')).toBeTruthy();
     expect(getByText('Locked Total')).toBeTruthy();
-    expect(getAllByText('₹11.2K').length).toBeGreaterThanOrEqual(1);
+    expect(getAllByText('INR 11,200.00').length).toBeGreaterThanOrEqual(1);
 
     fireEvent.press(getByLabelText('Toggle price details'));
     expect(queryByText('Taxes & GST')).toBeNull();
   });
 
-  it('persists fulfillmentPayload in MMKV offline vault and renders Saved Offline badge', () => {
+  it('retains safe booking reference offline but never persists or displays unprovisioned credentials', () => {
+    bindSyncAccount('synthetic-traveler', true);
     const bookingPayload = {
       id: 'bk-901',
       bookingReference: 'WK-778899',
@@ -608,6 +614,18 @@ describe('Phase 5 Editorial UI, Offline Vault & Vendor Controls', () => {
       currency: 'INR',
       bookingDate: '2026-12-15',
       createdAt: '2026-12-03T00:00:00Z',
+      reservation: {
+        id: 'res-901',
+        bookingRequestId: 'bk-901',
+        bookingReference: 'WK-778899',
+        businessId: 'biz-1',
+        status: 'CONFIRMED' as const,
+        priceSnapshotMinor: 250000,
+        currency: 'INR',
+        bookingDate: '2026-12-15',
+        createdAt: '2026-12-03T00:00:00Z',
+        vendorConfirmedAt: '2026-12-03T00:00:00Z',
+      },
       fulfillmentPayload: {
         mode: 'OTP_START_END' as const,
         vaultPin: '8842',
@@ -620,14 +638,86 @@ describe('Phase 5 Editorial UI, Offline Vault & Vendor Controls', () => {
     const restored = offlineVoucherVault.getBookingDetail('bk-901');
     expect(restored).toBeTruthy();
     expect(restored?._isOfflineCached).toBe(true);
-    expect(restored?.fulfillmentPayload?.rideStartOtp).toBe('4921');
-    expect(restored?.fulfillmentPayload?.vaultPin).toBe('8842');
+    expect(restored?.fulfillmentPayload).toBeUndefined();
+    expect(restored?.bookingReference).toBe('WK-778899');
 
-    const { getByText } = render(
-      <BookingVoucherPass booking={restored!} isOfflineSaved />,
+    const { getByText, queryByText } = render(
+      <BookingVoucherPass booking={bookingPayload} isOfflineSaved />,
     );
     expect(getByText('Saved Offline')).toBeTruthy();
+    expect(getByText('CHECK-IN CREDENTIAL UNAVAILABLE')).toBeTruthy();
+    expect(queryByText('4921')).toBeNull();
+    expect(queryByText('8842')).toBeNull();
+    expect(queryByText('QR CHECK-IN REFERENCE')).toBeNull();
+    bindSyncAccount(null);
   });
+
+  it('accepted booking without actual reservation cannot render a fabricated credential or reference', () => {
+    bindSyncAccount('synthetic-traveler', true);
+    const { queryByText } = render(
+      <BookingVoucherPass
+        booking={
+          {
+            id: 'booking-no-voucher',
+            status: 'ACCEPTED',
+            currency: 'KWD',
+            priceSnapshotMinor: 12345,
+            fulfillmentPayload: {
+              mode: 'OTP_START_END',
+              rideStartOtp: 'DUMMY-UNVERIFIED',
+            },
+          } as any
+        }
+      />,
+    );
+    expect(queryByText('DUMMY-UNVERIFIED')).toBeNull();
+    expect(queryByText('4-DIGIT RIDE START OTP')).toBeNull();
+    expect(queryByText('TS-849201')).toBeNull();
+    bindSyncAccount(null);
+  });
+
+  it.each(['EXPIRED', 'CANCELLED', 'COMPLETED'])(
+    'historical %s record still never exposes unissued credential fields',
+    status => {
+      bindSyncAccount('synthetic-traveler', true);
+      const { queryByText, getByText, unmount } = render(
+        <BookingVoucherPass
+          booking={
+            {
+              id: 'historical-booking',
+              bookingReference: 'REF-HISTORICAL',
+              status,
+              currency: 'INR',
+              priceSnapshotMinor: 12345,
+              reservation: {
+                id: 'historical-reservation',
+                bookingRequestId: 'historical-booking',
+                bookingReference: 'REF-HISTORICAL',
+                status: 'COMPLETED',
+              },
+              service: { attributes: { vaultPin: 'DUMMY-HISTORICAL-RAW' } },
+              fulfillmentPayload: {
+                mode: 'VAULT_UNLOCK',
+                vaultPin: 'DUMMY-HISTORICAL-PIN',
+                wifiPassword: 'DUMMY-HISTORICAL-WIFI',
+                qrReference: 'DUMMY-HISTORICAL-QR',
+              },
+            } as any
+          }
+        />,
+      );
+      expect(getByText('CHECK-IN CREDENTIAL UNAVAILABLE')).toBeTruthy();
+      for (const value of [
+        'DUMMY-HISTORICAL-RAW',
+        'DUMMY-HISTORICAL-PIN',
+        'DUMMY-HISTORICAL-WIFI',
+        'DUMMY-HISTORICAL-QR',
+      ])
+        expect(queryByText(value)).toBeNull();
+      unmount();
+      bindSyncAccount(null);
+    },
+  );
 
   it('switches region currency in region.store and invokes vendor organization + time slot mutations', async () => {
     useRegionStore.getState().setRegionCode('US');
@@ -785,6 +875,38 @@ describe('Phase 5 Editorial UI, Offline Vault & Vendor Controls', () => {
           isVerified: true,
           recentPayoutBatches: [],
         }}
+        payoutsData={{
+          vendorAccountId: 'va-1',
+          regionCode: 'IN',
+          payoutAccount: {
+            id: 'payout-fixture',
+            vendorAccountId: 'va-1',
+            payoutCurrency: 'INR',
+            payoutSchedule: 'weekly',
+            isVerified: false,
+          },
+          summary: {
+            currency: 'INR',
+            walletBalanceMinor: '1250000',
+            pendingEscrowMinor: '450000',
+            balanceEvidence: 'recorded_ledger_only',
+            providerVerificationStatus: 'review_required',
+            financialOperationsStatus: 'review_required',
+            reservationValueBasis:
+              'recorded_reservation_prices_not_verified_payment',
+            reservationValuesByCurrency: {
+              completed: [],
+              upcoming: [],
+              month: [],
+            },
+            completedEarningsMinor: null,
+            upcomingConfirmedMinor: null,
+            monthEarningsMinor: null,
+            completedCount: 0,
+            upcomingCount: 0,
+          },
+          recentSettlements: [],
+        }}
         pendingBookings={[
           {
             id: 'bk-p1',
@@ -841,6 +963,20 @@ describe('Phase 5 Editorial UI, Offline Vault & Vendor Controls', () => {
     expect(previewTree.getByText('Live Traveler Card Preview')).toBeTruthy();
     expect(previewTree.getByText('Pinewood Attic Room')).toBeTruthy();
     expect(previewTree.getByText('New Listing')).toBeTruthy();
+    expect(previewTree.getByText('Price unavailable')).toBeTruthy();
+    previewTree.rerender(
+      <LiveListingPreviewBanner
+        businessName="Mountain Hearth Retreat"
+        category="homestay"
+        city="Manali"
+        reviewCount={0}
+        serviceName="Pinewood Attic Room"
+        basePriceMajor="12.345"
+        currency="KWD"
+        priceUnit="per night"
+      />,
+    );
+    expect(previewTree.getByText('KWD 12.345')).toBeTruthy();
     expect(previewTree.getByText('/per night')).toBeTruthy();
   });
 
@@ -916,5 +1052,46 @@ describe('Phase 5 Editorial UI, Offline Vault & Vendor Controls', () => {
     );
     expect(travelerCardTree.getByText('Kayon Resort')).toBeTruthy();
     expect(travelerCardTree.getByText('Voucher')).toBeTruthy();
+  });
+  it('renders saved JPY/KWD booking amounts exactly and missing payout/currency as unavailable', () => {
+    const fixture = {
+      id: 'bk-currency',
+      bookingReference: 'SYNTHETIC',
+      businessId: 'biz',
+      businessName: 'Synthetic',
+      travelerHash: 'hash',
+      travelerName: 'Traveler',
+      status: 'REQUESTED',
+      bookingDate: '2026-12-25',
+      priceSnapshotMinor: 20000,
+      currency: 'JPY',
+      createdAt: '2026-12-03T11:00:00Z',
+    } as any;
+    const voucher = render(<BookingVoucherPass booking={fixture} />);
+    expect(voucher.getByText('JPY 20,000')).toBeTruthy();
+    voucher.unmount();
+    const traveler = render(
+      <BookingCard
+        variant="traveler"
+        booking={{ ...fixture, currency: 'KWD', priceSnapshotMinor: 1234 }}
+        onPress={jest.fn()}
+      />,
+    );
+    expect(traveler.getByText('KWD 1.234')).toBeTruthy();
+    traveler.unmount();
+    const vendor = render(
+      <BookingCard variant="vendor" booking={fixture} onPress={jest.fn()} />,
+    );
+    expect(vendor.getByText('Amount unavailable')).toBeTruthy(); // no authoritative host payout
+    vendor.unmount();
+    const sheet = render(
+      <BookingRequestSheet
+        booking={{ ...fixture, currency: undefined }}
+        visible
+        onClose={jest.fn()}
+        onAction={jest.fn()}
+      />,
+    );
+    expect(sheet.getByText('Amount unavailable')).toBeTruthy();
   });
 });

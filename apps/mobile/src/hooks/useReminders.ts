@@ -1,3 +1,4 @@
+import { usePlannerAuxQuery } from './useTravelPlan';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { remindersApi } from '../services/api/reminders.api';
 import { queryKeys } from './queryKeys';
@@ -32,15 +33,17 @@ export function useIncomingReminders() {
 }
 
 export function useTripReminders(tripId: string) {
-  return useQuery({
-    queryKey: queryKeys.reminders.byTrip(tripId),
-    queryFn: async () => {
-      const response = await remindersApi.getTripReminders(tripId);
-      return response.data?.reminders || [];
+  return usePlannerAuxQuery(
+    tripId,
+    queryKeys.reminders.byTrip(tripId),
+    () => remindersApi.getTripReminders(tripId),
+    value => {
+      const reminders = (value as { reminders?: unknown })?.reminders;
+      if (!Array.isArray(reminders))
+        throw new Error('Trip reminders unavailable.');
+      return reminders;
     },
-    enabled: !!tripId,
-    staleTime: 15000,
-  });
+  );
 }
 
 export function useCreateReminder() {

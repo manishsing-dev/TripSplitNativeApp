@@ -1,12 +1,19 @@
 import React from 'react';
-import { AppBootstrap } from './AppBootstrap';
-import { ErrorBoundary } from '../../components/ui/ErrorBoundary';
+import { StartupBoundary } from './StartupBoundary';
+
+/** Require the bootstrap graph inside the provider-free error boundary, so
+ * native import/initialization errors also have a usable recovery screen. */
+function BootstrapContent() {
+  const { AppBootstrap } =
+    require('./AppBootstrap') as typeof import('./AppBootstrap');
+  return <AppBootstrap />;
+}
 
 /** The sole native root: providers are composed inside AppBootstrap. */
 export function AppRoot() {
   return (
-    <ErrorBoundary>
-      <AppBootstrap />
-    </ErrorBoundary>
+    <StartupBoundary>
+      <BootstrapContent />
+    </StartupBoundary>
   );
 }
