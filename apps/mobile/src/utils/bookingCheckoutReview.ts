@@ -33,6 +33,7 @@ const object = (value: unknown): Record<string, any> | null =>
 export function reviewBookingQuote(
   value: unknown,
   expectedBookingId?: string,
+  allowKnownZero = false,
 ): ReviewedBookingQuote | null {
   const row = object(value);
   if (
@@ -43,7 +44,7 @@ export function reviewBookingQuote(
   )
     return null;
   const money = bookingSnapshotMoney(row.priceSnapshotMinor, row.currency);
-  if (!money || money.minor <= 0) return null;
+  if (!money || (!allowKnownZero && money.minor <= 0)) return null;
   if (row.priceBreakdown !== undefined && row.priceBreakdown !== null) {
     const breakdown = object(row.priceBreakdown);
     if (
@@ -96,6 +97,7 @@ export function reviewExistingCheckoutIntent(
   const result = object(value);
   if (
     !result ||
+    quote.minor <= 0 ||
     !paymentMatches(result, quote, owner, 'ONLINE_ESCROW') ||
     result.requiresGatewayCheckout !== true ||
     result.bookingPayment.status !== 'CREATED' ||

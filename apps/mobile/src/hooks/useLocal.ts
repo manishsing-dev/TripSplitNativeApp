@@ -1,10 +1,11 @@
+import { reviewOwnedPaymentStatus } from '../utils/ownedBookingPaymentStatus';
 import { redactUnprovisionedVoucher } from '../utils/unprovisionedVoucherPrivacy';
 import {
   onlineCheckoutUnavailable,
   reviewBookingQuote,
   verifiedPayAtHostReservation,
 } from '../utils/bookingCheckoutReview';
-import { useMemo, useCallback, useSyncExternalStore } from 'react';
+import { useMemo, useCallback, useRef, useSyncExternalStore } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { queryKeys } from './queryKeys';
 import {
@@ -338,6 +339,74 @@ export function useTravelerBookingDetail(id?: string) {
       !owner ||
       offlineVoucherVault.isBookingDenied(id) ||
       (query.isError && !travelerOffline(query.error))
+        ? undefined
+        : query.data,
+  };
+}
+
+/** Read-only financial status. No cached fallback and no provider action. */
+export function useTravelerBookingPaymentStatus(
+  id: string,
+  reviewedBooking: unknown,
+  visible: boolean,
+) {
+  const { owner, epoch } = useTravelerScope();
+  const quote = reviewBookingQuote(reviewedBooking, id, true);
+  const paymentMode = (reviewedBooking as { paymentMode?: unknown } | null)
+    ?.paymentMode;
+  const reviewScope = useRef<{ id: string; epoch: number } | null>(null);
+  if (!visible) reviewScope.current = null;
+  else if (!reviewScope.current) reviewScope.current = { id, epoch };
+  const enabled = Boolean(
+    visible &&
+    owner &&
+    quote &&
+    (paymentMode === 'ONLINE_ESCROW' || paymentMode === 'PAY_AT_HOST') &&
+    reviewScope.current?.id === id &&
+    reviewScope.current.epoch === epoch,
+  );
+  const query = useQuery({
+    queryKey: [
+      ...queryKeys.local.travelerBookingDetail(id),
+      'payment-status',
+      owner,
+      epoch,
+      quote?.minor,
+      quote?.currency,
+      quote?.exponent,
+      quote?.businessId,
+      quote?.serviceId,
+      paymentMode,
+    ],
+    enabled,
+    staleTime: 0,
+    refetchOnMount: 'always',
+    retry: false,
+    queryFn: async () => {
+      requireTravelerSession(epoch);
+      if (!enabled) throw travelerUnavailable();
+      try {
+        const raw = await localDiscoverApi.getTravelerBookingPaymentStatus(id);
+        requireTravelerSession(epoch);
+        const status = reviewOwnedPaymentStatus(
+          travelerRecord(raw),
+          reviewedBooking,
+          id,
+        );
+        if (!status) throw travelerUnavailable();
+        return status;
+      } catch (error) {
+        requireTravelerSession(epoch);
+        if (travelerDenied(error)) offlineVoucherVault.denyBooking(id, epoch);
+        throw error;
+      }
+    },
+  });
+  return {
+    ...query,
+    accessDenied: query.isError && travelerDenied(query.error),
+    data:
+      !enabled || query.isFetching || query.isError || query.isPlaceholderData
         ? undefined
         : query.data,
   };

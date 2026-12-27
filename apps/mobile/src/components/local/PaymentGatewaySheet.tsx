@@ -1,3 +1,5 @@
+import { useTravelerBookingPaymentStatus } from '../../hooks/useLocal';
+import { ownedPaymentStatusLabel } from '../../utils/ownedBookingPaymentStatus';
 import React, { useRef, useSyncExternalStore } from 'react';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -60,14 +62,19 @@ export function PaymentGatewaySheet({
   if (!visible) ref.current = null;
   else if (!ref.current)
     ref.current = { bookingId, epoch, intent: checkoutResult };
-  if (
-    !visible ||
-    !owner ||
-    ref.current?.epoch !== epoch ||
-    ref.current?.bookingId !== bookingId ||
-    ref.current.intent !== checkoutResult
-  )
-    return null;
+  const active = Boolean(
+    visible &&
+    owner &&
+    ref.current?.epoch === epoch &&
+    ref.current.bookingId === bookingId &&
+    ref.current.intent === checkoutResult,
+  );
+  const paymentStatus = useTravelerBookingPaymentStatus(
+    bookingId,
+    reviewedBooking,
+    active,
+  );
+  if (!active || !owner) return null;
   const close = () => {
     if (
       getSyncAccountId() === owner &&
@@ -76,11 +83,13 @@ export function PaymentGatewaySheet({
     )
       onClose();
   };
-  const quote = reviewBookingQuote(reviewedBooking, bookingId);
+  const quote = reviewBookingQuote(reviewedBooking, bookingId, true);
   const intent = quote
     ? reviewExistingCheckoutIntent(checkoutResult, quote, owner)
     : null;
-  const amount = intent ?? (!checkoutResult ? quote : null);
+  const amount = paymentStatus.accessDenied
+    ? null
+    : (paymentStatus.data?.quote ?? intent ?? (!checkoutResult ? quote : null));
   return (
     <Modal
       visible={visible}
@@ -104,7 +113,9 @@ export function PaymentGatewaySheet({
               Payment review
             </Text>
             <Text style={{ color: theme.colors.textSecondary }}>
-              {businessName}
+              {paymentStatus.accessDenied
+                ? 'Payment status unavailable'
+                : businessName}
             </Text>
           </View>
           <Pressable
@@ -124,11 +135,25 @@ export function PaymentGatewaySheet({
               ? formatBookingSnapshotMoney(amount.minor, amount.currency)
               : 'Amount unavailable'}
           </Text>
-          {bookingReference ? (
+          {bookingReference && !paymentStatus.accessDenied ? (
             <Text style={{ color: theme.colors.textSecondary }}>
               Reference {bookingReference}
             </Text>
           ) : null}
+          <Text style={[styles.status, { color: theme.colors.textPrimary }]}>
+            {paymentStatus.isFetching
+              ? 'Checking payment status…'
+              : paymentStatus.data
+                ? ownedPaymentStatusLabel(paymentStatus.data.captureStatus)
+                : 'Payment status unavailable'}
+          </Text>
+          {paymentStatus.data && (
+            <Text style={{ color: theme.colors.textSecondary }}>
+              {paymentStatus.data.fundsCaptured === false
+                ? 'No online funds captured. This is a pay-at-host reservation record.'
+                : 'No verified provider capture. Do not pay again until payment is verified.'}
+            </Text>
+          )}
           <Text style={[styles.status, { color: theme.colors.textPrimary }]}>
             Online payment verification unavailable
           </Text>
@@ -138,6 +163,23 @@ export function PaymentGatewaySheet({
               : 'Online checkout is currently unavailable. No new payment was initiated here. If you have already paid, wait until its status is verified.'}
           </Text>
         </Card>
+        <Button
+          title="Refresh payment status"
+          variant="outline"
+          size="lg"
+          loading={paymentStatus.isFetching}
+          disabled={
+            !quote || paymentStatus.isFetching || paymentStatus.accessDenied
+          }
+          onPress={() => {
+            if (
+              getSyncAccountId() === owner &&
+              epoch === getSessionEpoch() &&
+              ref.current?.bookingId === bookingId
+            )
+              void paymentStatus.refetch();
+          }}
+        />
         <Button
           title="Review booking later"
           variant="outline"

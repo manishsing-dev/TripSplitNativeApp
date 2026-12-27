@@ -17,6 +17,11 @@ jest.mock('../core/storage/MMKVStorage', () => ({
   },
 }));
 
+const mockStatus = jest.fn();
+jest.mock('../hooks/useLocal', () => ({
+  useTravelerBookingPaymentStatus: (...args: any[]) => mockStatus(...args),
+}));
+
 jest.mock('@tanstack/react-query', () => ({
   useQueryClient: () => ({
     invalidateQueries: jest.fn(),
@@ -144,6 +149,13 @@ describe('Phase 4B Mobile Checkout, Region & Vendor UI Fixes', () => {
     mockMmkvMap.clear();
     jest.clearAllMocks();
     bindSyncAccount('synthetic-traveler', true);
+    mockStatus
+      .mockReset()
+      .mockReturnValue({
+        data: undefined,
+        isFetching: false,
+        refetch: jest.fn(),
+      });
   });
   afterEach(() => bindSyncAccount(null));
 
@@ -273,5 +285,49 @@ describe('Phase 4B Mobile Checkout, Region & Vendor UI Fixes', () => {
     expect(mockNotifyWebhook).not.toHaveBeenCalled();
     expect(mockGetBookingDetail).not.toHaveBeenCalled();
     expect(offlineVoucherVault.getBookingDetail(booking.id)).toBeNull();
+  });
+  it('owned status panel shows pending/review only and never claims captured or launches a gateway', () => {
+    const booking = {
+      id: 'bk-status',
+      currency: 'JPY',
+      priceSnapshotMinor: 12345,
+      paymentMode: 'ONLINE_ESCROW',
+    };
+    mockStatus.mockReturnValue({
+      data: {
+        quote: {
+          bookingId: booking.id,
+          currency: 'JPY',
+          minor: 12345,
+          major: 12345,
+          exponent: 0,
+        },
+        captureStatus: 'review_required',
+        paymentMode: 'ONLINE_ESCROW',
+        captureVerified: false,
+        launchAllowed: false,
+        fundsCaptured: null,
+      },
+      isFetching: false,
+      refetch: jest.fn(),
+    });
+    const onSuccess = jest.fn();
+    const { getByText, queryByText } = render(
+      <PaymentGatewaySheet
+        visible
+        bookingId={booking.id}
+        reviewedBooking={booking}
+        checkoutResult={null}
+        businessName="Synthetic venue"
+        onSuccess={onSuccess}
+        onClose={jest.fn()}
+      />,
+    );
+    expect(getByText('JPY 12,345')).toBeTruthy();
+    expect(getByText('Payment review required')).toBeTruthy();
+    expect(getByText(/No verified provider capture/)).toBeTruthy();
+    expect(queryByText('Authorize Escrow Payment')).toBeNull();
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(mockNotifyWebhook).not.toHaveBeenCalled();
   });
 });
