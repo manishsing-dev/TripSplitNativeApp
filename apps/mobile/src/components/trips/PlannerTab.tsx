@@ -16,7 +16,6 @@ import { PremiumSegmentedTabs } from './planner/PremiumSegmentedTabs';
 import { PlannerProgressCard } from './planner/PlannerProgressCard';
 import { BudgetSummaryCard } from './planner/BudgetSummaryCard';
 import { TicketQrSvg, TicketBarcodeSvg } from './planner/BookingCards';
-import { parseTimeToMinutes } from './planner/ItineraryTimeline';
 import { ItineraryEventModal } from './planner/ItineraryEventModal';
 import { PremiumWizardForm } from './planner/WizardForms';
 import { BookingRequestModal } from '../local/BookingRequestModal';
@@ -74,7 +73,7 @@ export default function PlannerTab(props: PlannerTabProps) {
     eventModalState,
     itinerary,
     setEventModalState,
-    updateItineraryDay,
+    saveReviewedEvent,
     partnerBookingTarget,
     resolvedPartnerBusiness,
     setPartnerBookingTarget,
@@ -435,7 +434,7 @@ export default function PlannerTab(props: PlannerTabProps) {
             : ''
         }`}
         initialEvent={eventModalState.initialEvent}
-        currency={trip?.currency || plan?.budgetOverview?.currency || 'INR'}
+        currency={eventModalState.baseCurrency}
         isSaving={isMutating}
         onClose={() =>
           setEventModalState({
@@ -444,36 +443,7 @@ export default function PlannerTab(props: PlannerTabProps) {
             initialEvent: null,
           })
         }
-        onSave={event => {
-          const day = itinerary[eventModalState.dayIndex];
-          if (!day?._id) return;
-          const current = Array.isArray(day.activities)
-            ? [...day.activities]
-            : [];
-          if (
-            typeof eventModalState.eventIndex === 'number' &&
-            eventModalState.eventIndex >= 0 &&
-            eventModalState.eventIndex < current.length
-          ) {
-            current[eventModalState.eventIndex] = event;
-          } else {
-            current.push(event);
-          }
-          current.sort(
-            (a, b) => parseTimeToMinutes(a.time) - parseTimeToMinutes(b.time),
-          );
-          updateItineraryDay(
-            { dayId: day._id, data: { activities: current } },
-            {
-              onSuccess: () =>
-                setEventModalState({
-                  visible: false,
-                  dayIndex: 0,
-                  initialEvent: null,
-                }),
-            },
-          );
-        }}
+        onSave={saveReviewedEvent}
       />
 
       {partnerBookingTarget && resolvedPartnerBusiness ? (

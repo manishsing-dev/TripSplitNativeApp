@@ -16,11 +16,12 @@ export const PlannerItinerary = ({
   generateItinerary,
   openWizard,
   tripVendorBookings,
+  tripId,
   trip,
-  plan,
   deleteItineraryDay,
-  setEventModalState,
-  updateItineraryDay,
+  openReviewedEvent,
+  deleteReviewedEvent,
+  actualPlannerCurrency,
   setPartnerBookingTarget,
   isAdFree,
 }: Pick<
@@ -30,11 +31,12 @@ export const PlannerItinerary = ({
   | 'generateItinerary'
   | 'openWizard'
   | 'tripVendorBookings'
+  | 'tripId'
   | 'trip'
-  | 'plan'
   | 'deleteItineraryDay'
-  | 'setEventModalState'
-  | 'updateItineraryDay'
+  | 'openReviewedEvent'
+  | 'deleteReviewedEvent'
+  | 'actualPlannerCurrency'
   | 'setPartnerBookingTarget'
   | 'isAdFree'
 >) => (
@@ -128,7 +130,8 @@ export const PlannerItinerary = ({
     <ItineraryTimeline
       days={itinerary}
       vendorBookings={tripVendorBookings}
-      currency={trip?.currency || plan?.budgetOverview?.currency || 'INR'}
+      tripId={tripId}
+      currency={actualPlannerCurrency}
       onEdit={(index: number) => {
         const day = itinerary[index];
         if (day) openWizard('day', day);
@@ -138,35 +141,17 @@ export const PlannerItinerary = ({
         if (day?._id) deleteItineraryDay(day._id);
       }}
       onAddDay={() => openWizard('day')}
-      onAddEvent={(dayIndex: number) => {
-        setEventModalState({
-          visible: true,
-          dayIndex,
-          initialEvent: null,
-        });
-      }}
+      onAddEvent={(dayIndex: number) => openReviewedEvent(dayIndex)}
       onEditEvent={(
         dayIndex: number,
-        eventIndex: number,
+        _eventIndex: number,
         event: IItineraryActivity,
-      ) => {
-        setEventModalState({
-          visible: true,
-          dayIndex,
-          eventIndex,
-          initialEvent: event,
-        });
-      }}
-      onDeleteEvent={(dayIndex: number, eventIndex: number) => {
-        const day = itinerary[dayIndex];
-        if (!day?._id) return;
-        const current = Array.isArray(day.activities) ? day.activities : [];
-        const next = current.filter((_, i) => i !== eventIndex);
-        updateItineraryDay({
-          dayId: day._id,
-          data: { activities: next },
-        });
-      }}
+      ) => openReviewedEvent(dayIndex, event)}
+      onDeleteEvent={(
+        dayIndex: number,
+        _eventIndex: number,
+        event: IItineraryActivity,
+      ) => deleteReviewedEvent(dayIndex, event)}
       onBookPartnerStop={(event, day) => {
         const bId = event.vendorRef?.businessId;
         if (!bId) return;

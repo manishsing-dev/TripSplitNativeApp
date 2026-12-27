@@ -108,8 +108,16 @@ jest.mock('../hooks/useLocal', () => ({
   useBusinessServices: () => ({}),
   useTravelerBookings: () => ({
     data: [
-      { tripId: 'other', notes: 'Weekend' },
-      { reservation: { tripId: 'trip-one' } },
+      { id: 'other-booking', tripId: 'other', notes: 'Weekend' },
+      {
+        id: 'actual-booking',
+        reservation: {
+          id: 'actual-reservation',
+          bookingRequestId: 'actual-booking',
+          tripId: 'trip-one',
+        },
+      },
+      { id: 'forged', reservation: { tripId: 'trip-one' } },
     ],
   }),
 }));

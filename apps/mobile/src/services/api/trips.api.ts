@@ -378,8 +378,13 @@ export const tripsApi = {
     tripId: string,
     dayId: string,
     data: any,
+    idempotencyKey?: string,
   ): Promise<ApiResponse<{ plan: any }>> => {
-    return apiClient.patch(`/trips/${tripId}/plan/itinerary/${dayId}`, data);
+    return apiClient.patch(
+      `/trips/${tripId}/plan/itinerary/${dayId}`,
+      data,
+      operationKey(idempotencyKey),
+    );
   },
 
   deleteItineraryDay: async (

@@ -101,9 +101,10 @@ it('late owner-A and wrong-region payout read cannot replace current owner-B ver
   expect(result.current.data?.vendorAccountId).toBe('vendor-B');
   mockGet.mockResolvedValueOnce(fixture('vendor-B', 'US'));
   await act(async () => {
-    await result.current.refetch();
+    const refetched = await result.current.refetch();
+    expect(refetched.isError).toBe(true);
   });
-  expect(result.current.data).toBeUndefined();
+  await waitFor(() => expect(result.current.data).toBeUndefined());
 });
 it('read-only payout batch and settings mutation fail locally without invoking API', async () => {
   const { result } = renderHook(

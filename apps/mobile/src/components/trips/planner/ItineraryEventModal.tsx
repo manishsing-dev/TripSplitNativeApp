@@ -1,3 +1,5 @@
+import { parsePlannerCost } from '../../../utils/plannerItineraryReview';
+import { serverCurrencyExponent } from '../../../utils/bookingSnapshotMoney';
 import React, { useEffect, useState } from 'react';
 import {
   View,
@@ -67,7 +69,7 @@ export function ItineraryEventModal({
   visible,
   dayLabel,
   initialEvent,
-  currency = 'INR',
+  currency,
   isSaving = false,
   onClose,
   onSave,
@@ -75,6 +77,11 @@ export function ItineraryEventModal({
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const isEdit = Boolean(initialEvent);
+  const costCurrency =
+    initialEvent?.cost != null
+      ? initialEvent.currency
+      : (initialEvent?.currency ?? currency);
+  const knownCurrency = serverCurrencyExponent(costCurrency) !== null;
 
   const [activity, setActivity] = useState('');
   const [time, setTime] = useState('09:00 AM');
@@ -92,7 +99,9 @@ export function ItineraryEventModal({
     setCategory(initialEvent?.category || 'sightseeing');
     setLocation(initialEvent?.location || '');
     setCostText(
-      typeof initialEvent?.cost === 'number' && initialEvent.cost > 0
+      typeof initialEvent?.cost === 'number' &&
+        Number.isFinite(initialEvent.cost) &&
+        initialEvent.cost >= 0
         ? String(initialEvent.cost)
         : '',
     );
@@ -107,15 +116,15 @@ export function ItineraryEventModal({
       return;
     }
 
-    const parsedCost = costText.trim() ? Number(costText.trim()) : undefined;
-    if (
-      parsedCost !== undefined &&
-      (Number.isNaN(parsedCost) || parsedCost < 0)
-    ) {
-      setErrorMsg('Estimated cost must be a valid positive number.');
+    const parsedCost = costText.trim()
+      ? parsePlannerCost(costText, costCurrency)
+      : undefined;
+    if (parsedCost === null) {
+      setErrorMsg(
+        'Enter an exact cost in the verified saved currency. No conversion is applied.',
+      );
       return;
     }
-
     haptics.selection();
     onSave({
       ...(initialEvent?._id ? { _id: initialEvent._id } : {}),
@@ -124,7 +133,7 @@ export function ItineraryEventModal({
       category,
       location: location.trim() || undefined,
       cost: parsedCost,
-      currency: parsedCost !== undefined ? currency : undefined,
+      currency: parsedCost !== undefined ? costCurrency : undefined,
       notes: notes.trim() || undefined,
     });
   };
@@ -391,13 +400,15 @@ export function ItineraryEventModal({
                     { color: theme.colors.textPrimary },
                   ]}
                 >
-                  Est. Cost ({currency})
+                  Est. Cost (
+                  {knownCurrency ? costCurrency : 'currency unavailable'})
                 </Text>
                 <TextInput
                   value={costText}
                   onChangeText={setCostText}
-                  placeholder="0"
-                  keyboardType="numeric"
+                  editable={knownCurrency}
+                  placeholder={knownCurrency ? 'Optional' : 'Unavailable'}
+                  keyboardType="decimal-pad"
                   placeholderTextColor={theme.colors.textTertiary}
                   style={[
                     styles.input,

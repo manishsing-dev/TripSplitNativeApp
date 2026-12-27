@@ -1,6 +1,28 @@
+import { generateUUID } from '../../../../utils/uuid';
+import {
+  captureItineraryDayReview,
+  applyReviewedItineraryArray,
+  itineraryHeaderPatch,
+  plannerCurrency,
+  type ItineraryDayReview,
+  type ItineraryArrayAction,
+} from '../../../../utils/plannerItineraryReview';
+import {
+  getSessionEpoch,
+  getSyncAccountId,
+  onSyncAccountChange,
+} from '../../../../db/sessionEpoch';
+import { reviewedTripBookings } from '../../../../utils/plannerBookingReview';
 import { queryKeys } from '../../../../hooks/queryKeys';
 import { readBudget } from '../budgetDisplay';
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, {
+  useState,
+  useEffect,
+  useCallback,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from 'react';
 import { View, Text } from 'react-native';
 import { useQuery } from '@tanstack/react-query';
 import { showToast } from '../../../../utils/toast';
@@ -291,9 +313,17 @@ export function usePlannerWorkspace({
   const [eventModalState, setEventModalState] = useState<{
     visible: boolean;
     dayIndex: number;
-    eventIndex?: number;
     initialEvent?: IItineraryActivity | null;
+    review?: ItineraryDayReview;
+    baseCurrency?: string;
   }>({ visible: false, dayIndex: 0 });
+  const currentTripRef = useRef(tripId);
+  currentTripRef.current = tripId;
+  const eventInFlight = useRef(false);
+  const attemptedEventWrites = useRef(
+    new Map<string, { payload: string; key: string }>(),
+  );
+  const [eventSaving, setEventSaving] = useState(false);
 
   const [partnerBookingTarget, setPartnerBookingTarget] = useState<{
     businessId: string;
@@ -303,6 +333,18 @@ export function usePlannerWorkspace({
     checkIn?: string;
     checkOut?: string;
   } | null>(null);
+
+  const plannerEpoch = useSyncExternalStore(
+    onSyncAccountChange,
+    getSessionEpoch,
+    getSessionEpoch,
+  );
+  useEffect(() => {
+    setEventModalState({ visible: false, dayIndex: 0, initialEvent: null });
+    setWizardConfig(null);
+    setPartnerBookingTarget(null);
+    attemptedEventWrites.current.clear();
+  }, [plannerEpoch, tripId]);
 
   const { data: partnerBusinessRaw } = useBusinessDetail(
     partnerBookingTarget?.businessId,
@@ -388,17 +430,136 @@ export function usePlannerWorkspace({
   const transports = plan?.transportDetails || [];
 
   const itinerary = plan?.itinerary || [];
+  const actualPlannerCurrency = plannerCurrency(trip);
+  const currentReview = (review: ItineraryDayReview) =>
+    review.owner === getSyncAccountId() &&
+    review.epoch === getSessionEpoch() &&
+    review.tripId === currentTripRef.current;
+  const openReviewedEvent = (dayIndex: number, target?: IItineraryActivity) => {
+    const review = captureItineraryDayReview(
+      itinerary[dayIndex],
+      tripId,
+      getSyncAccountId(),
+      getSessionEpoch(),
+      target,
+    );
+    if (!review) {
+      showToast.warning(
+        'Review itinerary',
+        'Refresh the itinerary; current activity identity and currency are required.',
+      );
+      return;
+    }
+    setEventModalState({
+      visible: true,
+      dayIndex,
+      initialEvent: target ?? null,
+      review,
+      baseCurrency: actualPlannerCurrency,
+    });
+  };
+  const runReviewedEvent = async (
+    review: ItineraryDayReview,
+    action: ItineraryArrayAction,
+  ) => {
+    if (eventInFlight.current) return false;
+    eventInFlight.current = true;
+    setEventSaving(true);
+    const receiptScope = JSON.stringify([
+      review.owner,
+      review.epoch,
+      review.tripId,
+      review.dayId,
+      review.fingerprint,
+    ]);
+    try {
+      await applyReviewedItineraryArray(review, action, {
+        isCurrent: () => currentReview(review),
+        read: () =>
+          tripsApi.getTravelPlan(review.tripId, { sections: 'itinerary' }),
+        write: activities => {
+          const payload = JSON.stringify({ activities });
+          const attempted = attemptedEventWrites.current.get(receiptScope);
+          if (attempted && attempted.payload !== payload)
+            throw new Error(
+              'Previous itinerary save needs review before changing the request. Refresh and review.',
+            );
+          const receipt = attempted ?? { payload, key: generateUUID() };
+          attemptedEventWrites.current.set(receiptScope, receipt);
+          return tripsApi.updateItineraryDay(
+            review.tripId,
+            review.dayId,
+            { activities },
+            receipt.key,
+          );
+        },
+      });
+      if (!currentReview(review)) return false;
+      attemptedEventWrites.current.delete(receiptScope);
+      await refetchItinerary();
+      return currentReview(review);
+    } catch (err) {
+      if (currentReview(review)) {
+        showToast.fromError(err, 'Itinerary change not verified');
+        await refetchItinerary();
+      }
+      return false;
+    } finally {
+      eventInFlight.current = false;
+      setEventSaving(false);
+    }
+  };
+  const saveReviewedEvent = async (event: IItineraryActivity) => {
+    const review = eventModalState.review;
+    if (!review) return;
+    if (eventModalState.baseCurrency !== actualPlannerCurrency) {
+      showToast.warning(
+        'Review itinerary',
+        'Trip currency changed. Reopen the activity to review its denomination.',
+      );
+      return;
+    }
+    if (
+      await runReviewedEvent(review, {
+        kind: review.targetId ? 'edit' : 'add',
+        event,
+        baseCurrency: eventModalState.baseCurrency,
+      })
+    ) {
+      setEventModalState(previous =>
+        previous.review === review
+          ? { visible: false, dayIndex: 0, initialEvent: null }
+          : previous,
+      );
+    }
+  };
+  const deleteReviewedEvent = async (
+    dayIndex: number,
+    event: IItineraryActivity,
+  ) => {
+    const review = captureItineraryDayReview(
+      itinerary[dayIndex],
+      tripId,
+      getSyncAccountId(),
+      getSessionEpoch(),
+      event,
+    );
+    if (!review) {
+      showToast.warning(
+        'Review itinerary',
+        'Refresh the itinerary; saved activity identity is required.',
+      );
+      return;
+    }
+    await runReviewedEvent(review, { kind: 'delete' });
+  };
 
   const { data: rawBookings = [] } = useTravelerBookings();
 
-  const tripVendorBookings = useMemo(() => {
-    const arr = Array.isArray(rawBookings) ? rawBookings : [];
-    // Free-text titles are not unique and cannot establish a booking link.
-    return arr.filter((booking: any) => {
-      const linked = booking?.tripId ?? booking?.reservation?.tripId;
-      return Boolean(tripId) && linked === tripId;
-    });
-  }, [rawBookings, tripId]);
+  const tripVendorBookings = useMemo(
+    () => reviewedTripBookings(rawBookings, tripId),
+    [rawBookings, tripId],
+  );
 
   const bookingsCount =
     flights.length +
@@ -1029,6 +1190,13 @@ export function usePlannerWorkspace({
       // ─── Itinerary Day ───────────────────────────────────────
       if (type === 'day') {
         const isEdit = !!item?._id;
+        const reviewedOwner = getSyncAccountId(),
+          reviewedEpoch = getSessionEpoch();
+        const currentHeader = () =>
+          Boolean(reviewedOwner) &&
+          reviewedOwner === getSyncAccountId() &&
+          reviewedEpoch === getSessionEpoch() &&
+          tripId === currentTripRef.current;
 
         // Parse structured schedule if saved in notes or day object
         let parsedNotes = {
@@ -1113,28 +1281,35 @@ export function usePlannerWorkspace({
             },
           ],
           onSave: v => {
-            const payload = {
-              day: item?.day || `Day ${(plan?.itinerary?.length || 0) + 1}`,
-              date: v.date || '',
-              destination: v.destination || '',
-              transport: v.transport || '',
-              accommodation: v.accommodation || '',
-              notes: v.notes?.trim() || '',
-              ...(Array.isArray(item?.activities)
-                ? { activities: item.activities }
-                : {}),
-            };
-
-            if (isEdit) {
-              updateItineraryDay(
-                { dayId: item._id, data: payload },
-                { onSuccess: () => setWizardConfig(null) },
+            if (!currentHeader()) {
+              showToast.warning(
+                'Review itinerary',
+                'Trip account changed. Reopen the day before saving.',
               );
-            } else {
-              addItineraryDay(payload, {
-                onSuccess: () => setWizardConfig(null),
-              });
+              return;
             }
+            const payload = itineraryHeaderPatch(
+              item,
+              v,
+              parsedNotes.general,
+              (plan?.itinerary?.length || 0) + 1,
+            );
+            if (isEdit && !Object.keys(payload).length) {
+              setWizardConfig(null);
+              return;
+            }
+            const handlers = {
+              onSuccess: () => {
+                if (currentHeader()) setWizardConfig(null);
+              },
+              onError: (err: unknown) => {
+                if (currentHeader())
+                  showToast.fromError(err, 'Could not update itinerary day');
+              },
+            };
+            if (isEdit)
+              updateItineraryDay({ dayId: item._id, data: payload }, handlers);
+            else addItineraryDay(payload, handlers);
           },
           initialValues: item
             ? {
@@ -1454,6 +1629,7 @@ export function usePlannerWorkspace({
       theme,
       plan,
       budget,
+      tripId,
       handleAddContact,
       handleUpdateContact,
       getContactFields,
@@ -1563,6 +1739,10 @@ export function usePlannerWorkspace({
     trip,
     deleteItineraryDay,
     setEventModalState,
+    openReviewedEvent,
+    deleteReviewedEvent,
+    saveReviewedEvent,
+    actualPlannerCurrency,
     updateItineraryDay,
     setPartnerBookingTarget,
     isAdFree,
@@ -1606,7 +1786,7 @@ export function usePlannerWorkspace({
     wizardConfig,
     setWizardConfig,
     setEditingContact,
-    isMutating,
+    isMutating: isMutating || eventSaving,
     eventModalState,
     partnerBookingTarget,
     resolvedPartnerBusiness,

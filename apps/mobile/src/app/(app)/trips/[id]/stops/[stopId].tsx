@@ -1,3 +1,9 @@
+import { useTravelerBookings } from '../../../../../hooks/useLocal';
+import {
+  relatedStopBooking,
+  plannerBookingStatus,
+  plannerBookingReference,
+} from '../../../../../utils/plannerBookingReview';
 // app/(app)/trips/[id]/stops/[stopId].tsx
 import React, { useState, useCallback, useMemo, useEffect } from 'react';
 import {
@@ -321,23 +327,11 @@ export default function StopDetailScreen() {
       s.stopId === stopId,
   );
 
-  const linkedBookingMatch = useMemo(() => {
-    if (!stop) return null;
-    if (
-      stop.clientOperationId &&
-      stop.clientOperationId.startsWith('booking_')
-    ) {
-      const rawId = stop.clientOperationId.replace('booking_', '');
-      return { id: rawId };
-    }
-    if (stop.notes) {
-      const match = stop.notes.match(/#(?:[A-Za-z0-9_-]+)/);
-      if (match) {
-        return { ref: match[0].replace('#', '') };
-      }
-    }
-    return null;
-  }, [stop]);
+  const { data: ownedBookings } = useTravelerBookings();
+  const linkedBookingMatch = useMemo(
+    () => relatedStopBooking(ownedBookings, tripId, stop),
+    [ownedBookings, tripId, stop],
+  );
 
   const expenses = useMemo(
     () =>
@@ -605,7 +599,7 @@ export default function StopDetailScreen() {
                     onPress={() => {
                       haptics.light();
                       router.push(
-                        `/(app)/reservations/${linkedBookingMatch.id || linkedBookingMatch.ref}` as any,
+                        `/(app)/bookings/${encodeURIComponent(linkedBookingMatch.id)}` as any,
                       );
                     }}
                     style={styles.linkedBookingCard}
@@ -622,9 +616,14 @@ export default function StopDetailScreen() {
                         }}
                       >
                         <Text style={styles.linkedBookingTag}>
-                          CONFIRMED RESERVATION
+                          RELATED BOOKING ON THIS TRIP
                         </Text>
-                        <Badge label="OFFLINE PASS" variant="verified" />
+                        <Badge
+                          label={plannerBookingStatus(
+                            linkedBookingMatch.status,
+                          )}
+                          variant="neutral"
+                        />
                       </View>
                       <Text
                         style={[
@@ -633,7 +632,7 @@ export default function StopDetailScreen() {
                         ]}
                         numberOfLines={1}
                       >
-                        View Digital Check-in Pass
+                        Review booking details
                       </Text>
                       <Text
                         style={[
@@ -641,7 +640,10 @@ export default function StopDetailScreen() {
                           { color: theme.colors.textSecondary },
                         ]}
                       >
-                        Tap to open QR voucher & PIN (works 100% offline)
+                        {plannerBookingReference(
+                          linkedBookingMatch.bookingReference,
+                        )}{' '}
+                        · Not proof of a stop attachment or check-in pass.
                       </Text>
                     </View>
                     <AppIcon

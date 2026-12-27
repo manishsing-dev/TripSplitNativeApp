@@ -1,3 +1,12 @@
+import {
+  plannerBookingOnDate,
+  plannerBookingStatus,
+  reviewedTripBookings,
+} from '../../../utils/plannerBookingReview';
+import {
+  formatItineraryCost,
+  groupItineraryCosts,
+} from '../../../utils/plannerItineraryReview';
 // src/components/trips/planner/ItineraryTimeline.tsx
 import React, { useMemo, useState } from 'react';
 import {
@@ -128,6 +137,7 @@ function getCategoryMeta(cat?: ItineraryActivityCategory) {
 interface ItineraryTimelineProps {
   days: IItineraryDay[];
   vendorBookings?: any[];
+  tripId?: string;
   currency?: string;
   onEdit: (dayIndex: number) => void;
   onDelete: (dayIndex: number) => void;
@@ -138,14 +148,18 @@ interface ItineraryTimelineProps {
     eventIndex: number,
     event: IItineraryActivity,
   ) => void;
-  onDeleteEvent?: (dayIndex: number, eventIndex: number) => void;
+  onDeleteEvent?: (
+    dayIndex: number,
+    eventIndex: number,
+    event: IItineraryActivity,
+  ) => void;
   onBookPartnerStop?: (event: IItineraryActivity, day: IItineraryDay) => void;
 }
 
 export function ItineraryTimeline({
   days,
   vendorBookings = [],
-  currency = 'INR',
+  tripId,
   onEdit,
   onDelete,
   onAddDay,
@@ -332,10 +346,7 @@ export function ItineraryTimeline({
             day.date && isValid(new Date(day.date))
               ? format(new Date(day.date), 'EEE, MMM d')
               : '';
-          const dayEstimatedCost = events.reduce(
-            (sum, ev) => sum + (typeof ev.cost === 'number' ? ev.cost : 0),
-            0,
-          );
+          const dayEstimatedCost = groupItineraryCosts(events);
           const plainNotes = resolvePlainNotes(day.notes);
 
           const activeDateStr =
@@ -343,20 +354,9 @@ export function ItineraryTimeline({
               ? format(new Date(day.date), 'yyyy-MM-dd')
               : undefined;
           const dayBookings = activeDateStr
-            ? (vendorBookings || []).filter((b: any) => {
-                if (!b) return false;
-                const bDate =
-                  b.bookingDate ||
-                  b.checkInDate ||
-                  (b.createdAt ? String(b.createdAt).slice(0, 10) : undefined);
-                if (!bDate) return false;
-                if (bDate === activeDateStr) return true;
-                return Boolean(
-                  b.checkOutDate &&
-                  activeDateStr >= bDate &&
-                  activeDateStr <= b.checkOutDate,
-                );
-              })
+            ? reviewedTripBookings(vendorBookings, tripId).filter(b =>
+                plannerBookingOnDate(b, activeDateStr),
+              )
             : [];
 
           const isLastVisible = visibleOrder === visibleDayIndices.length - 1;
@@ -420,7 +420,7 @@ export function ItineraryTimeline({
                           · {shortDate}
                         </Text>
                       ) : null}
-                      {dayEstimatedCost > 0 ? (
+                      {dayEstimatedCost ? (
                         <View
                           style={[
                             styles.dayBudgetChip,
@@ -435,7 +435,7 @@ export function ItineraryTimeline({
                               { color: theme.colors.accent },
                             ]}
                           >
-                            {currency} {dayEstimatedCost.toLocaleString()}
+                            {dayEstimatedCost}
                           </Text>
                         </View>
                       ) : null}
@@ -633,14 +633,16 @@ export function ItineraryTimeline({
                 ) : null}
 
                 {/* Linked Verified Bookings */}
-                {dayBookings.map((b: any, bIdx: number) => (
+                {dayBookings.map((b: any) => (
                   <GlassCard
-                    key={b.id || `booking-${bIdx}`}
+                    key={b.id}
                     pressable
                     padding="sm"
                     onPress={() => {
                       haptics.light();
-                      router.push(`/(app)/bookings/${b.id}`);
+                      router.push(
+                        `/(app)/bookings/${encodeURIComponent(b.id)}` as any,
+                      );
                     }}
                     style={styles.bookingRowCard}
                   >
@@ -651,7 +653,7 @@ export function ItineraryTimeline({
                       ]}
                     >
                       <AppIcon
-                        name="key"
+                        name="file-text"
                         size={15}
                         color={theme.colors.accent}
                       />
@@ -664,7 +666,9 @@ export function ItineraryTimeline({
                         ]}
                         numberOfLines={1}
                       >
-                        {b.businessName || b.serviceName || 'Confirmed Booking'}
+                        {b.businessName ||
+                          b.serviceName ||
+                          'Booking on this trip'}
                       </Text>
                       <Text
                         style={[
@@ -673,8 +677,7 @@ export function ItineraryTimeline({
                         ]}
                         numberOfLines={1}
                       >
-                        {String(b.status || 'CONFIRMED').toUpperCase()} · Tap to
-                        open pass
+                        {plannerBookingStatus(b.status)} · View booking details
                       </Text>
                     </View>
                     <AppIcon
@@ -836,7 +839,7 @@ export function ItineraryTimeline({
                                   onPress={e => {
                                     e?.stopPropagation?.();
                                     haptics.light();
-                                    onDeleteEvent(dayIdx, eIdx);
+                                    onDeleteEvent(dayIdx, eIdx, ev);
                                   }}
                                   hitSlop={8}
                                   accessibilityLabel={`Delete ${ev.activity}`}
@@ -950,15 +953,14 @@ export function ItineraryTimeline({
                                 >
                                   {ev.time || 'Anytime'} · {cat.label}
                                 </Text>
-                                {typeof ev.cost === 'number' && ev.cost > 0 ? (
+                                {formatItineraryCost(ev) ? (
                                   <Text
                                     style={[
                                       styles.compactCost,
                                       { color: theme.colors.textSecondary },
                                     ]}
                                   >
-                                    {ev.currency || currency}{' '}
-                                    {ev.cost.toLocaleString()}
+                                    {formatItineraryCost(ev)}
                                   </Text>
                                 ) : null}
                               </View>

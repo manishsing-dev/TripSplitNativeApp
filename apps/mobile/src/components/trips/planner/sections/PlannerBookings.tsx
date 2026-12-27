@@ -1,3 +1,9 @@
+import {
+  plannerBookingStatus,
+  plannerBookingReference,
+  plannerGuestLabel,
+} from '../../../../utils/plannerBookingReview';
+import { formatBookingSnapshotMoney } from '../../../../utils/bookingSnapshotMoney';
 import React from 'react';
 import { View, Text, ScrollView, Pressable } from 'react-native';
 import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
@@ -331,7 +337,7 @@ export const PlannerBookings = ({
       {/* ── Trip Bookings & Passes ── */}
       {showVendorPasses && (
         <BookingSection
-          title="Digital Keycards & Stays"
+          title="Bookings on this trip"
           icon="ticket"
           color="#8B5CF6"
           count={tripVendorBookings.length}
@@ -339,12 +345,12 @@ export const PlannerBookings = ({
         >
           <View style={{ gap: 10 }}>
             {tripVendorBookings.map((b: any, i: number) => {
-              const statusStr = (b.status || 'CONFIRMED').toUpperCase();
-              const isAccepted =
-                statusStr === 'ACCEPTED' || statusStr === 'CONFIRMED';
+              const statusStr = plannerBookingStatus(b.status);
+              const isAccepted = statusStr === 'CONFIRMED';
               const isCompleted = statusStr === 'COMPLETED';
-              const isPending =
-                statusStr === 'PENDING' || statusStr === 'REQUESTED';
+              const isPending = ['PENDING', 'REQUESTED', 'ACCEPTED'].includes(
+                statusStr,
+              );
               const isDeclined =
                 statusStr === 'DECLINED' || statusStr === 'REJECTED';
               const isCancelled = statusStr === 'CANCELLED';
@@ -354,21 +360,19 @@ export const PlannerBookings = ({
                   ? '#10B981'
                   : isPending
                     ? '#F59E0B'
-                    : '#EF4444';
+                    : isDeclined || isCancelled
+                      ? '#EF4444'
+                      : theme.colors.textSecondary;
               const statusBg =
                 isAccepted || isCompleted
                   ? 'rgba(16, 185, 129, 0.12)'
                   : isPending
                     ? 'rgba(245, 158, 11, 0.12)'
-                    : 'rgba(239, 68, 68, 0.12)';
+                    : isDeclined || isCancelled
+                      ? 'rgba(239, 68, 68, 0.12)'
+                      : theme.colors.surfaceElevated;
 
-              const actionLabel = isCompleted
-                ? 'View Receipt →'
-                : isAccepted
-                  ? 'View Pass →'
-                  : isPending
-                    ? 'Review Request →'
-                    : 'View Details →';
+              const actionLabel = 'View booking →';
 
               const actionColor = isAccepted
                 ? '#8B5CF6'
@@ -376,7 +380,7 @@ export const PlannerBookings = ({
                   ? '#10B981'
                   : isPending
                     ? '#F59E0B'
-                    : '#EF4444';
+                    : theme.colors.textSecondary;
 
               const reason = b.rejectionReason || b.reason;
 
@@ -394,7 +398,9 @@ export const PlannerBookings = ({
                     }}
                     onPress={() => {
                       haptics.light();
-                      router.push(`/(app)/bookings/${b.id}`);
+                      router.push(
+                        `/(app)/bookings/${encodeURIComponent(b.id)}` as any,
+                      );
                     }}
                   >
                     <View
@@ -466,8 +472,10 @@ export const PlannerBookings = ({
                           >
                             {b.bookingDate
                               ? `Date: ${b.bookingDate}`
-                              : 'Confirmed Pass'}{' '}
-                            · {b.guestCount || 2} Guests
+                              : 'Date unavailable'}
+                            {plannerGuestLabel(b.guestCount)
+                              ? ` · ${plannerGuestLabel(b.guestCount)}`
+                              : ''}
                           </Text>
                         </View>
                       </View>
@@ -522,7 +530,7 @@ export const PlannerBookings = ({
                           numberOfLines={2}
                         >
                           {isDeclined ? 'Declined: ' : 'Cancelled: '}
-                          {reason || 'Accommodating dates unavailable'}
+                          {reason || 'Reason unavailable'}
                         </Text>
                       </View>
                     )}
@@ -547,7 +555,7 @@ export const PlannerBookings = ({
                         }}
                       >
                         <AppIcon
-                          name="lock"
+                          name="file-text"
                           size={12}
                           color={theme.colors.textSecondary}
                         />
@@ -558,9 +566,7 @@ export const PlannerBookings = ({
                             fontWeight: '600',
                           }}
                         >
-                          Ref:{' '}
-                          {b.bookingReference ||
-                            `#BK-${b.id?.slice(-4) || '8492'}`}
+                          Ref: {plannerBookingReference(b.bookingReference)}
                         </Text>
                       </View>
 
@@ -574,6 +580,18 @@ export const PlannerBookings = ({
                         {actionLabel}
                       </Text>
                     </View>
+                    <Text
+                      style={{
+                        color: theme.colors.textSecondary,
+                        fontSize: 12,
+                      }}
+                    >
+                      {formatBookingSnapshotMoney(
+                        b.priceSnapshotMinor,
+                        b.currency,
+                      )}{' '}
+                      · Recorded booking price
+                    </Text>
                   </Card>
                 </Animated.View>
               );

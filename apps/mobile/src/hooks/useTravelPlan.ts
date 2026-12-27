@@ -1,3 +1,4 @@
+import { successfulPlannerResponse } from '../utils/plannerItineraryReview';
 // hooks/useTravelPlan.ts
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -208,7 +209,12 @@ export function useDeleteChecklistItem(tripId: string) {
 export function useAddItineraryDay(tripId: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (data: any) => tripsApi.addItineraryDay(tripId, data),
+    mutationFn: async (data: any) => {
+      const result = await tripsApi.addItineraryDay(tripId, data);
+      if (!successfulPlannerResponse(result, tripId))
+        throw new Error(result?.message || 'Itinerary day not verified.');
+      return result;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({
         queryKey: [...queryKeys.trips.detail(tripId), 'plan'],
@@ -220,8 +226,12 @@ export function useAddItineraryDay(tripId: string) {
 export function useUpdateItineraryDay(tripId: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ dayId, data }: { dayId: string; data: any }) =>
-      tripsApi.updateItineraryDay(tripId, dayId, data),
+    mutationFn: async ({ dayId, data }: { dayId: string; data: any }) => {
+      const result = await tripsApi.updateItineraryDay(tripId, dayId, data);
+      if (!successfulPlannerResponse(result, tripId))
+        throw new Error(result?.message || 'Itinerary change not verified.');
+      return result;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({
         queryKey: [...queryKeys.trips.detail(tripId), 'plan'],

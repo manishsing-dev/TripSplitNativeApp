@@ -2,16 +2,20 @@ import React from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react-native';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createTestQueryClient } from '../../test-utils/queryClient';
+import { bindSyncAccount } from '../db/sessionEpoch';
 
 const mockGetTravelPlan = jest.fn();
 const mockGetUrgentChecklistItems = jest.fn();
 const mockGetUpcomingFlights = jest.fn();
 const mockGetExpiringDocuments = jest.fn();
 const mockGetBudgetAnalysis = jest.fn();
+const mockUpdateItinerary = jest.fn();
+const mockToastError = jest.fn();
 
 jest.mock('../services/api/trips.api', () => ({
   tripsApi: {
     getTravelPlan: (...args: any[]) => mockGetTravelPlan(...args),
+    updateItineraryDay: (...args: any[]) => mockUpdateItinerary(...args),
     getUrgentChecklistItems: (...args: any[]) =>
       mockGetUrgentChecklistItems(...args),
     getUpcomingFlights: (...args: any[]) => mockGetUpcomingFlights(...args),
@@ -21,6 +25,8 @@ jest.mock('../services/api/trips.api', () => ({
 }));
 jest.mock('../services/api', () => ({
   tripsApi: {
+    getTravelPlan: (...args: any[]) => mockGetTravelPlan(...args),
+    updateItineraryDay: (...args: any[]) => mockUpdateItinerary(...args),
     getBudgetAnalysis: (...args: any[]) => mockGetBudgetAnalysis(...args),
   },
 }));
@@ -47,8 +53,15 @@ jest.mock('../hooks/useAds', () => ({
 jest.mock('../providers/ThemeProvider', () => ({
   useTheme: () => ({ colors: {} }),
 }));
-jest.mock('../utils/toast', () => ({ showToast: {} }));
-jest.mock('../utils/haptics', () => ({ haptics: { selection: jest.fn() } }));
+jest.mock('../utils/toast', () => ({
+  showToast: {
+    fromError: (...args: any[]) => mockToastError(...args),
+    warning: jest.fn(),
+  },
+}));
+jest.mock('../utils/haptics', () => ({
+  haptics: { selection: jest.fn(), light: jest.fn() },
+}));
 jest.mock('react-native-reanimated', () => ({
   __esModule: true,
   default: {
@@ -175,4 +188,133 @@ describe('IMP-11: progressive planner section fetching', () => {
 
     client.clear();
   });
+});
+
+it('manual itinerary model uses one reviewed UUID for exact uncertain retry, stable event identity and header-only patch', async () => {
+  bindSyncAccount('planner-owner', true);
+  const first = {
+    _id: 'one',
+    id: 'one',
+    activity: 'Morning',
+    time: '09:00',
+    category: 'activity',
+    cost: 100,
+    currency: 'JPY',
+  };
+  const last = {
+    _id: 'two',
+    id: 'two',
+    activity: 'Evening',
+    time: '19:00',
+    category: 'food',
+    cost: 12.345,
+    currency: 'KWD',
+  };
+  let currentDay = {
+    _id: 'day-1',
+    id: 'day-1',
+    day: 'Day 1',
+    date: '2026-12-27',
+    destination: 'Kyoto',
+    transport: 'Train',
+    accommodation: 'Stay',
+    notes: '',
+    activities: [last, first],
+  };
+  const plan = () => ({
+    status: 'success',
+    data: { tripId: 'trip-1', itinerary: [currentDay] },
+  });
+  mockGetTravelPlan.mockImplementation(
+    async (_id: string, opts?: { sections?: string }) =>
+      opts?.sections === 'itinerary'
+        ? plan()
+        : {
+            status: 'success',
+            data: { tripId: 'trip-1', budgetOverview: { currency: 'INR' } },
+          },
+  );
+  mockUpdateItinerary
+    .mockReset()
+    .mockRejectedValueOnce(new Error('Synthetic lost response'))
+    .mockImplementation(async (_trip: string, _day: string, payload: any) => {
+      currentDay = { ...currentDay, ...payload };
+      return plan();
+    });
+  const { client, wrapper } = makeWrapper();
+  try {
+    const { result } = renderHook(
+      () => usePlannerWorkspace({ tripId: 'trip-1' }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.itinerary).toHaveLength(1));
+    act(() => result.current.openReviewedEvent?.(0, first as any));
+    const event = { ...first, activity: 'Morning revised' } as any;
+    await act(async () => {
+      await result.current.saveReviewedEvent?.(event);
+    });
+    expect(mockUpdateItinerary).toHaveBeenCalledTimes(1);
+    expect(result.current.eventModalState?.visible).toBe(true);
+    expect(mockToastError).toHaveBeenCalled();
+    await act(async () => {
+      await result.current.saveReviewedEvent?.(event);
+    });
+    expect(mockUpdateItinerary).toHaveBeenCalledTimes(2);
+    const firstCall = mockUpdateItinerary.mock.calls[0];
+    const secondCall = mockUpdateItinerary.mock.calls[1];
+    expect(firstCall[3]).toMatch(/^[a-f0-9-]{36}$/);
+    expect(firstCall).toEqual(secondCall);
+    expect(secondCall[2].activities[0]).toEqual(last);
+    expect(secondCall[2].activities[1]).toMatchObject({
+      _id: 'one',
+      activity: 'Morning revised',
+      currency: 'JPY',
+    });
+    expect(result.current.eventModalState?.visible).toBe(false);
+    act(() => result.current.openWizard?.('day', currentDay));
+    currentDay = {
+      ...currentDay,
+      activities: [
+        ...currentDay.activities,
+        {
+          ...first,
+          _id: 'concurrent',
+          id: 'concurrent',
+          activity: 'Concurrent',
+        },
+      ],
+    };
+    await act(async () => {
+      result.current.wizardConfig?.onSave({
+        date: '2026-12-27',
+        destination: 'Osaka',
+        transport: 'Train',
+        accommodation: 'Stay',
+        notes: '',
+      });
+    });
+    await waitFor(() => expect(mockUpdateItinerary).toHaveBeenCalledTimes(3));
+    expect(mockUpdateItinerary.mock.calls[2][2]).toEqual({
+      destination: 'Osaka',
+    });
+    expect(currentDay.activities.some(a => a._id === 'concurrent')).toBe(true);
+    await waitFor(() =>
+      expect(result.current.itinerary?.[0]?.destination).toBe('Osaka'),
+    );
+    const activeEvent = result.current.itinerary?.[0]?.activities?.find(
+      (activity: any) => activity._id === 'one',
+    );
+    act(() => result.current.openReviewedEvent?.(0, activeEvent));
+    expect(result.current.eventModalState?.visible).toBe(true);
+    const before = mockUpdateItinerary.mock.calls.length;
+    const stale = result.current.saveReviewedEvent;
+    act(() => bindSyncAccount('other-owner', true));
+    await act(async () => {
+      await stale?.(event);
+    });
+    expect(mockUpdateItinerary).toHaveBeenCalledTimes(before);
+  } finally {
+    client.clear();
+    bindSyncAccount(null);
+  }
 });
