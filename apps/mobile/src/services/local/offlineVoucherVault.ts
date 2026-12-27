@@ -1,3 +1,4 @@
+import { isCancelledBookingStatus } from '../../utils/bookingCancellationReview';
 import { redactUnprovisionedVoucher } from '../../utils/unprovisionedVoucherPrivacy';
 import { MMKVStorage } from '../../core/storage/MMKVStorage';
 import { getSessionEpoch, getSyncAccountId } from '../../db/sessionEpoch';
@@ -87,6 +88,27 @@ function setBlocked(
   }
 }
 
+function sameTerminalReservation(
+  previous: BookingRequest['reservation'],
+  next: BookingRequest['reservation'],
+): boolean {
+  if (!previous || !next) return !previous && !next;
+  return (
+    previous.id === next.id &&
+    previous.bookingRequestId === next.bookingRequestId &&
+    isCancelledBookingStatus(next.status)
+  );
+}
+function terminal(ns: string, keys: string[]): boolean {
+  return keys.some(
+    k => MMKVStorage.getString(ns + 'cancelled:' + idKey(k)) === '1',
+  );
+}
+function setTerminal(ns: string, keys: string[]) {
+  for (const key of keys)
+    MMKVStorage.setItem(ns + 'cancelled:' + idKey(key), '1');
+}
+
 class OfflineVoucherVault {
   private revision = 0;
   private listeners = new Set<() => void>();
@@ -100,6 +122,56 @@ class OfflineVoucherVault {
   private notify() {
     this.revision++;
     this.listeners.forEach(listener => listener());
+  }
+
+  /** Only exact authenticated cancellation acknowledgement + readback may
+   * install a terminal marker. Historical raw records remain physically intact. */
+  public markCancellationConfirmed(
+    booking: BookingRequest,
+    epoch = getSessionEpoch(),
+  ): boolean {
+    const ns = namespace(epoch);
+    if (
+      !ns ||
+      !validBooking(booking) ||
+      !isCancelledBookingStatus(booking.status) ||
+      (booking.reservation &&
+        (!validReservation(booking.reservation) ||
+          booking.reservation.bookingRequestId !== booking.id ||
+          !isCancelledBookingStatus(booking.reservation.status)))
+    )
+      return false;
+    if (!this.saveBookings([booking], epoch)) return false;
+    setTerminal(ns, bookingAliases(booking));
+    if (booking.reservation)
+      setTerminal(ns, reservationAliases(booking.reservation));
+    this.notify();
+    return true;
+  }
+
+  public maskCancelledBooking<T extends BookingRequest>(
+    row: T | null | undefined,
+  ): T | CachedBookingRequest | null | undefined {
+    const ns = namespace();
+    if (!row || !ns || !terminal(ns, bookingAliases(row))) return row;
+    const cached = this.getBookingDetail(row.id);
+    if (!cached || !isCancelledBookingStatus(cached.status)) return null;
+    if (
+      !isCancelledBookingStatus(row.status) ||
+      !sameTerminalReservation(cached.reservation, row.reservation)
+    )
+      return cached;
+    return row;
+  }
+
+  public maskCancelledVoucher<T extends Reservation>(
+    row: T | null | undefined,
+  ): T | CachedReservation | null | undefined {
+    const ns = namespace();
+    if (!row || !ns || !terminal(ns, reservationAliases(row))) return row;
+    const cached = this.getVoucher(row.id);
+    if (!cached || !isCancelledBookingStatus(cached.status)) return null;
+    return isCancelledBookingStatus(row.status) ? row : cached;
   }
 
   public isBookingDenied(id?: string): boolean {
@@ -184,6 +256,16 @@ class OfflineVoucherVault {
   ): boolean {
     const ns = namespace(epoch);
     if (!ns || !validReservation(reservation)) return false;
+    if (terminal(ns, reservationAliases(reservation))) {
+      const previous = this.rawVoucher(ns, reservation.bookingRequestId);
+      if (
+        !previous ||
+        previous.id !== reservation.id ||
+        !isCancelledBookingStatus(previous.status) ||
+        !isCancelledBookingStatus(reservation.status)
+      )
+        return false;
+    }
     const row: CachedReservation = {
       ...redactUnprovisionedVoucher(reservation),
       _isOfflineCached: true,
@@ -248,6 +330,18 @@ class OfflineVoucherVault {
     );
     for (const booking of bookings) {
       const row: CachedBookingRequest = redactUnprovisionedVoucher(booking);
+      if (terminal(ns, bookingAliases(row))) {
+        const previous = this.rawBooking(ns, row.id);
+        if (
+          !previous ||
+          !isCancelledBookingStatus(row.status) ||
+          !sameTerminalReservation(previous.reservation, row.reservation)
+        ) {
+          if (previous && isCancelledBookingStatus(previous.status))
+            merged.set(previous.id, previous);
+          continue;
+        }
+      }
       const actual =
         validReservation(booking.reservation) &&
         booking.reservation.bookingRequestId === booking.id

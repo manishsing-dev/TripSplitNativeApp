@@ -2,9 +2,12 @@ import React from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import BookingDetailScreen from '../app/(app)/bookings/[id]';
 import ReservationDetailScreen from '../app/(app)/reservations/[id]';
+import { bindSyncAccount } from '../db/sessionEpoch';
 
 const mockPush = jest.fn();
 const mockConfirm = jest.fn();
+const mockAlert = jest.fn();
+const mockBack = jest.fn();
 const mockAddStop = jest.fn();
 const mockAddAccommodation = jest.fn();
 const mockAddItinerary = jest.fn();
@@ -27,7 +30,7 @@ jest.mock('expo-router', () => ({
   useLocalSearchParams: () => ({ id: 'synthetic' }),
   router: {
     push: (...args: any[]) => (mockPush as any)(...args),
-    back: jest.fn(),
+    back: mockBack,
   },
 }));
 jest.mock('react-native-safe-area-context', () => ({
@@ -52,6 +55,9 @@ jest.mock('../hooks/useLocal', () => ({
   useBusinessDetail: () => ({ data: {} }),
 }));
 jest.mock('../hooks', () => ({ useMyTrips: () => ({ data: mockTrips }) }));
+jest.mock('../stores/region.store', () => ({
+  useRegionStore: { getState: () => ({ regionCode: 'IN' }) },
+}));
 jest.mock('../stores/auth.store', () => ({
   useAuthStore: (selector: any) => selector({ user: { _id: 'alice' } }),
 }));
@@ -75,7 +81,7 @@ jest.mock('../services/api/trips.api', () => ({
   },
 }));
 jest.mock('../utils/dialog', () => ({
-  appAlert: jest.fn(),
+  appAlert: (...args: any[]) => mockAlert(...args),
   showConfirmDialog: (...args: any[]) => mockConfirm(...args),
 }));
 jest.mock('../utils/haptics', () => ({
@@ -127,12 +133,17 @@ jest.mock('../app/(app)/bookings/components', () => ({
   BookingVoucherPass: () => null,
   BookingVenueCard: () => null,
   TripSplitPickerModal: () => null,
-  BookingActionDock: ({ onSplitWithGroup }: any) => {
-    const { Pressable, Text } = require('react-native');
+  BookingActionDock: ({ onSplitWithGroup, onCancelRequest }: any) => {
+    const { Pressable, Text, View } = require('react-native');
     return (
-      <Pressable onPress={onSplitWithGroup}>
-        <Text>Split booking cost</Text>
-      </Pressable>
+      <View>
+        <Pressable onPress={onSplitWithGroup}>
+          <Text>Split booking cost</Text>
+        </Pressable>
+        <Pressable onPress={onCancelRequest}>
+          <Text>Cancel booking</Text>
+        </Pressable>
+      </View>
     );
   },
 }));
@@ -225,4 +236,42 @@ it('actual confirmed reservation reference is informational, never rendered as a
   expect(screen.queryByText('DUMMY-WIFI-PASSWORD')).toBeNull();
   expect(screen.queryByText('DUMMY-QR')).toBeNull();
   expect(mockQRCode).not.toHaveBeenCalled();
+});
+
+it('booking cancellation dialog makes no refund promise, cancels only current scope, shows unknown result without navigating', async () => {
+  bindSyncAccount('fixture-a', true);
+  try {
+    mockMutation.mutateAsync.mockResolvedValue({ refundStatus: 'unknown' });
+    render(<BookingDetailScreen />);
+    fireEvent.press(screen.getByText('Cancel booking'));
+    expect(mockConfirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining('no amount or refund is promised'),
+      }),
+    );
+    await act(async () => {
+      await mockConfirm.mock.calls[0][0].onConfirm();
+    });
+    expect(mockMutation.mutateAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        bookingId: mockBooking.id,
+        owner: 'fixture-a',
+        region: 'IN',
+      }),
+    );
+    expect(mockAlert).toHaveBeenCalledWith(
+      'Booking cancelled',
+      expect.stringContaining('Refund status is unavailable'),
+    );
+    expect(mockBack).not.toHaveBeenCalled();
+    fireEvent.press(screen.getByText('Cancel booking'));
+    bindSyncAccount('fixture-b', true);
+    await act(async () => {
+      await mockConfirm.mock.calls[1][0].onConfirm();
+    });
+    expect(mockMutation.mutateAsync).toHaveBeenCalledTimes(1);
+    expect(mockBack).not.toHaveBeenCalled();
+  } finally {
+    bindSyncAccount(null);
+  }
 });

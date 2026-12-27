@@ -1,4 +1,9 @@
 import {
+  cancellationMessage,
+  type CancellationScope,
+} from '../../../utils/bookingCancellationReview';
+import { useRegionStore } from '../../../stores/region.store';
+import {
   bookingExpenseDraftParams,
   visibleBookingTrips,
   formatBookingSnapshotMoney,
@@ -239,19 +244,50 @@ export default function BookingDetailScreen() {
 
   // Cancel Handler
   const handleCancel = () => {
+    const owner = getSyncAccountId();
+    if (isVendor || !owner || !booking?.id || epoch !== getSessionEpoch())
+      return;
+    if (booking._isOfflineCached || !isOnline) {
+      appAlert(
+        'Cancellation unavailable',
+        'Connect and refresh the current booking to review cancellation.',
+      );
+      return;
+    }
+    const scope: CancellationScope = {
+      bookingId: booking.id,
+      owner,
+      epoch,
+      region: useRegionStore.getState().regionCode,
+    };
+    const current = () =>
+      scope.owner === getSyncAccountId() &&
+      scope.epoch === getSessionEpoch() &&
+      scope.region === useRegionStore.getState().regionCode &&
+      currentBooking.current === scope.bookingId;
     showConfirmDialog({
       title: 'Cancel Booking Request',
       message:
-        'Are you sure you want to cancel this booking inquiry? The reserved rate will be released.',
+        'Cancel this booking? Any online payment refund requires separate review; no amount or refund is promised.',
       cancelLabel: 'Keep Reservation',
       confirmLabel: 'Cancel Request',
       destructive: true,
       onConfirm: async () => {
+        if (!current()) return;
         try {
-          await cancelMutation.mutateAsync(booking.id);
-          router.back();
+          const result = await cancelMutation.mutateAsync(scope);
+          if (!current()) return;
+          appAlert(
+            'Booking cancelled',
+            cancellationMessage(result.refundStatus),
+          );
         } catch (err: any) {
-          appAlert('Error', err.message || 'Failed to cancel reservation.');
+          if (current())
+            appAlert(
+              'Cancellation not verified',
+              normalizeApiError(err).message ||
+                'Refresh your booking before retrying.',
+            );
         }
       },
     });

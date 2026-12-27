@@ -1,3 +1,10 @@
+import {
+  reviewCancellationPreflight,
+  ownedCancellationBooking,
+  isCancelledBookingStatus,
+  reviewCancellationReadback,
+  type CancellationScope,
+} from '../utils/bookingCancellationReview';
 import { reviewOwnedPaymentStatus } from '../utils/ownedBookingPaymentStatus';
 import { redactUnprovisionedVoucher } from '../utils/unprovisionedVoucherPrivacy';
 import {
@@ -277,7 +284,9 @@ export function useTravelerBookings() {
           bookings as BookingRequest[],
         );
         offlineVoucherVault.saveBookings(safeBookings, epoch, true);
-        return safeBookings;
+        return safeBookings
+          .map(row => offlineVoucherVault.maskCancelledBooking(row))
+          .filter((row): row is BookingRequest => Boolean(row));
       } catch (error) {
         requireTravelerSession(epoch);
         if (travelerDenied(error)) offlineVoucherVault.denyBookings(epoch);
@@ -293,9 +302,11 @@ export function useTravelerBookings() {
       offlineVoucherVault.isListDenied() ||
       (query.isError && !travelerOffline(query.error))
         ? undefined
-        : query.data?.filter(
-            row => !offlineVoucherVault.isBookingDenied(row.id),
-          ),
+        : query.data
+            ?.map(row => offlineVoucherVault.maskCancelledBooking(row))
+            .filter((row): row is BookingRequest =>
+              Boolean(row && !offlineVoucherVault.isBookingDenied(row.id)),
+            ),
   };
 }
 
@@ -319,7 +330,7 @@ export function useTravelerBookingDetail(id?: string) {
         if (!exactTravelerId(data, id)) throw travelerUnavailable();
         const safeBooking = redactUnprovisionedVoucher(data);
         offlineVoucherVault.saveBookings([safeBooking], epoch);
-        return safeBooking;
+        return offlineVoucherVault.maskCancelledBooking(safeBooking);
       } catch (error) {
         requireTravelerSession(epoch);
         if (travelerDenied(error)) offlineVoucherVault.denyBooking(id, epoch);
@@ -340,7 +351,7 @@ export function useTravelerBookingDetail(id?: string) {
       offlineVoucherVault.isBookingDenied(id) ||
       (query.isError && !travelerOffline(query.error))
         ? undefined
-        : query.data,
+        : offlineVoucherVault.maskCancelledBooking(query.data),
   };
 }
 
@@ -429,15 +440,15 @@ export function useTravelerReservationDetail(id?: string) {
           await localDiscoverApi.getTravelerReservationDetail(id),
         );
         requireTravelerSession(epoch);
-        if (
-          !exactTravelerId(data, id) ||
-          !offlineVoucherVault.saveVoucher(
-            redactUnprovisionedVoucher(data),
-            epoch,
-          )
-        )
+        if (!exactTravelerId(data, id)) throw travelerUnavailable();
+        const safeReservation = redactUnprovisionedVoucher(data);
+        const visible =
+          offlineVoucherVault.maskCancelledVoucher(safeReservation);
+        if (!visible) throw travelerUnavailable();
+        if (visible !== safeReservation) return visible;
+        if (!offlineVoucherVault.saveVoucher(safeReservation, epoch))
           throw travelerUnavailable();
-        return redactUnprovisionedVoucher(data);
+        return safeReservation;
       } catch (error) {
         requireTravelerSession(epoch);
         if (travelerDenied(error))
@@ -459,7 +470,7 @@ export function useTravelerReservationDetail(id?: string) {
       offlineVoucherVault.isVoucherDenied(id) ||
       (query.isError && !travelerOffline(query.error))
         ? undefined
-        : query.data,
+        : offlineVoucherVault.maskCancelledVoucher(query.data),
   };
 }
 
@@ -526,20 +537,92 @@ export function useServiceAvailability(
   });
 }
 
+const pendingBookingCancellations = new Set<string>();
+
 export function useCancelBookingRequest() {
   const queryClient = useQueryClient();
+  const assertScope = (scope: CancellationScope) => {
+    requireTravelerSession(scope.epoch);
+    if (
+      scope.owner !== getSyncAccountId() ||
+      scope.region !== useRegionStore.getState().regionCode
+    )
+      throw new Error('Booking account or region changed.');
+  };
   return useMutation({
-    mutationFn: (input: string | { requestId: string; reason?: string }) => {
-      const requestId = typeof input === 'string' ? input : input.requestId;
-      const reason = typeof input === 'string' ? undefined : input.reason;
-      return localDiscoverApi.cancelBookingRequest(requestId, reason);
+    mutationFn: async (scope: CancellationScope & { reason?: string }) => {
+      assertScope(scope);
+      const key = JSON.stringify([
+        scope.owner,
+        scope.epoch,
+        scope.region,
+        scope.bookingId,
+      ]);
+      if (pendingBookingCancellations.has(key))
+        throw new Error('Cancellation already under review.');
+      pendingBookingCancellations.add(key);
+      try {
+        const before = reviewCancellationPreflight(
+          await localDiscoverApi.getTravelerBookingDetail(scope.bookingId),
+          scope,
+        );
+        assertScope(scope);
+        if (
+          !before ||
+          offlineVoucherVault.maskCancelledBooking(before as BookingRequest) !==
+            before
+        )
+          throw new Error('Review the current booking before cancelling.');
+        const ack = await localDiscoverApi.cancelBookingRequest(
+          scope.bookingId,
+          scope.reason,
+        );
+        assertScope(scope);
+        const acknowledged = ownedCancellationBooking(ack, scope);
+        if (!acknowledged || !isCancelledBookingStatus(acknowledged.status))
+          throw new Error(
+            'Cancellation not verified. Refresh the booking before any further action.',
+          );
+        const readback = await localDiscoverApi.getTravelerBookingDetail(
+          scope.bookingId,
+        );
+        assertScope(scope);
+        const result = reviewCancellationReadback(before, ack, readback, scope);
+        if (!result)
+          throw new Error(
+            'Cancellation readback unavailable. Refresh the booking; do not repeat the request without review.',
+          );
+        if (
+          !offlineVoucherVault.markCancellationConfirmed(
+            redactUnprovisionedVoucher(result.booking) as BookingRequest,
+            scope.epoch,
+          )
+        )
+          throw travelerUnavailable();
+        return { refundStatus: result.refundStatus };
+      } catch (error) {
+        assertScope(scope);
+        if (travelerDenied(error))
+          offlineVoucherVault.denyBooking(scope.bookingId, scope.epoch);
+        throw error;
+      } finally {
+        pendingBookingCancellations.delete(key);
+      }
     },
-    onSuccess: () => {
+    onSettled: (_, __, scope) => {
+      try {
+        assertScope(scope);
+      } catch {
+        return;
+      }
       queryClient.invalidateQueries({
         queryKey: queryKeys.local.travelerBookings,
       });
       queryClient.invalidateQueries({
-        queryKey: ['local', 'travelerBookingDetail'],
+        queryKey: ['local', 'traveler', 'booking'],
+      });
+      queryClient.invalidateQueries({
+        queryKey: ['local', 'traveler', 'reservation'],
       });
       queryClient.invalidateQueries({ queryKey: ['local', 'vendor'] });
       queryClient.invalidateQueries({

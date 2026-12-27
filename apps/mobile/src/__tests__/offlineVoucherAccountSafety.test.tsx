@@ -8,12 +8,15 @@ import {
   useTravelerBookingDetail,
   useTravelerBookings,
   useTravelerReservationDetail,
+  useCancelBookingRequest,
 } from '../hooks/useLocal';
 
 const mockStorage = new Map<string, string>();
 const mockGetBooking = jest.fn();
 const mockGetReservation = jest.fn();
 const mockGetBookings = jest.fn();
+const mockCancelBooking = jest.fn();
+let mockRegion = 'IN';
 let mockOnline = true;
 jest.mock('../core/storage/MMKVStorage', () => ({
   MMKVStorage: {
@@ -29,6 +32,7 @@ jest.mock('../core/storage/MMKVStorage', () => ({
 jest.mock('../services/api/local', () => ({
   localDiscoverApi: {
     getTravelerBookings: (...args: any[]) => mockGetBookings(...args),
+    cancelBookingRequest: (...args: any[]) => mockCancelBooking(...args),
     getTravelerBookingDetail: (...args: any[]) => mockGetBooking(...args),
     getTravelerReservationDetail: (...args: any[]) =>
       mockGetReservation(...args),
@@ -42,7 +46,11 @@ jest.mock('../services/network/networkState', () => ({
   networkStateService: { getStatus: () => ({ isOnline: mockOnline }) },
 }));
 jest.mock('../stores/auth.store', () => ({ useAuthStore: jest.fn() }));
-jest.mock('../stores/region.store', () => ({ useRegionStore: jest.fn() }));
+jest.mock('../stores/region.store', () => ({
+  useRegionStore: Object.assign(jest.fn(), {
+    getState: () => ({ regionCode: mockRegion }),
+  }),
+}));
 
 function booking(id = 'booking-a', ref = 'REF-A'): any {
   return {
@@ -88,6 +96,8 @@ beforeEach(() => {
   mockGetBooking.mockReset();
   mockGetReservation.mockReset();
   mockGetBookings.mockReset();
+  mockCancelBooking.mockReset();
+  mockRegion = 'IN';
   mockOnline = true;
   bindSyncAccount('account-A', true);
   client = createTestQueryClient({
@@ -307,4 +317,126 @@ it('online list/detail/reservation responses strip raw and proofless credentials
     expect(JSON.stringify(result)).not.toMatch(/DUMMY-(?:OTP|RAW|PIN|WIFI)/);
   }
   expect(detail.result.current.data.currency).toBe('KWD');
+});
+
+function cancellationFixture() {
+  const original = booking('cancel-fixture', 'CANCEL-REF');
+  const before = {
+    ...original,
+    travelerUserId: 'account-A',
+    regionCode: 'IN',
+    paymentMode: 'ONLINE_ESCROW',
+  };
+  const after = {
+    ...before,
+    status: 'cancelled',
+    reservation: { ...before.reservation, status: 'cancelled' },
+  };
+  return {
+    before,
+    after,
+    scope: {
+      bookingId: before.id,
+      owner: 'account-A',
+      epoch: getSessionEpoch(),
+      region: 'IN',
+    },
+  };
+}
+it('current cancellation uses exact preflight/ack/readback and prevents stale same-owner active list/detail/voucher resurrection', async () => {
+  const { before, after, scope } = cancellationFixture();
+  vault.saveBookings([before]);
+  mockGetBooking
+    .mockResolvedValueOnce(ok(before))
+    .mockResolvedValueOnce(ok(after));
+  mockCancelBooking.mockResolvedValue(
+    ok({
+      ...after,
+      reservation: undefined,
+      refundStatus: 'review_required',
+      refundAmountMinor: null,
+      refundRecord: null,
+    }),
+  );
+  const { result } = renderHook(() => useCancelBookingRequest(), { wrapper });
+  let received: any;
+  await act(async () => {
+    received = await result.current.mutateAsync(scope);
+  });
+  expect(received).toEqual({ refundStatus: 'review_required' });
+  expect(mockGetBooking).toHaveBeenCalledTimes(2);
+  expect(mockCancelBooking).toHaveBeenCalledTimes(1);
+  expect(vault.getBookingDetail(before.id)?.status).toBe('cancelled');
+  expect(vault.saveBookings([before], scope.epoch, true)).toBe(true);
+  expect(vault.maskCancelledBooking(before)?.status).toBe('cancelled');
+  expect(vault.saveVoucher(before.reservation, scope.epoch)).toBe(false);
+  expect(vault.maskCancelledVoucher(before.reservation)?.status).toBe(
+    'cancelled',
+  );
+  const contradictory = {
+    ...after,
+    reservation: { ...after.reservation, id: 'replacement-res' },
+  };
+  expect(vault.saveBookings([contradictory], scope.epoch, true)).toBe(true);
+  expect(vault.maskCancelledBooking(contradictory)?.reservation?.id).toBe(
+    after.reservation.id,
+  );
+  expect(vault.saveVoucher(contradictory.reservation, scope.epoch)).toBe(false);
+  expect(vault.getBookings()[0]?.status).toBe('cancelled');
+  mockGetBooking.mockResolvedValueOnce(ok(before));
+  await act(async () => {
+    await expect(result.current.mutateAsync(scope)).rejects.toThrow('Review');
+  });
+  expect(mockCancelBooking).toHaveBeenCalledTimes(1);
+  bindSyncAccount('account-B', true);
+  expect(vault.maskCancelledBooking(before)?.status).toBe('CONFIRMED');
+});
+it('account/region change during preflight prevents dispatch and old wrong/denied payload not accepted', async () => {
+  const { before, scope } = cancellationFixture();
+  let release: (value: any) => void = () => {};
+  mockGetBooking.mockImplementationOnce(() => new Promise(r => (release = r)));
+  const { result } = renderHook(() => useCancelBookingRequest(), { wrapper });
+  let running: Promise<any>;
+  await act(async () => {
+    running = result.current.mutateAsync(scope).catch(e => e);
+  });
+  await waitFor(() => expect(mockGetBooking).toHaveBeenCalledTimes(1));
+  bindSyncAccount('account-B', true);
+  release(ok(before));
+  await act(async () => {
+    await running!;
+  });
+  expect(mockCancelBooking).not.toHaveBeenCalled();
+  bindSyncAccount('account-A', true);
+  const newer = { ...scope, epoch: getSessionEpoch() };
+  mockRegion = 'US';
+  await act(async () => {
+    await expect(result.current.mutateAsync(newer)).rejects.toThrow(
+      'region changed',
+    );
+  });
+  expect(mockCancelBooking).not.toHaveBeenCalled();
+});
+it('old ack missing refund fields is unknown and bad readback never marks terminal', async () => {
+  const { before, after, scope } = cancellationFixture();
+  const { result } = renderHook(() => useCancelBookingRequest(), { wrapper });
+  mockGetBooking
+    .mockResolvedValueOnce(ok(before))
+    .mockResolvedValueOnce(ok({ ...after, reservation: undefined }));
+  mockCancelBooking.mockResolvedValue(ok(after));
+  await act(async () => {
+    await expect(result.current.mutateAsync(scope)).rejects.toThrow(
+      'readback unavailable',
+    );
+  });
+  expect(vault.getBookingDetail(before.id)).toBeNull();
+  mockGetBooking
+    .mockResolvedValueOnce(ok(before))
+    .mockResolvedValueOnce(ok(after));
+  let response: any;
+  await act(async () => {
+    response = await result.current.mutateAsync(scope);
+  });
+  expect(response).toEqual({ refundStatus: 'unknown' });
+  expect(vault.getBookingDetail(before.id)?.status).toBe('cancelled');
 });
