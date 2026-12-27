@@ -431,6 +431,8 @@ export interface VendorWalletSummary {
 
 export interface VendorWalletLedgerEntry {
   id: string;
+  vendorAccountId?: string;
+  regionCode?: string;
   entryType: string;
   bucket: string;
   amountMinor: string;
@@ -1002,16 +1004,32 @@ export interface VendorPayoutSettlementItem {
 }
 
 export interface VendorPayoutsResponse {
+  vendorAccountId?: string;
+  regionCode?: string;
   payoutAccount: VendorPayoutAccount | null;
   summary: {
-    currency: string;
-    completedEarningsMinor: number;
+    currency: string | null;
+    currencyExponent?: number | null;
+    balanceEvidence?: 'recorded_ledger_only';
+    providerVerificationStatus?: 'review_required';
+    financialOperationsStatus?: 'review_required';
+    reservationValueBasis?: 'recorded_reservation_prices_not_verified_payment';
+    reservationValuesByCurrency?: Record<
+      'completed' | 'upcoming' | 'month',
+      Array<{
+        currency: string | null;
+        currencyExponent: number | null;
+        amountMinor: string | number | null;
+        count: number;
+      }>
+    >;
+    completedEarningsMinor: number | null;
     completedCount: number;
-    upcomingConfirmedMinor: number;
+    upcomingConfirmedMinor: number | null;
     upcomingCount: number;
-    monthEarningsMinor: number;
-    walletBalanceMinor?: string;
-    pendingEscrowMinor?: string;
+    monthEarningsMinor: number | null;
+    walletBalanceMinor?: string | null;
+    pendingEscrowMinor?: string | null;
   };
   recentSettlements: VendorPayoutSettlementItem[];
 }
@@ -1209,6 +1227,7 @@ export interface VendorInvoice {
   id: string;
   invoiceNumber: string;
   vendorAccountId: string;
+  regionCode?: string;
   payoutBatchId?: string | null;
   periodStart?: string | null;
   periodEnd?: string | null;

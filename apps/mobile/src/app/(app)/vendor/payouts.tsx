@@ -1,11 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   View,
   Text,
   ScrollView,
-  TextInput,
   Pressable,
-  ActivityIndicator,
   RefreshControl,
   StyleSheet,
   KeyboardAvoidingView,
@@ -16,13 +14,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BusinessThemeScope } from '@tripsplit/design-system';
 import { useTheme } from '../../../providers/ThemeProvider';
 import {
-  useCreateVendorPayoutBatch,
-  useUpdateVendorPayouts,
-  useVendorGstStatements,
   useVendorInvoices,
   useVendorLedger,
   useVendorPayouts,
-  useVendorWallet,
 } from '../../../hooks/useLocal';
 import {
   BottomSheet,
@@ -35,19 +29,17 @@ import {
   StatusChip,
 } from '../../../components/ui';
 import AppIcon from '../../../components/common/AppIcon';
-import { appAlert } from '../../../utils/dialog';
+import { formatDate, minorStringToMajor } from '../../../utils/formatters';
 import {
-  formatAmount,
-  formatDate,
-  minorStringToMajor,
-} from '../../../utils/formatters';
+  formatRecordedMinor,
+  reviewVendorPayoutResponse,
+  vendorRecordedWallet,
+  vendorReservationValues,
+} from '../../../utils/vendorPayoutReview';
+import { useRegionStore } from '../../../stores/region.store';
+import { getSessionEpoch, onSyncAccountChange } from '../../../db/sessionEpoch';
 import { normalizeApiError } from '../../../utils/error';
-import {
-  extractZodFieldErrors,
-  vendorPayoutSettingsSchema,
-} from '../../../utils/businessValidation';
 import { haptics } from '../../../utils/haptics';
-import { showToast } from '../../../utils/toast';
 import {
   VendorInvoice,
   VendorPayoutSettlementItem,
@@ -56,17 +48,16 @@ import {
 
 export { minorStringToMajor };
 
-const SCHEDULES: Array<{ key: 'daily' | 'weekly' | 'monthly'; label: string }> =
-  [
-    { key: 'daily', label: 'Daily' },
-    { key: 'weekly', label: 'Weekly' },
-    { key: 'monthly', label: 'Monthly' },
-  ];
-
 export default function VendorPayoutsScreen() {
+  const epoch = React.useSyncExternalStore(
+    onSyncAccountChange,
+    getSessionEpoch,
+    getSessionEpoch,
+  );
+  const region = useRegionStore(s => s.regionCode);
   return (
     <BusinessThemeScope>
-      <VendorPayoutsInner />
+      <VendorPayoutsInner key={`${epoch}:${region}`} />
     </BusinessThemeScope>
   );
 }
@@ -81,143 +72,61 @@ function VendorPayoutsInner() {
     error,
     refetch,
   } = useVendorPayouts();
-  const updateMutation = useUpdateVendorPayouts();
-  const { data: walletData } = useVendorWallet();
+  const region = useRegionStore(s => s.regionCode);
+  const proof = reviewVendorPayoutResponse(payoutsData, region);
+  const existing = proof ? payoutsData?.payoutAccount : null;
   const { data: ledgerData } = useVendorLedger(1, 15);
-  const { data: gstData } = useVendorGstStatements();
-  const { data: invoices = [] } = useVendorInvoices();
-  const createPayoutBatchMutation = useCreateVendorPayoutBatch();
+  const { data: invoicesRaw } = useVendorInvoices();
   const [selectedInvoice, setSelectedInvoice] = useState<VendorInvoice | null>(
     null,
   );
-
-  const existing = payoutsData?.payoutAccount;
-  const summary = payoutsData?.summary;
-  const walletAvailableMajor = minorStringToMajor(
-    walletData?.walletBalanceMinor ?? summary?.walletBalanceMinor ?? '0',
+  const invoices =
+    proof && Array.isArray(invoicesRaw)
+      ? invoicesRaw.filter(
+          inv =>
+            inv.vendorAccountId === proof.vendorAccountId &&
+            inv.regionCode === region,
+        )
+      : [];
+  const walletLedgerItems: VendorWalletLedgerEntry[] =
+    proof && Array.isArray(ledgerData?.items)
+      ? ledgerData.items.filter(
+          row =>
+            row.vendorAccountId === proof.vendorAccountId &&
+            row.regionCode === region,
+        )
+      : [];
+  const settlements: VendorPayoutSettlementItem[] =
+    proof && Array.isArray(payoutsData?.recentSettlements)
+      ? payoutsData.recentSettlements
+      : [];
+  const walletAvailableText = vendorRecordedWallet(
+    proof ? payoutsData : null,
+    'walletBalanceMinor',
   );
-  const escrowPendingMajor = minorStringToMajor(
-    walletData?.pendingEscrowMinor ?? summary?.pendingEscrowMinor ?? '0',
+  const escrowPendingText = vendorRecordedWallet(
+    proof ? payoutsData : null,
+    'pendingEscrowMinor',
   );
-  const walletLedgerItems: VendorWalletLedgerEntry[] = Array.isArray(
-    ledgerData?.items,
-  )
-    ? ledgerData.items
-    : [];
-  const settlements: VendorPayoutSettlementItem[] = Array.isArray(
-    payoutsData?.recentSettlements,
-  )
-    ? payoutsData.recentSettlements
-    : [];
-
-  const [accountHolderName, setAccountHolderName] = useState('');
-  const [upiId, setUpiId] = useState('');
-  const [bankName, setBankName] = useState('');
-  const [accountNumber, setAccountNumber] = useState('');
-  const [ifscCode, setIfscCode] = useState('');
-  const [razorpayLinkedAccountId, setRazorpayLinkedAccountId] = useState('');
-  const [stripeConnectedAccountId, setStripeConnectedAccountId] = useState('');
-  const [iban, setIban] = useState('');
-  const [swiftCode, setSwiftCode] = useState('');
-  const [bankCountry, setBankCountry] = useState('');
-  const [payoutCurrency, setPayoutCurrency] = useState('INR');
-  const [payoutSchedule, setPayoutSchedule] = useState<
-    'daily' | 'weekly' | 'monthly'
-  >('weekly');
-  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-
-  useEffect(() => {
-    if (!existing) return;
-    setAccountHolderName(existing.accountHolderName || '');
-    setUpiId(existing.upiId || '');
-    setBankName(existing.bankName || '');
-    setIfscCode(existing.ifscCode || '');
-    setRazorpayLinkedAccountId(existing.razorpayLinkedAccountId || '');
-    setStripeConnectedAccountId(existing.stripeConnectedAccountId || '');
-    setSwiftCode(existing.swiftCode || '');
-    setBankCountry(existing.bankCountry || '');
-    setPayoutCurrency(existing.payoutCurrency || 'INR');
-    const sched = existing.payoutSchedule;
-    if (sched === 'daily' || sched === 'weekly' || sched === 'monthly') {
-      setPayoutSchedule(sched);
-    }
-  }, [existing]);
-
-  const handleSave = async () => {
-    setFieldErrors({});
-    haptics.selection();
-
-    const parsed = vendorPayoutSettingsSchema.safeParse({
-      accountHolderName,
-      upiId: upiId.trim() || undefined,
-      bankName: bankName.trim() || undefined,
-      accountNumber: accountNumber.trim() || undefined,
-      ifscCode: ifscCode.trim() || undefined,
-      stripeConnectedAccountId: stripeConnectedAccountId.trim() || undefined,
-      iban: iban.trim() ? iban.replace(/\s+/g, '').toUpperCase() : undefined,
-      swiftCode: swiftCode.trim() ? swiftCode.trim().toUpperCase() : undefined,
-      bankCountry: bankCountry.trim()
-        ? bankCountry.trim().toUpperCase()
+  const currentInvoice =
+    selectedInvoice &&
+    proof &&
+    selectedInvoice.vendorAccountId === proof.vendorAccountId &&
+    invoices.some(i => i.id === selectedInvoice.id)
+      ? selectedInvoice
+      : null;
+  const settings = [
+    ['Account holder', existing?.accountHolderName],
+    ['Bank', existing?.bankName],
+    [
+      'Masked account',
+      existing?.accountNumberLast4
+        ? `•••• ${existing.accountNumberLast4}`
         : undefined,
-      payoutCurrency: payoutCurrency.trim()
-        ? payoutCurrency.trim().toUpperCase()
-        : undefined,
-      payoutSchedule,
-    });
-
-    // Allow saving schedule/name/bank edits when a saved last4 or masked IBAN already exists on server
-    if (!parsed.success) {
-      const errs = extractZodFieldErrors(parsed);
-      const onlyMissingNewAcc =
-        Object.keys(errs).length === 1 &&
-        errs.upiId &&
-        Boolean(existing?.accountNumberLast4 || existing?.iban) &&
-        !accountNumber.trim() &&
-        !iban.trim();
-      if (!onlyMissingNewAcc) {
-        setFieldErrors(errs);
-        return;
-      }
-    }
-
-    try {
-      await updateMutation.mutateAsync({
-        accountHolderName: accountHolderName.trim(),
-        upiId: upiId.trim() || undefined,
-        bankName: bankName.trim() || undefined,
-        accountNumber: accountNumber.trim() || undefined,
-        ifscCode: ifscCode.trim() ? ifscCode.trim().toUpperCase() : undefined,
-        razorpayLinkedAccountId: razorpayLinkedAccountId.trim() || undefined,
-        stripeConnectedAccountId: stripeConnectedAccountId.trim() || undefined,
-        iban: iban.trim() ? iban.replace(/\s+/g, '').toUpperCase() : undefined,
-        swiftCode: swiftCode.trim()
-          ? swiftCode.trim().toUpperCase()
-          : undefined,
-        bankCountry: bankCountry.trim()
-          ? bankCountry.trim().toUpperCase()
-          : undefined,
-        payoutCurrency: payoutCurrency.trim()
-          ? payoutCurrency.trim().toUpperCase()
-          : undefined,
-        payoutSchedule,
-      });
-      setAccountNumber('');
-      setIban('');
-      haptics.success();
-      showToast.success('Payout settings saved');
-    } catch (err: any) {
-      appAlert('Could not save payout details', normalizeApiError(err).message);
-    }
-  };
-
-  const currency = summary?.currency || 'INR';
-  const inputStyle = [
-    styles.input,
-    {
-      backgroundColor: theme.colors.surface,
-      borderColor: theme.colors.border,
-      color: theme.colors.textPrimary,
-    },
+    ],
+    ['Bank country', existing?.bankCountry],
+    ['Recorded schedule', existing?.payoutSchedule],
+    ['Recorded currency', existing?.payoutCurrency],
   ];
 
   return (
@@ -270,22 +179,7 @@ function VendorPayoutsInner() {
           </Text>
         </View>
 
-        <StatusChip
-          variant={
-            existing?.isVerified
-              ? 'verified'
-              : existing
-                ? 'under_review'
-                : 'neutral'
-          }
-          label={
-            existing?.isVerified
-              ? 'Verified'
-              : existing
-                ? 'Configured'
-                : 'Setup Needed'
-          }
-        />
+        <StatusChip variant="under_review" label="Review required" />
       </View>
 
       {isLoading && !payoutsData ? (
@@ -323,16 +217,16 @@ function VendorPayoutsInner() {
           <View style={styles.kpiRow}>
             <StatCard
               icon="wallet"
-              title="Available Wallet"
-              amount={formatAmount(walletAvailableMajor, currency)}
-              subtitle="Ready to withdraw"
+              title="Recorded Wallet"
+              amount={walletAvailableText}
+              subtitle="Recorded ledger only"
               style={{ flex: 1 }}
             />
             <StatCard
               icon="clock"
-              title="Pending Escrow"
-              amount={formatAmount(escrowPendingMajor, currency)}
-              subtitle="Releases T+24h post check-in"
+              title="Recorded Escrow"
+              amount={escrowPendingText}
+              subtitle="Verification required"
               style={{ flex: 1 }}
             />
           </View>
@@ -340,389 +234,78 @@ function VendorPayoutsInner() {
           <View style={styles.kpiRow}>
             <StatCard
               icon="check-circle"
-              title="Completed Payouts"
-              amount={formatAmount(
-                minorStringToMajor(summary?.completedEarningsMinor ?? 0),
-                currency,
+              title="Completed Reservations"
+              amount={vendorReservationValues(
+                proof ? payoutsData : null,
+                'completed',
               )}
-              subtitle={`${summary?.completedCount ?? 0} settled booking(s)`}
+              subtitle="Recorded prices, not payouts"
               style={{ flex: 1 }}
             />
             <StatCard
               icon="calendar"
               title="Upcoming Confirmed"
-              amount={formatAmount(
-                minorStringToMajor(summary?.upcomingConfirmedMinor ?? 0),
-                currency,
+              amount={vendorReservationValues(
+                proof ? payoutsData : null,
+                'upcoming',
               )}
-              subtitle={`${summary?.upcomingCount ?? 0} active stay(s)`}
+              subtitle="Recorded reservation prices"
               style={{ flex: 1 }}
             />
           </View>
 
-          {walletAvailableMajor > 0 ? (
-            <Pressable
-              onPress={async () => {
-                try {
-                  haptics.medium();
-                  await createPayoutBatchMutation.mutateAsync(undefined);
-                  showToast.success(
-                    'Payout batch triggered to your linked bank/UPI',
-                  );
-                } catch (batchErr: any) {
-                  appAlert(
-                    'Payout Batch Failed',
-                    normalizeApiError(batchErr).message,
-                  );
-                }
-              }}
-              disabled={createPayoutBatchMutation.isPending}
-              style={({ pressed }) => [
-                styles.saveBtn,
-                { backgroundColor: theme.colors.businessAccent },
-                pressed && { opacity: 0.85 },
-              ]}
-            >
-              {createPayoutBatchMutation.isPending ? (
-                <ActivityIndicator
-                  size="small"
-                  color={theme.colors.businessAccentOn}
-                />
-              ) : (
-                <Text
-                  style={[
-                    styles.saveBtnText,
-                    { color: theme.colors.businessAccentOn },
-                  ]}
-                >
-                  Withdraw Available (
-                  {formatAmount(walletAvailableMajor, currency)})
-                </Text>
-              )}
-            </Pressable>
-          ) : null}
-
           <Card variant="outlined" padding={16}>
             <SectionHeader
-              title="Payout Account Details"
-              subtitle="Where completed booking payouts should be settled"
+              title="Payout operations unavailable"
+              subtitle="Provider verification and transfer review required"
             />
-
-            <View style={styles.fieldGroup}>
-              <Text
-                style={[styles.label, { color: theme.colors.textSecondary }]}
-              >
-                ACCOUNT HOLDER NAME *
-              </Text>
-              <TextInput
-                style={inputStyle}
-                value={accountHolderName}
-                onChangeText={setAccountHolderName}
-                placeholder="Legal name or business name"
-                placeholderTextColor={theme.colors.textTertiary}
-              />
-              {fieldErrors.accountHolderName ? (
-                <Text style={[styles.errMsg, { color: theme.colors.negative }]}>
-                  {fieldErrors.accountHolderName}
-                </Text>
-              ) : null}
-            </View>
-
-            <View style={styles.fieldGroup}>
-              <Text
-                style={[styles.label, { color: theme.colors.textSecondary }]}
-              >
-                UPI ID (INSTANT SETTLEMENT)
-              </Text>
-              <TextInput
-                style={inputStyle}
-                value={upiId}
-                onChangeText={setUpiId}
-                autoCapitalize="none"
-                placeholder="e.g. royalvilla@okicici"
-                placeholderTextColor={theme.colors.textTertiary}
-              />
-              {fieldErrors.upiId ? (
-                <Text style={[styles.errMsg, { color: theme.colors.negative }]}>
-                  {fieldErrors.upiId}
-                </Text>
-              ) : null}
-            </View>
-
-            <View style={styles.fieldGroup}>
-              <Text
-                style={[styles.label, { color: theme.colors.textSecondary }]}
-              >
-                BANK NAME (OPTIONAL)
-              </Text>
-              <TextInput
-                style={inputStyle}
-                value={bankName}
-                onChangeText={setBankName}
-                placeholder="e.g. HDFC Bank"
-                placeholderTextColor={theme.colors.textTertiary}
-              />
-            </View>
-
-            <View style={styles.twoCol}>
-              <View style={[styles.fieldGroup, { flex: 1 }]}>
-                <Text
-                  style={[styles.label, { color: theme.colors.textSecondary }]}
-                >
-                  ACCOUNT NUMBER
-                </Text>
-                <TextInput
-                  style={inputStyle}
-                  value={accountNumber}
-                  onChangeText={setAccountNumber}
-                  keyboardType="number-pad"
-                  placeholder={
-                    existing?.accountNumberLast4
-                      ? `****${existing.accountNumberLast4}`
-                      : 'Enter digits'
-                  }
-                  placeholderTextColor={theme.colors.textTertiary}
-                />
-                {fieldErrors.accountNumber ? (
-                  <Text
-                    style={[styles.errMsg, { color: theme.colors.negative }]}
-                  >
-                    {fieldErrors.accountNumber}
-                  </Text>
-                ) : null}
-              </View>
-
-              <View style={[styles.fieldGroup, { flex: 1 }]}>
-                <Text
-                  style={[styles.label, { color: theme.colors.textSecondary }]}
-                >
-                  IFSC CODE
-                </Text>
-                <TextInput
-                  style={inputStyle}
-                  value={ifscCode}
-                  onChangeText={v => setIfscCode(v.toUpperCase())}
-                  autoCapitalize="characters"
-                  maxLength={11}
-                  placeholder="HDFC0001234"
-                  placeholderTextColor={theme.colors.textTertiary}
-                />
-                {fieldErrors.ifscCode ? (
-                  <Text
-                    style={[styles.errMsg, { color: theme.colors.negative }]}
-                  >
-                    {fieldErrors.ifscCode}
-                  </Text>
-                ) : null}
-              </View>
-            </View>
-
-            <View style={styles.fieldGroup}>
-              <Text
-                style={[styles.label, { color: theme.colors.textSecondary }]}
-              >
-                RAZORPAY ROUTE LINKED ACCOUNT ID (IN / INR)
-              </Text>
-              <TextInput
-                style={inputStyle}
-                value={razorpayLinkedAccountId}
-                onChangeText={setRazorpayLinkedAccountId}
-                autoCapitalize="none"
-                placeholder="acc_..."
-                placeholderTextColor={theme.colors.textTertiary}
-              />
-            </View>
-
-            <View style={styles.fieldGroup}>
-              <Text
-                style={[styles.label, { color: theme.colors.textSecondary }]}
-              >
-                STRIPE CONNECT ACCOUNT ID (US / EU / SEA)
-              </Text>
-              <TextInput
-                style={inputStyle}
-                value={stripeConnectedAccountId}
-                onChangeText={setStripeConnectedAccountId}
-                autoCapitalize="none"
-                placeholder="acct_1..."
-                placeholderTextColor={theme.colors.textTertiary}
-              />
-              {fieldErrors.stripeConnectedAccountId ? (
-                <Text style={[styles.errMsg, { color: theme.colors.negative }]}>
-                  {fieldErrors.stripeConnectedAccountId}
-                </Text>
-              ) : null}
-            </View>
-
-            <View style={styles.twoCol}>
-              <View style={[styles.fieldGroup, { flex: 1 }]}>
-                <Text
-                  style={[styles.label, { color: theme.colors.textSecondary }]}
-                >
-                  IBAN (GLOBAL BANK)
-                </Text>
-                <TextInput
-                  style={inputStyle}
-                  value={iban}
-                  onChangeText={v => setIban(v.toUpperCase())}
-                  autoCapitalize="characters"
-                  placeholder={existing?.iban || 'DE89370400440532013000'}
-                  placeholderTextColor={theme.colors.textTertiary}
-                />
-                {fieldErrors.iban ? (
-                  <Text
-                    style={[styles.errMsg, { color: theme.colors.negative }]}
-                  >
-                    {fieldErrors.iban}
-                  </Text>
-                ) : null}
-              </View>
-
-              <View style={[styles.fieldGroup, { flex: 1 }]}>
-                <Text
-                  style={[styles.label, { color: theme.colors.textSecondary }]}
-                >
-                  SWIFT / BIC
-                </Text>
-                <TextInput
-                  style={inputStyle}
-                  value={swiftCode}
-                  onChangeText={v => setSwiftCode(v.toUpperCase())}
-                  autoCapitalize="characters"
-                  maxLength={11}
-                  placeholder="COBADEFFXXX"
-                  placeholderTextColor={theme.colors.textTertiary}
-                />
-                {fieldErrors.swiftCode ? (
-                  <Text
-                    style={[styles.errMsg, { color: theme.colors.negative }]}
-                  >
-                    {fieldErrors.swiftCode}
-                  </Text>
-                ) : null}
-              </View>
-            </View>
-
-            <View style={styles.twoCol}>
-              <View style={[styles.fieldGroup, { flex: 1 }]}>
-                <Text
-                  style={[styles.label, { color: theme.colors.textSecondary }]}
-                >
-                  BANK COUNTRY (ISO-2)
-                </Text>
-                <TextInput
-                  style={inputStyle}
-                  value={bankCountry}
-                  onChangeText={v => setBankCountry(v.toUpperCase())}
-                  autoCapitalize="characters"
-                  maxLength={2}
-                  placeholder="DE"
-                  placeholderTextColor={theme.colors.textTertiary}
-                />
-              </View>
-
-              <View style={[styles.fieldGroup, { flex: 1 }]}>
-                <Text
-                  style={[styles.label, { color: theme.colors.textSecondary }]}
-                >
-                  PAYOUT CURRENCY (ISO-3)
-                </Text>
-                <TextInput
-                  style={inputStyle}
-                  value={payoutCurrency}
-                  onChangeText={v => setPayoutCurrency(v.toUpperCase())}
-                  autoCapitalize="characters"
-                  maxLength={3}
-                  placeholder="INR"
-                  placeholderTextColor={theme.colors.textTertiary}
-                />
-              </View>
-            </View>
-
-            <View style={styles.fieldGroup}>
-              <Text
-                style={[styles.label, { color: theme.colors.textSecondary }]}
-              >
-                SETTLEMENT SCHEDULE
-              </Text>
-              <View style={styles.scheduleRow}>
-                {SCHEDULES.map(s => {
-                  const active = payoutSchedule === s.key;
-                  return (
-                    <Pressable
-                      key={s.key}
-                      onPress={() => {
-                        haptics.selection();
-                        setPayoutSchedule(s.key);
-                      }}
-                      style={[
-                        styles.schedulePill,
-                        {
-                          backgroundColor: active
-                            ? theme.colors.businessAccent
-                            : theme.colors.surface,
-                          borderColor: active
-                            ? theme.colors.businessAccent
-                            : theme.colors.border,
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.schedulePillText,
-                          {
-                            color: active
-                              ? theme.colors.businessAccentOn
-                              : theme.colors.textSecondary,
-                          },
-                        ]}
-                      >
-                        {s.label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </View>
-
-            <Pressable
-              onPress={handleSave}
-              disabled={updateMutation.isPending}
-              style={({ pressed }) => [
-                styles.saveBtn,
-                { backgroundColor: theme.colors.businessAccent },
-                pressed && { opacity: 0.85 },
-              ]}
+            <Text
+              style={[styles.ledgerSub, { color: theme.colors.textSecondary }]}
             >
-              {updateMutation.isPending ? (
-                <ActivityIndicator
-                  size="small"
-                  color={theme.colors.businessAccentOn}
-                />
-              ) : (
+              No withdrawal, release or provider account change can be initiated
+              here. Recorded values do not prove funds are available or paid.
+            </Text>
+            <SectionHeader
+              title="Recorded payout account"
+              subtitle="Read-only settings"
+            />
+            {settings.map(([label, value]) => (
+              <View key={label} style={styles.ledgerRow}>
                 <Text
                   style={[
-                    styles.saveBtnText,
-                    { color: theme.colors.businessAccentOn },
+                    styles.ledgerSub,
+                    { color: theme.colors.textSecondary },
                   ]}
                 >
-                  Save Payout Settings
+                  {label}
                 </Text>
-              )}
-            </Pressable>
+                <Text
+                  style={[
+                    styles.ledgerTitle,
+                    { color: theme.colors.textPrimary },
+                  ]}
+                >
+                  {value || 'Unavailable'}
+                </Text>
+              </View>
+            ))}
           </Card>
 
           <Card variant="outlined" padding={16}>
             <SectionHeader
               title="Recent Booking Ledger"
-              subtitle={`${formatAmount(minorStringToMajor(summary?.monthEarningsMinor ?? 0), currency)} recorded this month`}
+              subtitle={`${vendorReservationValues(proof ? payoutsData : null, 'month')} · recorded reservation prices this month`}
             />
 
             {settlements.length === 0 ? (
               <EmptyState
                 icon="wallet"
-                title="No settlements yet"
-                description="Confirmed and completed guest reservations appear here automatically."
+                title={
+                  proof
+                    ? 'No recorded reservations'
+                    : 'Reservation history unavailable'
+                }
+                description="Recorded reservation prices are not proof of captured funds."
               />
             ) : (
               settlements.map((item, idx) => {
@@ -774,14 +357,18 @@ function VendorPayoutsInner() {
                           { color: theme.colors.textPrimary },
                         ]}
                       >
-                        {formatAmount(
-                          minorStringToMajor(item.priceSnapshotMinor),
+                        {formatRecordedMinor(
+                          item.priceSnapshotMinor,
                           item.currency,
                         )}
                       </Text>
                       <StatusChip
-                        variant={isCompleted ? 'verified' : 'under_review'}
-                        label={isCompleted ? 'Settled' : 'Confirmed'}
+                        variant={'neutral'}
+                        label={
+                          isCompleted
+                            ? 'Completed reservation'
+                            : 'Confirmed reservation'
+                        }
                       />
                     </View>
                   </View>
@@ -794,13 +381,17 @@ function VendorPayoutsInner() {
           <Card variant="outlined" padding={16}>
             <SectionHeader
               title="Double-Entry Wallet Ledger"
-              subtitle="Escrow holds, releases, fees & payouts"
+              subtitle="Recorded entries only, not verified payment or transfer"
             />
             {walletLedgerItems.length === 0 ? (
               <EmptyState
                 icon="file-text"
-                title="No ledger entries yet"
-                description="Captured escrow payments, releases, and batch withdrawals appear here."
+                title={
+                  proof && ledgerData
+                    ? 'No recorded ledger entries'
+                    : 'Ledger history unavailable'
+                }
+                description="Ledger entries do not establish available funds or transfer proof."
               />
             ) : (
               walletLedgerItems.slice(0, 10).map((entry, idx) => (
@@ -832,9 +423,9 @@ function VendorPayoutsInner() {
                       numberOfLines={1}
                     >
                       {formatDate(entry.createdAt)} · Bal:{' '}
-                      {formatAmount(
-                        minorStringToMajor(entry.balanceAfterMinor),
-                        entry.currency || currency,
+                      {formatRecordedMinor(
+                        entry.balanceAfterMinor,
+                        entry.currency,
                       )}
                     </Text>
                   </View>
@@ -844,87 +435,19 @@ function VendorPayoutsInner() {
                       { color: theme.colors.textPrimary },
                     ]}
                   >
-                    {formatAmount(
-                      minorStringToMajor(entry.amountMinor),
-                      entry.currency || currency,
-                    )}
+                    {formatRecordedMinor(entry.amountMinor, entry.currency)}
                   </Text>
                 </View>
               ))
             )}
           </Card>
 
-          {/* Monthly GST & SAC Tax Statement */}
-          {gstData?.totals ? (
-            <Card variant="outlined" padding={16}>
-              <SectionHeader
-                title="GST & SAC Tax Statement"
-                subtitle={`${gstData.totals.bookingsCount} captured payment(s)`}
-              />
-              <View style={styles.kpiRow}>
-                <StatCard
-                  icon="trending-up"
-                  title="Gross Volume"
-                  amount={formatAmount(
-                    minorStringToMajor(gstData.totals.grossVolumeMinor),
-                    gstData.currency || currency,
-                  )}
-                  subtitle="Captured total"
-                  style={{ flex: 1 }}
-                />
-                <StatCard
-                  icon="shield"
-                  title="GST / Taxes"
-                  amount={formatAmount(
-                    minorStringToMajor(gstData.totals.taxTotalMinor),
-                    gstData.currency || currency,
-                  )}
-                  subtitle={`Fee ${formatAmount(minorStringToMajor(gstData.totals.platformFeeTotalMinor), gstData.currency || currency)}`}
-                  style={{ flex: 1 }}
-                />
-              </View>
-              {Array.isArray(gstData.sacSummary) &&
-              gstData.sacSummary.length > 0
-                ? gstData.sacSummary.map((sac: any) => (
-                    <View key={sac.sacHsnCode} style={styles.ledgerRow}>
-                      <View style={{ flex: 1 }}>
-                        <Text
-                          style={[
-                            styles.ledgerTitle,
-                            { color: theme.colors.textPrimary },
-                          ]}
-                        >
-                          SAC {sac.sacHsnCode} ({sac.count} bookings)
-                        </Text>
-                        <Text
-                          style={[
-                            styles.ledgerSub,
-                            { color: theme.colors.textSecondary },
-                          ]}
-                        >
-                          Tax{' '}
-                          {formatAmount(
-                            minorStringToMajor(sac.taxMinor),
-                            gstData.currency || currency,
-                          )}
-                        </Text>
-                      </View>
-                      <Text
-                        style={[
-                          styles.ledgerAmount,
-                          { color: theme.colors.textPrimary },
-                        ]}
-                      >
-                        {formatAmount(
-                          minorStringToMajor(sac.hostNetMinor),
-                          gstData.currency || currency,
-                        )}
-                      </Text>
-                    </View>
-                  ))
-                : null}
-            </Card>
-          ) : null}
+          <Card variant="outlined" padding={16}>
+            <SectionHeader
+              title="GST & SAC Tax Statement"
+              subtitle="Currency-grouped verified totals unavailable. Review recorded invoices separately."
+            />
+          </Card>
 
           {/* GST Settlement Invoices (Phase 5) */}
           <Card variant="outlined" padding={16}>
@@ -935,8 +458,12 @@ function VendorPayoutsInner() {
             {invoices.length === 0 ? (
               <EmptyState
                 icon="file-text"
-                title="No GST invoices issued yet"
-                description="Invoices generate when admin settles a payout batch."
+                title={
+                  proof && invoicesRaw
+                    ? 'No recorded invoices'
+                    : 'Invoice history unavailable'
+                }
+                description="Invoices are recorded documents, not proof of a transfer."
               />
             ) : (
               invoices.map((inv: VendorInvoice) => (
@@ -970,14 +497,11 @@ function VendorPayoutsInner() {
                         { color: theme.colors.textPrimary },
                       ]}
                     >
-                      {formatAmount(
-                        minorStringToMajor(inv.netPayoutMinor),
-                        inv.currency || currency,
-                      )}
+                      {formatRecordedMinor(inv.netPayoutMinor, inv.currency)}
                     </Text>
                     <StatusChip
                       label={inv.status.toUpperCase()}
-                      variant={inv.status === 'issued' ? 'verified' : 'neutral'}
+                      variant="neutral"
                     />
                   </View>
                 </Pressable>
@@ -988,19 +512,19 @@ function VendorPayoutsInner() {
       )}
 
       <BottomSheet
-        visible={Boolean(selectedInvoice)}
+        visible={Boolean(currentInvoice)}
         onClose={() => setSelectedInvoice(null)}
-        title={selectedInvoice?.invoiceNumber || 'Tax Invoice'}
+        title={currentInvoice?.invoiceNumber || 'Tax Invoice'}
         subtitle={
-          selectedInvoice
-            ? `SAC ${selectedInvoice.sacCode} · Issued ${formatDate(selectedInvoice.issuedAt)}`
+          currentInvoice
+            ? `SAC ${currentInvoice.sacCode} · Issued ${formatDate(currentInvoice.issuedAt)}`
             : undefined
         }
         snapPoints={['65%', '85%']}
         scrollable
         testID="vendor-invoice-detail-sheet"
       >
-        {selectedInvoice ? (
+        {currentInvoice ? (
           <View style={{ gap: 10, paddingBottom: 24 }}>
             <View style={styles.ledgerRow}>
               <Text
@@ -1017,10 +541,10 @@ function VendorPayoutsInner() {
                   { color: theme.colors.textPrimary },
                 ]}
               >
-                {selectedInvoice.vendorLegalName || 'Partner Account'}
+                {currentInvoice.vendorLegalName || 'Partner Account'}
               </Text>
             </View>
-            {selectedInvoice.vendorGstin ? (
+            {currentInvoice.vendorGstin ? (
               <View style={styles.ledgerRow}>
                 <Text
                   style={[
@@ -1036,7 +560,7 @@ function VendorPayoutsInner() {
                     { color: theme.colors.textPrimary },
                   ]}
                 >
-                  {selectedInvoice.vendorGstin}
+                  {currentInvoice.vendorGstin}
                 </Text>
               </View>
             ) : null}
@@ -1055,9 +579,9 @@ function VendorPayoutsInner() {
                   { color: theme.colors.textPrimary },
                 ]}
               >
-                {formatAmount(
-                  minorStringToMajor(selectedInvoice.grossBookingMinor),
-                  selectedInvoice.currency || currency,
+                {formatRecordedMinor(
+                  currentInvoice.grossBookingMinor,
+                  currentInvoice.currency,
                 )}
               </Text>
             </View>
@@ -1076,9 +600,9 @@ function VendorPayoutsInner() {
                   { color: theme.colors.textPrimary },
                 ]}
               >
-                {formatAmount(
-                  minorStringToMajor(selectedInvoice.commissionFeeMinor),
-                  selectedInvoice.currency || currency,
+                {formatRecordedMinor(
+                  currentInvoice.commissionFeeMinor,
+                  currentInvoice.currency,
                 )}
               </Text>
             </View>
@@ -1089,7 +613,7 @@ function VendorPayoutsInner() {
                   { color: theme.colors.textSecondary },
                 ]}
               >
-                GST ({(selectedInvoice.gstRateBps / 100).toFixed(2)}%)
+                GST ({(currentInvoice.gstRateBps / 100).toFixed(2)}%)
               </Text>
               <Text
                 style={[
@@ -1097,9 +621,9 @@ function VendorPayoutsInner() {
                   { color: theme.colors.textPrimary },
                 ]}
               >
-                {formatAmount(
-                  minorStringToMajor(selectedInvoice.gstAmountMinor),
-                  selectedInvoice.currency || currency,
+                {formatRecordedMinor(
+                  currentInvoice.gstAmountMinor,
+                  currentInvoice.currency,
                 )}
               </Text>
             </View>
@@ -1110,14 +634,14 @@ function VendorPayoutsInner() {
                   { color: theme.colors.textPrimary },
                 ]}
               >
-                Net Settlement Payout
+                Recorded net settlement
               </Text>
               <Text
                 style={[styles.ledgerAmount, { color: theme.colors.success }]}
               >
-                {formatAmount(
-                  minorStringToMajor(selectedInvoice.netPayoutMinor),
-                  selectedInvoice.currency || currency,
+                {formatRecordedMinor(
+                  currentInvoice.netPayoutMinor,
+                  currentInvoice.currency,
                 )}
               </Text>
             </View>

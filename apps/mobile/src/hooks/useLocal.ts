@@ -5,6 +5,7 @@ import {
   reviewCancellationReadback,
   type CancellationScope,
 } from '../utils/bookingCancellationReview';
+import { reviewVendorPayoutResponse } from '../utils/vendorPayoutReview';
 import { reviewOwnedPaymentStatus } from '../utils/ownedBookingPaymentStatus';
 import { redactUnprovisionedVoucher } from '../utils/unprovisionedVoucherPrivacy';
 import {
@@ -2601,31 +2602,67 @@ export function useStartTravelerConversation() {
   });
 }
 
+function useVendorFinancialScope() {
+  const epoch = useSyncExternalStore(
+    onSyncAccountChange,
+    getSessionEpoch,
+    getSessionEpoch,
+  );
+  const owner = getSyncAccountId();
+  const region = useRegionStore(s => s.regionCode);
+  return { owner, epoch, region };
+}
+function assertVendorFinancialScope(
+  scope: ReturnType<typeof useVendorFinancialScope>,
+) {
+  if (
+    !scope.owner ||
+    scope.owner !== getSyncAccountId() ||
+    scope.epoch !== getSessionEpoch() ||
+    scope.region !== useRegionStore.getState().regionCode
+  )
+    throw new Error('Vendor financial account changed.');
+}
 export function useVendorPayouts(enabled = true) {
-  return useQuery({
-    queryKey: ['local', 'vendor', 'payouts'],
+  const scope = useVendorFinancialScope();
+  const query = useQuery({
+    queryKey: [
+      'local',
+      'vendor',
+      'payouts',
+      scope.owner,
+      scope.epoch,
+      scope.region,
+    ],
     queryFn: async () => {
-      const res = await localVendorApi.getPayoutSettings();
-      return (res as any)?.data || res;
+      assertVendorFinancialScope(scope);
+      const response = await localVendorApi.getPayoutSettings();
+      assertVendorFinancialScope(scope);
+      if (
+        response?.success !== true ||
+        !reviewVendorPayoutResponse(response.data, scope.region)
+      )
+        throw new Error('Payout verification information unavailable.');
+      return response.data;
     },
-    enabled,
+    enabled: enabled && Boolean(scope.owner),
     staleTime: 30 * 1000,
   });
+  return {
+    ...query,
+    data: !scope.owner || query.isError ? undefined : query.data,
+  };
 }
 
+/** Read-only until current provider/financial review can authorize changes. */
 export function useUpdateVendorPayouts() {
-  const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (
-      payload: Parameters<typeof localVendorApi.updatePayoutSettings>[0],
-    ) => localVendorApi.updatePayoutSettings(payload),
-    onSuccess: (res: any) => {
-      if (res?.data) {
-        queryClient.setQueryData(['local', 'vendor', 'payouts'], res.data);
-      }
-      queryClient.invalidateQueries({
-        queryKey: ['local', 'vendor', 'payouts'],
-      });
+    mutationFn: async (
+      _payload: Parameters<typeof localVendorApi.updatePayoutSettings>[0],
+    ) => {
+      throw new Error(
+        'Payout account review required. Settings are read-only.',
+      );
     },
   });
 }
@@ -2930,34 +2967,39 @@ export function useVendorWallet() {
 }
 
 export function useVendorLedger(page = 1, limit = 25) {
-  return useQuery({
-    queryKey: queryKeys.local.vendorLedger(page),
+  const scope = useVendorFinancialScope();
+  const query = useQuery({
+    queryKey: [
+      ...queryKeys.local.vendorLedger(page),
+      limit,
+      scope.owner,
+      scope.epoch,
+      scope.region,
+    ],
     queryFn: async () => {
-      const res = await localVendorApi.getLedger(page, limit);
-      return (
-        (res as any)?.data || {
-          items: [],
-          pagination: { page, limit, total: 0, totalPages: 1 },
-        }
-      );
+      assertVendorFinancialScope(scope);
+      const response = await localVendorApi.getLedger(page, limit);
+      assertVendorFinancialScope(scope);
+      if (response?.success !== true || !Array.isArray(response.data?.items))
+        throw new Error('Recorded ledger unavailable.');
+      return response.data;
     },
+    enabled: Boolean(scope.owner),
     staleTime: 20 * 1000,
   });
+  return {
+    ...query,
+    data: !scope.owner || query.isError ? undefined : query.data,
+  };
 }
 
+/** No available-funds or provider proof exists in the current contract. */
 export function useCreateVendorPayoutBatch() {
-  const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (amountMinor?: string | number) =>
-      localVendorApi.createPayoutBatch(amountMinor),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.local.vendorWallet });
-      queryClient.invalidateQueries({
-        queryKey: ['local', 'vendor', 'ledger'],
-      });
-      queryClient.invalidateQueries({
-        queryKey: ['local', 'vendor', 'payouts'],
-      });
+    mutationFn: async (_amountMinor?: string | number) => {
+      throw new Error(
+        'Payout operations unavailable. Provider review required.',
+      );
     },
   });
 }
@@ -3171,16 +3213,29 @@ export function useRemoveBusinessMember(businessId: string) {
 }
 
 export function useVendorInvoices(enabled = true) {
-  return useQuery({
-    queryKey: queryKeys.local.vendorInvoices,
+  const scope = useVendorFinancialScope();
+  const query = useQuery({
+    queryKey: [
+      ...queryKeys.local.vendorInvoices,
+      scope.owner,
+      scope.epoch,
+      scope.region,
+    ],
     queryFn: async () => {
-      const res = await localVendorApi.getInvoices();
-      const raw = (res as any)?.data;
-      return Array.isArray(raw) ? raw : [];
+      assertVendorFinancialScope(scope);
+      const response = await localVendorApi.getInvoices();
+      assertVendorFinancialScope(scope);
+      if (response?.success !== true || !Array.isArray(response.data))
+        throw new Error('Recorded invoices unavailable.');
+      return response.data;
     },
-    enabled,
+    enabled: enabled && Boolean(scope.owner),
     staleTime: 30 * 1000,
   });
+  return {
+    ...query,
+    data: !scope.owner || query.isError ? undefined : query.data,
+  };
 }
 
 export function useVendorSupportTickets(

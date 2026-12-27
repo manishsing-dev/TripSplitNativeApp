@@ -18,7 +18,6 @@ import {
   useVendorOrganization,
   useVendorPayouts,
   useVendorSession,
-  useVendorWallet,
 } from '../../../hooks/useLocal';
 import { classifyVendorInboxBookings } from '../../../utils/bookingHelpers';
 import { VendorHomeCockpit } from '../../../components/vendor/VendorHomeCockpit';
@@ -70,7 +69,6 @@ export default function BusinessHomeTabScreen() {
   } = useVendorBusinessesSummary({ page: 1, limit: 20, enabled: hasVendor });
 
   const { data: organization, refetch: refetchOrg } = useVendorOrganization();
-  const { data: walletSummary, refetch: refetchWallet } = useVendorWallet();
   const { data: payoutsData, refetch: refetchPayouts } =
     useVendorPayouts(hasVendor);
   const { data: rawBookings = [], refetch: refetchBookings } =
@@ -94,7 +92,6 @@ export default function BusinessHomeTabScreen() {
       refetchDashboard();
       refetchBusinesses();
       refetchOrg();
-      refetchWallet();
       refetchPayouts();
       refetchBookings();
     }
@@ -230,7 +227,6 @@ export default function BusinessHomeTabScreen() {
               organization={organization}
               businesses={businesses}
               dashboardStats={dashboard}
-              walletSummary={walletSummary}
               payoutsData={payoutsData}
               pendingBookings={pendingBookings}
               onAddBusiness={() =>

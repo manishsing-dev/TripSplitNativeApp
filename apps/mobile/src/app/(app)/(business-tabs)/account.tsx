@@ -11,7 +11,6 @@ import {
   useVendorPayouts,
   useVendorSession,
 } from '../../../hooks/useLocal';
-import { useVendorWallet } from '../../../hooks/useLocal';
 import { tabularNumbersStyle } from '@tripsplit/design-system';
 import { Text, TouchableOpacity } from 'react-native';
 import { BusinessShellHeader } from '../../../components/navigation/BusinessShellHeader';
@@ -21,7 +20,11 @@ import { RegionSwitcherModal } from '../../../components/local/RegionSwitcherMod
 import { VendorProfileCard } from '../vendor/components/VendorProfileCard';
 import { Card, ChecklistRow, SectionHeader } from '../../../components/ui';
 import { showConfirmDialog } from '../../../utils/dialog';
-import { formatAmount } from '../../../utils/formatters';
+import {
+  vendorRecordedWallet,
+  vendorReservationValues,
+  reviewVendorPayoutResponse,
+} from '../../../utils/vendorPayoutReview';
 
 export default function BusinessAccountTabScreen() {
   const theme = useTheme();
@@ -34,51 +37,24 @@ export default function BusinessAccountTabScreen() {
   const { data: sessionData, refetch: refetchSession } = useVendorSession();
   const { data: payoutsData } = useVendorPayouts();
   const { data: orgData } = useVendorOrganization();
-  const { data: walletSummary } = useVendorWallet();
   const [showRegionModal, setShowRegionModal] = useState(false);
   const activeRegionCode = useRegionStore(s => s.regionCode);
   const regionMeta = getRegionMeta(activeRegionCode);
   const profile = sessionData?.vendor;
-  const payoutAccount = payoutsData?.payoutAccount;
-  const payoutSummary = payoutsData?.summary;
-
-  const safeWalletMajor = (raw?: string | number | null) => {
-    try {
-      return (
-        Number(
-          BigInt(
-            raw === null || raw === undefined || raw === ''
-              ? '0'
-              : String(raw).split('.')[0] || '0',
-          ),
-        ) / 100
-      );
-    } catch {
-      return Number(raw || 0) / 100;
-    }
-  };
-  const walletAvailableAmount = safeWalletMajor(
-    walletSummary?.walletBalanceMinor ??
-      payoutSummary?.walletBalanceMinor ??
-      payoutSummary?.completedEarningsMinor,
+  const proof = reviewVendorPayoutResponse(payoutsData, activeRegionCode);
+  const payoutAccount = proof ? payoutsData?.payoutAccount : null;
+  const walletAvailableAmount = vendorRecordedWallet(
+    proof ? payoutsData : null,
+    'walletBalanceMinor',
   );
-  const walletEscrowAmount = safeWalletMajor(
-    walletSummary?.pendingEscrowMinor ??
-      payoutSummary?.pendingEscrowMinor ??
-      payoutSummary?.upcomingConfirmedMinor,
+  const walletEscrowAmount = vendorRecordedWallet(
+    proof ? payoutsData : null,
+    'pendingEscrowMinor',
   );
-
-  const payoutSubtitle = payoutAccount?.upiId
-    ? `UPI: ${payoutAccount.upiId} · ${payoutAccount.payoutSchedule}`
-    : payoutAccount?.stripeConnectedAccountId
-      ? `Stripe ${payoutAccount.stripeConnectedAccountId} · ${payoutAccount.payoutCurrency || 'USD'}`
-      : payoutAccount?.accountNumberLast4
-        ? `Bank ****${payoutAccount.accountNumberLast4} · ${payoutAccount.payoutSchedule}`
-        : 'Configure bank, UPI, Razorpay Route & Stripe payouts';
-
-  const earningsSubtitle = payoutSummary
-    ? `${formatAmount(Math.round((payoutSummary.completedEarningsMinor ?? 0) / 100), payoutSummary.currency || regionMeta.currency)} completed · ${formatAmount(Math.round((payoutSummary.upcomingConfirmedMinor ?? 0) / 100), payoutSummary.currency || regionMeta.currency)} upcoming`
-    : 'View booking earnings and wallet ledger';
+  const payoutSubtitle = payoutAccount?.accountNumberLast4
+    ? `Bank ••••${payoutAccount.accountNumberLast4} · review required`
+    : 'Payout operations unavailable · provider review required';
+  const earningsSubtitle = `${vendorReservationValues(proof ? payoutsData : null, 'completed')} completed · ${vendorReservationValues(proof ? payoutsData : null, 'upcoming')} upcoming · recorded prices`;
 
   const handleToggleAppearance = () => {
     setMode(theme.isDark ? 'light' : 'dark');
@@ -164,7 +140,7 @@ export default function BusinessAccountTabScreen() {
                   { color: theme.colors.textSecondary },
                 ]}
               >
-                Available Payout
+                Recorded Wallet
               </Text>
               <Text
                 style={[
@@ -173,10 +149,7 @@ export default function BusinessAccountTabScreen() {
                   { color: theme.colors.success },
                 ]}
               >
-                {formatAmount(
-                  walletAvailableAmount,
-                  payoutSummary?.currency || regionMeta.currency,
-                )}
+                {walletAvailableAmount}
               </Text>
             </View>
 
@@ -195,7 +168,7 @@ export default function BusinessAccountTabScreen() {
                   { color: theme.colors.textSecondary },
                 ]}
               >
-                Escrow Held
+                Recorded Escrow
               </Text>
               <Text
                 style={[
@@ -204,10 +177,7 @@ export default function BusinessAccountTabScreen() {
                   { color: theme.colors.warning },
                 ]}
               >
-                {formatAmount(
-                  walletEscrowAmount,
-                  payoutSummary?.currency || regionMeta.currency,
-                )}
+                {walletEscrowAmount}
               </Text>
             </View>
           </View>

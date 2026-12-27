@@ -875,6 +875,38 @@ describe('Phase 5 Editorial UI, Offline Vault & Vendor Controls', () => {
           isVerified: true,
           recentPayoutBatches: [],
         }}
+        payoutsData={{
+          vendorAccountId: 'va-1',
+          regionCode: 'IN',
+          payoutAccount: {
+            id: 'payout-fixture',
+            vendorAccountId: 'va-1',
+            payoutCurrency: 'INR',
+            payoutSchedule: 'weekly',
+            isVerified: false,
+          },
+          summary: {
+            currency: 'INR',
+            walletBalanceMinor: '1250000',
+            pendingEscrowMinor: '450000',
+            balanceEvidence: 'recorded_ledger_only',
+            providerVerificationStatus: 'review_required',
+            financialOperationsStatus: 'review_required',
+            reservationValueBasis:
+              'recorded_reservation_prices_not_verified_payment',
+            reservationValuesByCurrency: {
+              completed: [],
+              upcoming: [],
+              month: [],
+            },
+            completedEarningsMinor: null,
+            upcomingConfirmedMinor: null,
+            monthEarningsMinor: null,
+            completedCount: 0,
+            upcomingCount: 0,
+          },
+          recentSettlements: [],
+        }}
         pendingBookings={[
           {
             id: 'bk-p1',
