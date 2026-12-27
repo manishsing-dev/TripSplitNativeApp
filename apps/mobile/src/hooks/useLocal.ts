@@ -1336,11 +1336,22 @@ export function useVendorOffers(businessId?: string, enabled = true) {
       if (!businessId) return [];
       const res = await localVendorApi.getOffers(businessId);
       const raw = res as any;
-      if (Array.isArray(raw)) return raw;
-      if (Array.isArray(raw?.offers)) return raw.offers;
-      if (Array.isArray(raw?.data)) return raw.data;
-      if (Array.isArray(raw?.data?.offers)) return raw.data.offers;
-      return [];
+      if (raw?.success === false) throw new Error('Offer list unavailable.');
+      const rows = Array.isArray(raw)
+        ? raw
+        : Array.isArray(raw?.offers)
+          ? raw.offers
+          : Array.isArray(raw?.data)
+            ? raw.data
+            : Array.isArray(raw?.data?.offers)
+              ? raw.data.offers
+              : null;
+      if (
+        !rows ||
+        rows.some((row: any) => !row?.id || row.businessId !== businessId)
+      )
+        throw new Error('Offer list unavailable.');
+      return rows as BusinessOffer[];
     },
     enabled: Boolean(businessId) && enabled,
   });

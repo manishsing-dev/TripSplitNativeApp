@@ -275,6 +275,11 @@ function VendorBusinessManageInner() {
             {c.activeTab === 'OFFERS' && (
               <OffersTab
                 offers={c.offers}
+                isLoading={c.offersLoading || c.offersFetching}
+                unavailable={c.offersError}
+                onRetry={() => {
+                  c.refetchOffers();
+                }}
                 onAddOffer={() => c.setIsAddOfferModalOpen(true)}
                 onToggleStatus={c.handleToggleOfferStatus}
                 onDeleteOffer={c.handleDeleteOffer}

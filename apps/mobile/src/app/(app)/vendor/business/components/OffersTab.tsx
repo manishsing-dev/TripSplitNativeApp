@@ -12,19 +12,30 @@ import AppIcon from '../../../../../components/common/AppIcon';
 import { Badge } from '../../../../../components/ui/Badge';
 import { EmptyState } from '../../../../../components/ui/EmptyState';
 import { BusinessOffer } from '../../../../../types/local.types';
+import {
+  offerDisplayState,
+  offerDateLabel,
+  type OfferDisplayState,
+} from '../../../../../utils/vendorOffer';
 import { haptics } from '../../../../../utils/haptics';
 
 interface OffersTabProps {
   offers: BusinessOffer[];
+  isLoading?: boolean;
+  unavailable?: boolean;
+  onRetry?: () => void;
   onAddOffer: () => void;
   onToggleStatus: (offerId: string, currentStatus: string) => void;
   onDeleteOffer: (offerId: string) => void;
 }
 
-type OfferStatusFilter = 'ALL' | 'ACTIVE' | 'INACTIVE';
+type OfferStatusFilter = 'ALL' | OfferDisplayState;
 
 export function OffersTab({
   offers,
+  isLoading = false,
+  unavailable = false,
+  onRetry,
   onAddOffer,
   onToggleStatus,
   onDeleteOffer,
@@ -40,27 +51,42 @@ export function OffersTab({
     return [];
   }, [offers]);
 
-  const counts = useMemo(() => {
-    return {
-      all: safeOffers.length,
-      active: safeOffers.filter(
-        o => String(o?.status || '').toLowerCase() === 'active',
-      ).length,
-      inactive: safeOffers.filter(
-        o => String(o?.status || '').toLowerCase() !== 'active',
-      ).length,
-    };
-  }, [safeOffers]);
+  const now = Date.now();
+  const counts = {
+    ALL: safeOffers.length,
+    ACTIVE: safeOffers.filter(o => offerDisplayState(o, now) === 'ACTIVE')
+      .length,
+    PAUSED: safeOffers.filter(o => offerDisplayState(o, now) === 'PAUSED')
+      .length,
+    SCHEDULED: safeOffers.filter(o => offerDisplayState(o, now) === 'SCHEDULED')
+      .length,
+    EXPIRED: safeOffers.filter(o => offerDisplayState(o, now) === 'EXPIRED')
+      .length,
+    UNKNOWN: safeOffers.filter(o => offerDisplayState(o, now) === 'UNKNOWN')
+      .length,
+  };
+  const filteredOffers = safeOffers.filter(
+    o => filter === 'ALL' || offerDisplayState(o, now) === filter,
+  );
 
-  const filteredOffers = useMemo(() => {
-    return safeOffers.filter(o => {
-      const isAct = String(o?.status || '').toLowerCase() === 'active';
-      if (filter === 'ALL') return true;
-      if (filter === 'ACTIVE') return isAct;
-      if (filter === 'INACTIVE') return !isAct;
-      return true;
-    });
-  }, [safeOffers, filter]);
+  if (unavailable)
+    return (
+      <EmptyState
+        icon="alert-circle"
+        title="Offers unavailable"
+        description="The offer list could not be verified. Retry before editing offers."
+        actionLabel="Retry"
+        onAction={onRetry}
+      />
+    );
+  if (isLoading)
+    return (
+      <EmptyState
+        icon="clock"
+        title="Loading offers"
+        description="Checking current promotions…"
+      />
+    );
 
   return (
     <View style={styles.container}>
@@ -101,55 +127,56 @@ export function OffersTab({
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.filterStrip}
         >
-          {[
-            { key: 'ALL' as const, label: 'All', count: counts.all },
-            {
-              key: 'ACTIVE' as const,
-              label: 'Active Deals',
-              count: counts.active,
-            },
-            {
-              key: 'INACTIVE' as const,
-              label: 'Paused / Inactive',
-              count: counts.inactive,
-            },
-          ].map(tab => {
-            const isSelected = filter === tab.key;
-            return (
-              <TouchableOpacity
-                key={tab.key}
-                activeOpacity={0.8}
-                onPress={() => {
-                  haptics.selection();
-                  setFilter(tab.key);
-                }}
-                style={[
-                  styles.filterTab,
-                  {
-                    backgroundColor: isSelected
-                      ? theme.colors.primary
-                      : theme.colors.surface,
-                    borderColor: isSelected
-                      ? theme.colors.primary
-                      : theme.colors.borderLight,
-                  },
-                ]}
-              >
-                <Text
+          {(
+            [
+              { key: 'ALL', label: 'All' },
+              { key: 'ACTIVE', label: 'Active' },
+              { key: 'SCHEDULED', label: 'Scheduled' },
+              { key: 'PAUSED', label: 'Paused' },
+              { key: 'EXPIRED', label: 'Expired' },
+              { key: 'UNKNOWN', label: 'Needs review' },
+            ] as const
+          )
+            .filter(tab => tab.key !== 'UNKNOWN' || counts.UNKNOWN > 0)
+            .map(tab => {
+              const isSelected = filter === tab.key;
+              return (
+                <TouchableOpacity
+                  key={tab.key}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: isSelected }}
+                  activeOpacity={0.8}
+                  onPress={() => {
+                    haptics.selection();
+                    setFilter(tab.key);
+                  }}
                   style={[
-                    styles.filterTabText,
+                    styles.filterTab,
                     {
-                      color: isSelected
-                        ? theme.colors.textInverse
-                        : theme.colors.textPrimary,
+                      backgroundColor: isSelected
+                        ? theme.colors.primary
+                        : theme.colors.surface,
+                      borderColor: isSelected
+                        ? theme.colors.primary
+                        : theme.colors.borderLight,
                     },
                   ]}
                 >
-                  {tab.label} ({tab.count})
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
+                  <Text
+                    style={[
+                      styles.filterTabText,
+                      {
+                        color: isSelected
+                          ? theme.colors.textInverse
+                          : theme.colors.textPrimary,
+                      },
+                    ]}
+                  >
+                    {tab.label} ({counts[tab.key]})
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
         </ScrollView>
       )}
 
@@ -184,8 +211,10 @@ export function OffersTab({
         />
       ) : (
         filteredOffers.map(offer => {
-          const isActive =
-            String(offer.status || '').toLowerCase() === 'active';
+          const state = offerDisplayState(offer, now);
+          const isActive = state === 'ACTIVE';
+          const isEnabled = offer.status === 'active';
+          const canToggle = state !== 'UNKNOWN' && state !== 'EXPIRED';
           return (
             <View
               key={offer.id}
@@ -206,7 +235,7 @@ export function OffersTab({
                     variant={isActive ? 'warning' : 'neutral'}
                   />
                   <Badge
-                    label={isActive ? 'LIVE' : 'PAUSED'}
+                    label={state === 'UNKNOWN' ? 'NEEDS REVIEW' : state}
                     variant={isActive ? 'verified' : 'neutral'}
                   />
                 </View>
@@ -216,6 +245,8 @@ export function OffersTab({
                     haptics.light();
                     onDeleteOffer(offer.id);
                   }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Delete offer ${offer.title}`}
                   style={styles.deleteBtn}
                 >
                   <AppIcon
@@ -250,31 +281,40 @@ export function OffersTab({
                     { color: theme.colors.textTertiary },
                   ]}
                 >
-                  Valid until: {offer.endAt?.split('T')[0] || 'Ongoing'}
+                  {offer.startAt
+                    ? `Starts: ${offerDateLabel(offer.startAt)}\n`
+                    : ''}
+                  {offer.endAt
+                    ? `Ends: ${offerDateLabel(offer.endAt)}`
+                    : 'No end date'}
                 </Text>
 
-                <TouchableOpacity
-                  onPress={() => {
-                    haptics.selection();
-                    onToggleStatus(offer.id, offer.status);
-                  }}
-                  style={[
-                    styles.toggleBtn,
-                    {
-                      backgroundColor: theme.colors.primaryBg,
-                      borderColor: theme.colors.borderLight,
-                    },
-                  ]}
-                >
-                  <Text
+                {canToggle && (
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel={`${isEnabled ? 'Pause' : 'Activate'} offer ${offer.title}`}
+                    onPress={() => {
+                      haptics.selection();
+                      onToggleStatus(offer.id, offer.status);
+                    }}
                     style={[
-                      styles.toggleBtnText,
-                      { color: theme.colors.textPrimary },
+                      styles.toggleBtn,
+                      {
+                        backgroundColor: theme.colors.primaryBg,
+                        borderColor: theme.colors.borderLight,
+                      },
                     ]}
                   >
-                    {isActive ? 'Pause Deal' : 'Activate Deal'}
-                  </Text>
-                </TouchableOpacity>
+                    <Text
+                      style={[
+                        styles.toggleBtnText,
+                        { color: theme.colors.textPrimary },
+                      ]}
+                    >
+                      {isEnabled ? 'Pause Deal' : 'Activate Deal'}
+                    </Text>
+                  </TouchableOpacity>
+                )}
               </View>
             </View>
           );
@@ -369,6 +409,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
     marginTop: 12,
     paddingTop: 10,
     borderTopWidth: 1,

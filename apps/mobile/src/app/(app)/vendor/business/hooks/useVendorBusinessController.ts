@@ -1,4 +1,8 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import {
+  validateOfferForm,
+  offerDisplayState,
+} from '../../../../../utils/vendorOffer';
 import { explicitInventory } from '../../../../../utils/vendorServiceCatalog';
 import * as ImagePicker from 'expo-image-picker';
 import { appAlert, showConfirmDialog } from '../../../../../utils/dialog';
@@ -100,10 +104,13 @@ export function useVendorBusinessController(id?: string) {
     id,
     needMedia,
   );
-  const { data: rawOffers = [], refetch: refetchOffers } = useVendorOffers(
-    id,
-    needOffers,
-  );
+  const {
+    data: rawOffers = [],
+    refetch: refetchOffers,
+    isLoading: offersLoading,
+    isFetching: offersFetching,
+    isError: offersError,
+  } = useVendorOffers(id, needOffers);
   const { data: rawReviews = [], refetch: refetchReviews } = useVendorReviews(
     id,
     needReviews,
@@ -693,7 +700,28 @@ export function useVendorBusinessController(id?: string) {
   };
 
   // ── Offers State & Handlers ──
-  const [isAddOfferModalOpen, setIsAddOfferModalOpen] = useState(false);
+  const [isAddOfferModalOpen, setOfferModalOpen] = useState(false);
+  const offerOpened = useRef<{ id?: string; epoch: number } | null>(null);
+  const offerSubmitting = useRef(false);
+  const offerActionPending = useRef(new Set<string>());
+  const setIsAddOfferModalOpen = (open: boolean) => {
+    if (offerSubmitting.current) return;
+    if (open) {
+      const epoch = getSessionEpoch();
+      if (
+        offerOpened.current &&
+        (offerOpened.current.id !== id || offerOpened.current.epoch !== epoch)
+      ) {
+        setOfferTitle('');
+        setOfferDiscountType('PERCENTAGE');
+        setOfferDiscountValue('');
+        setOfferTerms('');
+        setOfferValidityDays(30);
+      }
+      offerOpened.current = { id, epoch };
+    }
+    setOfferModalOpen(open);
+  };
   const [offerTitle, setOfferTitle] = useState('');
   const [offerDiscountType, setOfferDiscountType] = useState<
     'PERCENTAGE' | 'FIXED' | 'SPECIAL'
@@ -704,17 +732,22 @@ export function useVendorBusinessController(id?: string) {
   const [isSubmittingOffer, setIsSubmittingOffer] = useState(false);
 
   const handleCreateOffer = async () => {
-    if (!offerTitle.trim()) {
-      appAlert('Validation Error', 'Offer title is required.');
+    const check = validateOfferForm(
+      offerTitle,
+      offerDiscountType,
+      offerDiscountValue,
+    );
+    if (
+      !check.valid ||
+      !id ||
+      !getSyncAccountId() ||
+      offerSubmitting.current ||
+      offerOpened.current?.id !== id ||
+      offerOpened.current.epoch !== getSessionEpoch()
+    )
       return;
-    }
-    const valNum = parseFloat(offerDiscountValue);
-    if (offerDiscountType !== 'SPECIAL' && (isNaN(valNum) || valNum <= 0)) {
-      appAlert('Validation Error', 'Please enter a valid discount value.');
-      return;
-    }
-    if (!id) return;
-
+    const epoch = getSessionEpoch();
+    offerSubmitting.current = true;
     try {
       setIsSubmittingOffer(true);
       const validUntil = offerValidityDays
@@ -723,12 +756,12 @@ export function useVendorBusinessController(id?: string) {
           ).toISOString()
         : undefined;
 
-      await createOfferMutation.mutateAsync({
+      const saved = await createOfferMutation.mutateAsync({
         businessId: id,
         data: {
           title: offerTitle.trim(),
           discountType: offerDiscountType,
-          discountValue: isNaN(valNum) ? 0 : valNum,
+          discountValue: check.amount,
           description: offerTerms.trim() || undefined,
           terms: offerTerms.trim() || undefined,
           redemptionInstructions: offerTerms.trim() || undefined,
@@ -736,7 +769,16 @@ export function useVendorBusinessController(id?: string) {
         },
       });
 
-      setIsAddOfferModalOpen(false);
+      if (epoch !== getSessionEpoch()) return;
+      if (!saved?.success || !saved.data?.id || saved.data.businessId !== id) {
+        refetchOffers();
+        appAlert(
+          'Save not verified',
+          'Refresh your offers before submitting again.',
+        );
+        return;
+      }
+      setOfferModalOpen(false);
       setOfferTitle('');
       setOfferDiscountType('PERCENTAGE');
       setOfferDiscountValue('');
@@ -744,12 +786,14 @@ export function useVendorBusinessController(id?: string) {
       setOfferValidityDays(30);
       refetchOffers();
       appAlert(
-        'Offer Published',
-        'Your promotional deal is now active and visible to travelers!',
+        'Offer Saved',
+        'The offer was saved. Check its listing status before sharing it with travelers.',
       );
     } catch (err: any) {
-      appAlert('Error', err.message || 'Failed to create offer.');
+      if (epoch === getSessionEpoch())
+        appAlert('Error', err.message || 'Failed to create offer.');
     } finally {
+      offerSubmitting.current = false;
       setIsSubmittingOffer(false);
     }
   };
@@ -758,21 +802,65 @@ export function useVendorBusinessController(id?: string) {
     offerId: string,
     currentStatus: string,
   ) => {
-    if (!id) return;
+    if (
+      !id ||
+      !getSyncAccountId() ||
+      offerActionPending.current.has(offerId) ||
+      offersError ||
+      offersFetching
+    )
+      return;
+    const currentOffer = offers.find(
+      o => o.id === offerId && o.businessId === id,
+    );
+    if (
+      !currentOffer ||
+      currentOffer.status !== currentStatus ||
+      ['EXPIRED', 'UNKNOWN'].includes(
+        offerDisplayState(currentOffer, Date.now()),
+      )
+    )
+      return;
     const nextStatus = currentStatus === 'active' ? 'inactive' : 'active';
+    const epoch = getSessionEpoch();
+    offerActionPending.current.add(offerId);
     try {
-      await updateOfferStatusMutation.mutateAsync({
+      const saved = await updateOfferStatusMutation.mutateAsync({
         offerId,
         status: nextStatus,
         businessId: id,
       });
+      if (epoch !== getSessionEpoch()) return;
       refetchOffers();
+      if (
+        !saved?.success ||
+        saved.data?.id !== offerId ||
+        saved.data.businessId !== id ||
+        saved.data.status !== nextStatus
+      )
+        appAlert(
+          'Change not verified',
+          'Refresh your offers before trying again.',
+        );
     } catch (err: any) {
-      appAlert('Error', err.message || 'Failed to update offer status.');
+      if (epoch === getSessionEpoch())
+        appAlert('Error', err.message || 'Failed to update offer status.');
+    } finally {
+      offerActionPending.current.delete(offerId);
     }
   };
 
   const handleDeleteOffer = (offerId: string) => {
+    if (
+      !id ||
+      !getSyncAccountId() ||
+      offersError ||
+      offersFetching ||
+      offerActionPending.current.has(offerId) ||
+      !offers.some(o => o.id === offerId && o.businessId === id)
+    )
+      return;
+    const epoch = getSessionEpoch();
     showConfirmDialog({
       title: 'Delete Offer',
       message: 'Are you sure you want to remove this offer deal?',
@@ -780,15 +868,30 @@ export function useVendorBusinessController(id?: string) {
       confirmLabel: 'Delete',
       destructive: true,
       onConfirm: async () => {
-        if (!id) return;
+        if (
+          !getSyncAccountId() ||
+          getSessionEpoch() !== epoch ||
+          offerActionPending.current.has(offerId)
+        )
+          return;
+        offerActionPending.current.add(offerId);
         try {
-          await deleteOfferMutation.mutateAsync({
+          const deleted = await deleteOfferMutation.mutateAsync({
             offerId,
             businessId: id,
           });
+          if (epoch !== getSessionEpoch()) return;
           refetchOffers();
+          if (!deleted?.success)
+            appAlert(
+              'Removal not verified',
+              'Refresh your offers before trying again.',
+            );
         } catch (err: any) {
-          appAlert('Error', err.message || 'Failed to delete offer.');
+          if (epoch === getSessionEpoch())
+            appAlert('Error', err.message || 'Failed to delete offer.');
+        } finally {
+          offerActionPending.current.delete(offerId);
         }
       },
     });
@@ -1040,6 +1143,10 @@ export function useVendorBusinessController(id?: string) {
     refetchChecklist,
     services,
     offers,
+    offersLoading,
+    offersFetching,
+    offersError,
+    refetchOffers,
     media,
     reviews,
     bookingRequests,

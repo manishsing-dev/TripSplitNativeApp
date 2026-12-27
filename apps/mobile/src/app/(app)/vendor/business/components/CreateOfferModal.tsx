@@ -9,6 +9,7 @@ import {
 import { useTheme } from '../../../../../providers/ThemeProvider';
 import { BottomSheet } from '../../../../../components/ui/BottomSheet';
 import { Typography } from '../../../../../components/ui/Typography';
+import { validateOfferForm } from '../../../../../utils/vendorOffer';
 import { Button } from '../../../../../components/ui/Button';
 
 export interface CreateOfferModalProps {
@@ -45,6 +46,7 @@ export const CreateOfferModal: React.FC<CreateOfferModalProps> = ({
   loading,
 }) => {
   const theme = useTheme();
+  const validation = validateOfferForm(title, discountType, discountValue);
 
   return (
     <BottomSheet
@@ -75,10 +77,21 @@ export const CreateOfferModal: React.FC<CreateOfferModalProps> = ({
           ]}
           placeholder="e.g. 20% Off Weekend Special, Free Breakfast Deal"
           placeholderTextColor={theme.colors.textTertiary}
+          accessibilityLabel="Offer title"
+          editable={!loading}
           value={title}
           onChangeText={setTitle}
         />
 
+        {validation.titleError && (
+          <Typography
+            variant="caption"
+            style={{ color: theme.colors.danger }}
+            accessibilityLiveRegion="polite"
+          >
+            {validation.titleError}
+          </Typography>
+        )}
         {/* Discount Type Selector */}
         <Typography
           variant="caption"
@@ -94,7 +107,7 @@ export const CreateOfferModal: React.FC<CreateOfferModalProps> = ({
           {(
             [
               { key: 'PERCENTAGE', label: '% Percentage Off' },
-              { key: 'FIXED', label: '₹ Flat Amount Off' },
+              { key: 'FIXED', label: 'Fixed Amount Off' },
               { key: 'SPECIAL', label: '🎁 Special Perk / Freebie' },
             ] as const
           ).map(t => {
@@ -102,6 +115,9 @@ export const CreateOfferModal: React.FC<CreateOfferModalProps> = ({
             return (
               <TouchableOpacity
                 key={t.key}
+                accessibilityRole="button"
+                accessibilityState={{ selected: isSelected, disabled: loading }}
+                disabled={loading}
                 onPress={() => setDiscountType(t.key)}
                 style={[
                   styles.modalChip,
@@ -141,7 +157,7 @@ export const CreateOfferModal: React.FC<CreateOfferModalProps> = ({
             >
               {discountType === 'PERCENTAGE'
                 ? 'DISCOUNT PERCENTAGE (%) *'
-                : 'DISCOUNT AMOUNT (₹) *'}
+                : 'FIXED DISCOUNT AMOUNT *'}
             </Typography>
             <TextInput
               style={[
@@ -156,10 +172,30 @@ export const CreateOfferModal: React.FC<CreateOfferModalProps> = ({
                 discountType === 'PERCENTAGE' ? 'e.g. 20' : 'e.g. 500'
               }
               placeholderTextColor={theme.colors.textTertiary}
+              accessibilityLabel="Discount value"
+              editable={!loading}
               value={discountValue}
               onChangeText={setDiscountValue}
-              keyboardType="numeric"
+              keyboardType="decimal-pad"
             />
+            {validation.valueError && (
+              <Typography
+                variant="caption"
+                style={{ color: theme.colors.danger }}
+                accessibilityLiveRegion="polite"
+              >
+                {validation.valueError}
+              </Typography>
+            )}
+            {discountType === 'FIXED' && (
+              <Typography
+                variant="caption"
+                style={{ color: theme.colors.textSecondary }}
+              >
+                The current offer API does not specify the currency. Confirm the
+                amount and currency in your redemption terms.
+              </Typography>
+            )}
           </View>
         )}
 
@@ -186,6 +222,9 @@ export const CreateOfferModal: React.FC<CreateOfferModalProps> = ({
             return (
               <TouchableOpacity
                 key={v.label}
+                accessibilityRole="button"
+                accessibilityState={{ selected: isSelected, disabled: loading }}
+                disabled={loading}
                 onPress={() => setValidityDays(v.days)}
                 style={[
                   styles.modalChip,
@@ -239,6 +278,8 @@ export const CreateOfferModal: React.FC<CreateOfferModalProps> = ({
           ]}
           placeholder="e.g. Valid on stays of 2+ nights. Show offer voucher upon arrival."
           placeholderTextColor={theme.colors.textTertiary}
+          accessibilityLabel="Terms and redemption details"
+          editable={!loading}
           value={terms}
           onChangeText={setTerms}
           multiline
@@ -258,14 +299,16 @@ export const CreateOfferModal: React.FC<CreateOfferModalProps> = ({
             variant="secondary"
             size="md"
             onPress={onClose}
+            disabled={loading}
             style={{ flex: 1 }}
           />
           <Button
-            title={loading ? 'Publishing...' : 'Publish Offer'}
+            title={loading ? 'Saving...' : 'Save Offer'}
             variant="primary"
             size="md"
             onPress={onSubmit}
             loading={loading}
+            disabled={!validation.valid}
             style={{ flex: 1 }}
           />
         </View>
