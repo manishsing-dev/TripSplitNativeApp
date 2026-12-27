@@ -7,18 +7,15 @@ import {
   Pressable,
   Platform,
   ActivityIndicator,
-  Linking,
 } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../providers/ThemeProvider';
 import AppIcon from '../../components/common/AppIcon';
-import { BottomSheet } from '../../components/ui/BottomSheet';
 import { GlassCard } from '../../components/ui/GlassCard';
 import { GlobalBackground } from '../../components/ui/GlobalBackground';
 import { useEntitlements, usePublicPlans } from '../../hooks/useEntitlements';
 import { subscriptionApi } from '../../services/api/subscription.api';
-import { IPlan } from '../../types/subscription.types';
 import { appAlert, showConfirmDialog } from '../../utils/dialog';
 import { haptics } from '../../utils/haptics';
 import { showToast } from '../../utils/toast';
@@ -37,9 +34,6 @@ export default function PlansScreen() {
   const [billingCycle, setBillingCycle] = useState<'month' | 'year'>('month');
   const [currency, setCurrency] = useState<'INR' | 'USD'>('INR');
 
-  // Checkout Modal State
-  const [checkoutPlan, setCheckoutPlan] = useState<IPlan | null>(null);
-  const [isProcessingCheckout, setIsProcessingCheckout] = useState(false);
   const [isCanceling, setIsCanceling] = useState(false);
 
   // Format limit helper
@@ -61,83 +55,6 @@ export default function PlansScreen() {
       });
     } catch {
       return dateStr;
-    }
-  };
-
-  // Open checkout review sheet
-  const handleOpenCheckout = (plan: IPlan) => {
-    if (plan.key === currentPlanKey) {
-      appAlert('Current Plan', `You are already enjoying the ${plan.name}.`);
-      return;
-    }
-    haptics.selection();
-    setCheckoutPlan(plan);
-  };
-
-  // Process checkout confirmation
-  const handleConfirmCheckout = async () => {
-    if (!checkoutPlan) return;
-
-    haptics.medium();
-    setIsProcessingCheckout(true);
-
-    try {
-      // 1. Request official checkout session from backend
-      const res = await subscriptionApi.createCheckout(
-        checkoutPlan.key,
-        billingCycle,
-        currency,
-        {
-          successUrl: `${Platform.OS === 'web' ? window.location.origin : 'https://wakeru.net'}/plans?checkout=success`,
-          cancelUrl: `${Platform.OS === 'web' ? window.location.origin : 'https://wakeru.net'}/plans?checkout=canceled`,
-        },
-      );
-
-      const session = res.data;
-
-      // 2. If checkout URL returned and not a mock placeholder, open gateway
-      if (
-        session?.checkoutUrl &&
-        !session.checkoutUrl.startsWith('/checkout-complete')
-      ) {
-        await Linking.openURL(session.checkoutUrl);
-        setCheckoutPlan(null);
-        showToast.info(
-          'Payment Page Opened',
-          'Complete the transaction to activate your plan.',
-        );
-        return;
-      }
-
-      // 3. Sandbox / Mock / Dev auto-completion (disabled in release builds)
-      if (!__DEV__) {
-        setIsProcessingCheckout(false);
-        setCheckoutPlan(null);
-        appAlert(
-          'Checkout Unavailable',
-          'Live payment gateway is not configured for this build yet.',
-        );
-        return;
-      }
-
-      await subscriptionApi.simulatePurchase(checkoutPlan.key);
-      await refetchEntitlements();
-      haptics.success();
-      setCheckoutPlan(null);
-
-      appAlert(
-        'Plan Activated! 🌟',
-        `Your membership has been upgraded to ${checkoutPlan.name}. Your enhanced group size, AI receipts, and analytics are ready.`,
-        [{ text: 'Awesome', onPress: () => router.back() }],
-      );
-    } catch (err: any) {
-      haptics.error();
-      appAlert(
-        'Purchase Error',
-        err?.message || 'Unable to process purchase. Please try again.',
-      );
-    } finally {
-      setIsProcessingCheckout(false);
     }
   };
 
@@ -403,11 +320,11 @@ export default function PlansScreen() {
             </Text>
           </View>
           <Text style={[styles.heroTitle, { color: theme.colors.textPrimary }]}>
-            Upgrade Your Splitting Experience
+            Compare Membership Plans
           </Text>
           <Text style={[styles.heroSub, { color: theme.colors.textSecondary }]}>
-            Scale your itineraries, itemize group receipts with AI, and unlock
-            deep category analytics.
+            Online purchases are unavailable in this release. Your existing plan
+            benefits remain unchanged. Prices are for comparison only.
           </Text>
 
           {/* Switchers Row: Billing Cycle & Currency */}
@@ -478,14 +395,6 @@ export default function PlansScreen() {
                 >
                   Yearly
                 </Text>
-                <View
-                  style={[
-                    styles.discountBadge,
-                    { backgroundColor: theme.colors.success },
-                  ]}
-                >
-                  <Text style={styles.discountBadgeText}>20% OFF</Text>
-                </View>
               </Pressable>
             </View>
 
@@ -579,30 +488,42 @@ export default function PlansScreen() {
               const isPro = plan.key === 'pro';
               const isSuper = plan.key === 'super_pro';
 
-              let displayPrice = 'Free';
+              // Reference pricing only; no invented currency tier or discount.
+              let displayPrice = 'Price unavailable';
               let periodSuffix = '';
-              let savingsNote = '';
-
-              if (plan.pricing.amount > 0) {
-                if (currency === 'INR') {
-                  const mPrice = plan.pricing.amount;
-                  const yPrice =
-                    plan.pricing.yearlyAmount || Math.round(mPrice * 0.8 * 12);
-                  displayPrice =
-                    billingCycle === 'year' ? `₹${yPrice}` : `₹${mPrice}`;
+              const pricing = plan.pricing;
+              const tier = pricing.tiers?.[currency];
+              const baseMatches = pricing.currency?.toUpperCase() === currency;
+              const tierMatches = tier?.currency?.toUpperCase() === currency;
+              const isFree =
+                pricing.billingInterval === 'free' && pricing.amount === 0;
+              const amount = isFree
+                ? 0
+                : tierMatches
+                  ? billingCycle === 'year'
+                    ? tier?.yearlyAmount
+                    : tier?.amount
+                  : baseMatches
+                    ? billingCycle === 'year'
+                      ? (pricing.yearlyAmount ??
+                        (pricing.billingInterval === 'year'
+                          ? pricing.amount
+                          : undefined))
+                      : pricing.billingInterval === 'month'
+                        ? pricing.amount
+                        : undefined
+                    : undefined;
+              if (
+                typeof amount === 'number' &&
+                Number.isFinite(amount) &&
+                amount >= 0
+              ) {
+                displayPrice =
+                  amount === 0
+                    ? 'Free'
+                    : `${currency === 'INR' ? '₹' : '$'}${amount}`;
+                if (amount > 0)
                   periodSuffix = billingCycle === 'year' ? '/yr' : '/mo';
-                  if (billingCycle === 'year')
-                    savingsNote = 'Save 20% vs monthly';
-                } else {
-                  const tier = plan.pricing.tiers?.USD;
-                  const mPrice = tier?.amount ?? (isPro ? 4.99 : 9.99);
-                  const yPrice = tier?.yearlyAmount ?? (isPro ? 39.99 : 79.99);
-                  displayPrice =
-                    billingCycle === 'year' ? `$${yPrice}` : `$${mPrice}`;
-                  periodSuffix = billingCycle === 'year' ? '/yr' : '/mo';
-                  if (billingCycle === 'year')
-                    savingsNote = 'Save 20% vs monthly';
-                }
               }
 
               return (
@@ -675,16 +596,6 @@ export default function PlansScreen() {
                         </Text>
                       )}
                     </View>
-                    {savingsNote !== '' && (
-                      <Text
-                        style={[
-                          styles.savingsNote,
-                          { color: theme.colors.success },
-                        ]}
-                      >
-                        {savingsNote}
-                      </Text>
-                    )}
                   </View>
 
                   <View style={styles.divider} />
@@ -812,44 +723,23 @@ export default function PlansScreen() {
                     )}
                   </View>
 
-                  {/* CTA Action Button */}
-                  <Pressable
-                    disabled={isCurrent}
-                    onPress={() => handleOpenCheckout(plan)}
-                    style={({ pressed }) => [
+                  {/* Membership status, not a dead purchase action. */}
+                  <View
+                    style={[
                       styles.ctaBtn,
-                      isCurrent
-                        ? [
-                            styles.ctaBtnCurrent,
-                            { borderColor: theme.colors.borderLight },
-                          ]
-                        : [
-                            styles.ctaBtnActive,
-                            {
-                              backgroundColor:
-                                isPro || isSuper
-                                  ? theme.colors.primary
-                                  : theme.colors.textPrimary,
-                            },
-                          ],
-                      pressed && !isCurrent && { opacity: 0.9 },
+                      styles.ctaBtnCurrent,
+                      { borderColor: theme.colors.borderLight },
                     ]}
                   >
                     <Text
                       style={[
                         styles.ctaBtnText,
-                        isCurrent
-                          ? { color: theme.colors.textSecondary }
-                          : { color: theme.colors.background },
+                        { color: theme.colors.textSecondary },
                       ]}
                     >
-                      {isCurrent
-                        ? 'Current Plan'
-                        : plan.pricing.amount === 0
-                          ? 'Switch to Free'
-                          : `Upgrade to ${plan.name}`}
+                      {isCurrent ? 'Current Plan' : 'Purchases unavailable'}
                     </Text>
-                  </Pressable>
+                  </View>
                 </GlassCard>
               );
             })}
@@ -1057,238 +947,6 @@ export default function PlansScreen() {
           </GlassCard>
         </View>
       </ScrollView>
-
-      {/* Checkout Order Summary Sheet */}
-      <BottomSheet
-        visible={!!checkoutPlan}
-        onClose={() => setCheckoutPlan(null)}
-        title="Order Review"
-        subtitle="Confirm your membership selection"
-        snapPoints={['75%', '92%']}
-        scrollable={true}
-        testID="plan-checkout-sheet"
-      >
-        {checkoutPlan && (
-          <View style={styles.sheetBody}>
-            {/* Plan Summary Row */}
-            <View
-              style={[
-                styles.summaryCard,
-                {
-                  backgroundColor: `${theme.colors.primary}0D`,
-                  borderColor: `${theme.colors.primary}25`,
-                },
-              ]}
-            >
-              <View style={styles.summaryCardLeft}>
-                <View
-                  style={[
-                    styles.planIconWrap,
-                    { backgroundColor: `${theme.colors.primary}20` },
-                  ]}
-                >
-                  <AppIcon
-                    name="award"
-                    size={22}
-                    color={theme.colors.primary}
-                  />
-                </View>
-                <View>
-                  <Text
-                    style={[
-                      styles.summaryPlanName,
-                      { color: theme.colors.textPrimary },
-                    ]}
-                  >
-                    {checkoutPlan.name}
-                  </Text>
-                  <Text
-                    style={[
-                      styles.summaryBillingInterval,
-                      { color: theme.colors.textSecondary },
-                    ]}
-                  >
-                    {billingCycle === 'year'
-                      ? 'Billed annually'
-                      : 'Billed monthly'}
-                  </Text>
-                </View>
-              </View>
-            </View>
-
-            {/* Price Breakdown */}
-            <View
-              style={[
-                styles.breakdownCard,
-                { borderColor: theme.colors.borderLight },
-              ]}
-            >
-              <View style={styles.breakdownRow}>
-                <Text
-                  style={[
-                    styles.breakdownLabel,
-                    { color: theme.colors.textSecondary },
-                  ]}
-                >
-                  Base Subscription
-                </Text>
-                <Text
-                  style={[
-                    styles.breakdownValue,
-                    { color: theme.colors.textPrimary },
-                  ]}
-                >
-                  {currency === 'INR'
-                    ? `₹${billingCycle === 'year' ? checkoutPlan.pricing.yearlyAmount || Math.round(checkoutPlan.pricing.amount * 0.8 * 12) : checkoutPlan.pricing.amount}`
-                    : `$${billingCycle === 'year' ? checkoutPlan.pricing.tiers?.USD?.yearlyAmount || 39.99 : checkoutPlan.pricing.tiers?.USD?.amount || 4.99}`}
-                </Text>
-              </View>
-
-              {billingCycle === 'year' && (
-                <View style={styles.breakdownRow}>
-                  <Text
-                    style={[
-                      styles.breakdownLabel,
-                      { color: theme.colors.success },
-                    ]}
-                  >
-                    Annual Discount (20% OFF)
-                  </Text>
-                  <Text
-                    style={[
-                      styles.breakdownValue,
-                      { color: theme.colors.success },
-                    ]}
-                  >
-                    Included
-                  </Text>
-                </View>
-              )}
-
-              <View style={styles.breakdownRow}>
-                <Text
-                  style={[
-                    styles.breakdownLabel,
-                    { color: theme.colors.textSecondary },
-                  ]}
-                >
-                  Estimated Taxes (GST)
-                </Text>
-                <Text
-                  style={[
-                    styles.breakdownValue,
-                    { color: theme.colors.textSecondary },
-                  ]}
-                >
-                  Included
-                </Text>
-              </View>
-
-              <View
-                style={[
-                  styles.breakdownDivider,
-                  { backgroundColor: theme.colors.borderLight },
-                ]}
-              />
-
-              <View style={styles.breakdownRow}>
-                <Text
-                  style={[
-                    styles.totalLabel,
-                    { color: theme.colors.textPrimary },
-                  ]}
-                >
-                  Total Due Today
-                </Text>
-                <Text
-                  style={[styles.totalValue, { color: theme.colors.primary }]}
-                >
-                  {currency === 'INR'
-                    ? `₹${billingCycle === 'year' ? checkoutPlan.pricing.yearlyAmount || Math.round(checkoutPlan.pricing.amount * 0.8 * 12) : checkoutPlan.pricing.amount}`
-                    : `$${billingCycle === 'year' ? checkoutPlan.pricing.tiers?.USD?.yearlyAmount || 39.99 : checkoutPlan.pricing.tiers?.USD?.amount || 4.99}`}
-                </Text>
-              </View>
-            </View>
-
-            {/* Trust Badges */}
-            <View style={styles.trustBadgesRow}>
-              <View style={styles.trustBadgeItem}>
-                <AppIcon name="lock" size={13} color={theme.colors.success} />
-                <Text
-                  style={[
-                    styles.trustBadgeText,
-                    { color: theme.colors.textSecondary },
-                  ]}
-                >
-                  256-Bit SSL Encryption
-                </Text>
-              </View>
-              <View style={styles.trustBadgeItem}>
-                <AppIcon
-                  name="check-circle"
-                  size={13}
-                  color={theme.colors.success}
-                />
-                <Text
-                  style={[
-                    styles.trustBadgeText,
-                    { color: theme.colors.textSecondary },
-                  ]}
-                >
-                  Instant Activation
-                </Text>
-              </View>
-              <View style={styles.trustBadgeItem}>
-                <AppIcon
-                  name="refresh-cw"
-                  size={13}
-                  color={theme.colors.success}
-                />
-                <Text
-                  style={[
-                    styles.trustBadgeText,
-                    { color: theme.colors.textSecondary },
-                  ]}
-                >
-                  Cancel Anytime
-                </Text>
-              </View>
-            </View>
-
-            {/* Confirm & Checkout Button */}
-            <Pressable
-              disabled={isProcessingCheckout}
-              onPress={handleConfirmCheckout}
-              style={({ pressed }) => [
-                styles.confirmCheckoutBtn,
-                { backgroundColor: theme.colors.primary },
-                pressed && { opacity: 0.9 },
-              ]}
-            >
-              {isProcessingCheckout ? (
-                <ActivityIndicator size="small" color="#FFFFFF" />
-              ) : (
-                <View style={styles.confirmBtnContent}>
-                  <AppIcon name="shield" size={16} color="#FFFFFF" />
-                  <Text style={styles.confirmCheckoutBtnText}>
-                    Proceed to Secure Checkout
-                  </Text>
-                </View>
-              )}
-            </Pressable>
-
-            <Text
-              style={[
-                styles.legalDisclaimer,
-                { color: theme.colors.textTertiary },
-              ]}
-            >
-              By confirming, you agree to our Terms of Service and Privacy
-              Policy. Subscriptions auto-renew until cancelled in settings.
-            </Text>
-          </View>
-        )}
-      </BottomSheet>
     </View>
   );
 }
@@ -1478,16 +1136,6 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     fontWeight: '700',
   },
-  discountBadge: {
-    paddingHorizontal: 5,
-    paddingVertical: 2,
-    borderRadius: 999,
-  },
-  discountBadgeText: {
-    color: '#FFF',
-    fontSize: 9,
-    fontWeight: '900',
-  },
   currencyToggleContainer: {
     flexDirection: 'row',
     borderRadius: 999,
@@ -1563,11 +1211,6 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     marginLeft: 3,
   },
-  savingsNote: {
-    fontSize: 11.5,
-    fontWeight: '700',
-    marginTop: 2,
-  },
   divider: {
     height: StyleSheet.hairlineWidth,
     backgroundColor: 'rgba(150, 150, 150, 0.2)',
@@ -1591,7 +1234,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginTop: 4,
   },
-  ctaBtnActive: {},
   ctaBtnCurrent: {
     borderWidth: 1,
     backgroundColor: 'transparent',
@@ -1644,147 +1286,5 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    justifyContent: 'flex-end',
-  },
-  modalDismiss: {
-    flex: 1,
-  },
-  checkoutSheet: {
-    borderTopLeftRadius: 28,
-    borderTopRightRadius: 28,
-    maxHeight: '85%',
-    paddingBottom: 24,
-  },
-  checkoutSheetHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 20,
-    paddingVertical: 16,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  sheetTitle: {
-    fontSize: 18,
-    fontWeight: '800',
-  },
-  sheetSubtitle: {
-    fontSize: 12,
-    marginTop: 2,
-  },
-  closeSheetBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  sheetBody: {
-    paddingHorizontal: 20,
-    paddingTop: 16,
-  },
-  summaryCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    padding: 16,
-    borderRadius: 16,
-    borderWidth: 1,
-    marginBottom: 16,
-  },
-  summaryCardLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  planIconWrap: {
-    width: 44,
-    height: 44,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  summaryPlanName: {
-    fontSize: 17,
-    fontWeight: '800',
-  },
-  summaryBillingInterval: {
-    fontSize: 12,
-    fontWeight: '500',
-    marginTop: 2,
-  },
-  breakdownCard: {
-    borderWidth: 1,
-    borderRadius: 16,
-    padding: 16,
-    gap: 12,
-    marginBottom: 16,
-  },
-  breakdownRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  breakdownLabel: {
-    fontSize: 13,
-    fontWeight: '500',
-  },
-  breakdownValue: {
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  breakdownDivider: {
-    height: StyleSheet.hairlineWidth,
-    marginVertical: 4,
-  },
-  totalLabel: {
-    fontSize: 15,
-    fontWeight: '800',
-  },
-  totalValue: {
-    fontSize: 20,
-    fontWeight: '900',
-  },
-  trustBadgesRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 12,
-    justifyContent: 'center',
-    marginBottom: 20,
-  },
-  trustBadgeItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-  },
-  trustBadgeText: {
-    fontSize: 11,
-    fontWeight: '600',
-  },
-  confirmCheckoutBtn: {
-    paddingVertical: 15,
-    borderRadius: 16,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 12,
-  },
-  confirmBtnContent: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  confirmCheckoutBtnText: {
-    color: '#FFFFFF',
-    fontSize: 15,
-    fontWeight: '800',
-  },
-  legalDisclaimer: {
-    fontSize: 11,
-    textAlign: 'center',
-    lineHeight: 16,
-    marginBottom: 20,
   },
 });

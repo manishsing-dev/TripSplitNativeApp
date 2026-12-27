@@ -158,7 +158,7 @@ export function BusinessManageTabs({
 
           <ChecklistRow
             label="Payouts & Wallet Ledger"
-            subtitle="Configure bank/Razorpay/Stripe rails & withdraw funds"
+            subtitle="Review recorded balances and payout history"
             actionLabel="Open"
             onPress={() => {
               setMoreOpen(false);

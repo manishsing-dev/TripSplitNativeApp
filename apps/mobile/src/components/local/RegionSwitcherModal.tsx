@@ -38,7 +38,7 @@ export function RegionSwitcherModal({
     const meta = getRegionMeta(code);
     showToast.success(
       `Region switched to ${meta.label}`,
-      `${meta.currency} (${meta.paymentRail}) active`,
+      `${meta.currency} active · Online payments deferred`,
     );
     onClose();
   };
@@ -125,7 +125,7 @@ export function RegionSwitcherModal({
                         { color: theme.colors.textSecondary },
                       ]}
                     >
-                      {region.currency} · {region.paymentRail}
+                      {region.currency} · Online payments deferred
                     </Text>
                   </View>
                   {active ? (
