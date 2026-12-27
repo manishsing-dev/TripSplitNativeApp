@@ -13,7 +13,6 @@ import Animated, {
   interpolate,
 } from 'react-native-reanimated';
 import { LinearGradient } from 'expo-linear-gradient';
-import * as Clipboard from 'expo-clipboard';
 import { useTheme } from '../../../../providers/ThemeProvider';
 import { Typography } from '../../../../components/ui/Typography';
 import { GlassCard } from '../../../../components/ui/GlassCard';
@@ -21,13 +20,6 @@ import AppIcon from '../../../../components/common/AppIcon';
 import { BookingRequest } from '../../../../types/local.types';
 import { formatBookingSnapshotMoney } from '../../../../utils/bookingSnapshotMoney';
 import { haptics } from '../../../../utils/haptics';
-import { showToast } from '../../../../utils/toast';
-import { getSessionEpoch, getSyncAccountId } from '../../../../db/sessionEpoch';
-
-export function isFulfillmentUnlocked(status?: string): boolean {
-  const s = (status || '').toUpperCase();
-  return s === 'CONFIRMED' || s === 'COMPLETED';
-}
 
 interface BookingVoucherPassProps {
   booking: BookingRequest;
@@ -39,7 +31,6 @@ export function BookingVoucherPass({
   isOfflineSaved = false,
 }: BookingVoucherPassProps) {
   const theme = useTheme();
-  const epoch = getSessionEpoch();
   const [isFlipped, setIsFlipped] = useState(false);
   const flipProgress = useSharedValue(0);
   const showOfflinePill =
@@ -149,15 +140,15 @@ export function BookingVoucherPass({
 
   const normalizedStatus = (booking?.status || '').toUpperCase();
   const isCompleted = normalizedStatus === 'COMPLETED';
-  const hasVerifiedVoucher = Boolean(
+  const hasActualReservation = Boolean(
     booking.reservation?.id &&
     booking.reservation.bookingRequestId === booking.id &&
     ['CONFIRMED', 'COMPLETED'].includes(
       String(booking.reservation.status).toUpperCase(),
     ),
   );
-  const isKeyUnlocked =
-    hasVerifiedVoucher &&
+  const hasActiveReservation =
+    hasActualReservation &&
     ['CONFIRMED', 'ACCEPTED', 'CHECKED_IN'].includes(normalizedStatus);
   const isPending =
     normalizedStatus === 'REQUESTED' ||
@@ -167,19 +158,8 @@ export function BookingVoucherPass({
   const isInactive =
     normalizedStatus === 'CANCELLED' ||
     normalizedStatus === 'DECLINED' ||
-    normalizedStatus === 'REJECTED';
-
-  const copyCredential = async (label: string, value: string) => {
-    if (
-      !getSyncAccountId() ||
-      epoch !== getSessionEpoch() ||
-      !hasVerifiedVoucher
-    )
-      return;
-    haptics.selection();
-    await Clipboard.setStringAsync(value);
-    if (epoch === getSessionEpoch()) showToast.success(`${label} Copied! 📋`);
-  };
+    normalizedStatus === 'REJECTED' ||
+    normalizedStatus === 'EXPIRED';
 
   return (
     <View style={styles.container}>
@@ -218,7 +198,7 @@ export function BookingVoucherPass({
                     { color: theme.colors.textPrimary },
                   ]}
                 >
-                  OFFICIAL RESERVATION PASS
+                  BOOKING INFORMATION
                 </Typography>
                 {showOfflinePill ? (
                   <View
@@ -275,10 +255,10 @@ export function BookingVoucherPass({
                     weight="bold"
                     style={{ color: '#10B981', marginLeft: 4, fontSize: 11 }}
                   >
-                    Completed Pass ↻
+                    Completed Reservation ↻
                   </Typography>
                 </TouchableOpacity>
-              ) : isKeyUnlocked ? (
+              ) : hasActiveReservation ? (
                 <TouchableOpacity
                   activeOpacity={0.8}
                   onPress={toggleFlip}
@@ -295,13 +275,13 @@ export function BookingVoucherPass({
                     },
                   ]}
                 >
-                  <AppIcon name="key" size={12} color="#10B981" />
+                  <AppIcon name="info" size={12} color="#10B981" />
                   <Typography
                     variant="caption"
                     weight="bold"
                     style={{ color: '#10B981', marginLeft: 4, fontSize: 11 }}
                   >
-                    Digital Key ↻
+                    Reservation Details ↻
                   </Typography>
                 </TouchableOpacity>
               ) : isPending ? (
@@ -327,7 +307,7 @@ export function BookingVoucherPass({
                     weight="bold"
                     style={{ color: '#F59E0B', marginLeft: 4, fontSize: 11 }}
                   >
-                    Key Locked ↻
+                    Request Status ↻
                   </Typography>
                 </TouchableOpacity>
               ) : (
@@ -347,7 +327,7 @@ export function BookingVoucherPass({
                     weight="bold"
                     style={{ color: '#EF4444', marginLeft: 4, fontSize: 11 }}
                   >
-                    Pass Void
+                    Reservation inactive
                   </Typography>
                 </View>
               )}
@@ -705,9 +685,8 @@ export function BookingVoucherPass({
                       lineHeight: 16,
                     }}
                   >
-                    This verified booking has been fulfilled. You can split this
-                    expense with your trip group or view past voucher
-                    credentials.
+                    This booking is marked completed. You can split the expense
+                    with your trip group or review the reservation reference.
                   </Typography>
                 </View>
               </View>
@@ -766,7 +745,7 @@ export function BookingVoucherPass({
                   weight="bold"
                   style={{ color: theme.colors.success, fontSize: 11 }}
                 >
-                  Locked Rate Guaranteed
+                  Saved Booking Amount
                 </Typography>
               </View>
             </View>
@@ -797,8 +776,8 @@ export function BookingVoucherPass({
                   <Text style={{ fontSize: 18, marginRight: 6 }}>
                     {isCompleted
                       ? '✓'
-                      : isKeyUnlocked
-                        ? '🔑'
+                      : hasActiveReservation
+                        ? '📄'
                         : isInactive
                           ? '✕'
                           : '🔒'}
@@ -810,12 +789,12 @@ export function BookingVoucherPass({
                       style={{ color: '#FFFFFF', fontSize: 15 }}
                     >
                       {isCompleted
-                        ? 'Completed Stay & Credentials'
-                        : isKeyUnlocked
-                          ? 'Digital Room Key & Vault'
+                        ? 'Completed Reservation'
+                        : hasActiveReservation
+                          ? 'Reservation Information'
                           : isInactive
-                            ? 'Inactive Room Vault'
-                            : 'Encrypted Room Vault'}
+                            ? 'Inactive Reservation'
+                            : 'Booking Information'}
                     </Typography>
                     <Typography
                       variant="caption"
@@ -823,7 +802,7 @@ export function BookingVoucherPass({
                       style={{
                         color: isCompleted
                           ? '#10B981'
-                          : isKeyUnlocked
+                          : hasActiveReservation
                             ? '#10B981'
                             : isInactive
                               ? '#EF4444'
@@ -834,11 +813,11 @@ export function BookingVoucherPass({
                     >
                       {isCompleted
                         ? '• COMPLETED & ARCHIVED'
-                        : isKeyUnlocked
-                          ? '• ACTIVE & VERIFIED'
+                        : hasActiveReservation
+                          ? '• RESERVATION CONFIRMED'
                           : isInactive
                             ? '• VOID & INACTIVE'
-                            : '• AWAITING HOST ACCEPTANCE'}
+                            : '• RESERVATION NOT VERIFIED'}
                     </Typography>
                   </View>
                 </View>
@@ -854,449 +833,39 @@ export function BookingVoucherPass({
                     weight="bold"
                     style={{ color: '#38BDF8', marginLeft: 4 }}
                   >
-                    Pass ↺
+                    Details ↺
                   </Typography>
                 </TouchableOpacity>
               </View>
 
-              {/* Conditional Content: Unlocked vs Locked Vault */}
-              {isKeyUnlocked || (isCompleted && hasVerifiedVoucher) ? (
-                (() => {
-                  const fp = booking.fulfillmentPayload;
-                  if (fp?.mode === 'OTP_START_END') {
-                    return (
-                      <>
-                        <View style={styles.vaultKeyBox}>
-                          <Typography
-                            variant="caption"
-                            weight="bold"
-                            style={{ color: '#94A3B8' }}
-                          >
-                            4-DIGIT RIDE START OTP
-                          </Typography>
-                          <View style={styles.vaultCodeRow}>
-                            <Typography
-                              variant="h2"
-                              weight="bold"
-                              style={{ color: '#34D399', letterSpacing: 6 }}
-                            >
-                              {fp.rideStartOtp || '—'}
-                            </Typography>
-                            {fp.rideStartOtp ? (
-                              <TouchableOpacity
-                                activeOpacity={0.8}
-                                onPress={() =>
-                                  copyCredential(
-                                    'Ride Start OTP',
-                                    fp.rideStartOtp!,
-                                  )
-                                }
-                                style={styles.copySmallBtn}
-                              >
-                                <AppIcon name="copy" size={13} color="#fff" />
-                                <Typography
-                                  variant="caption"
-                                  weight="bold"
-                                  style={{ color: '#fff', marginLeft: 4 }}
-                                >
-                                  Copy
-                                </Typography>
-                              </TouchableOpacity>
-                            ) : null}
-                          </View>
-                        </View>
-
-                        <View style={styles.wifiBox}>
-                          <Typography
-                            variant="caption"
-                            style={{ color: '#94A3B8' }}
-                          >
-                            DISPATCHED VEHICLE & DRIVER
-                          </Typography>
-                          <Typography
-                            variant="body"
-                            weight="bold"
-                            style={{ color: '#fff', marginTop: 2 }}
-                          >
-                            {[fp.vehicleModel, fp.vehiclePlate]
-                              .filter(Boolean)
-                              .join(' · ') || 'Driver Assigned'}
-                          </Typography>
-                          {fp.driverName ? (
-                            <Typography
-                              variant="caption"
-                              style={{ color: '#CBD5E1', marginTop: 2 }}
-                            >
-                              Driver: {fp.driverName}
-                              {fp.driverPhone ? ` (${fp.driverPhone})` : ''}
-                            </Typography>
-                          ) : null}
-                        </View>
-                      </>
-                    );
-                  }
-
-                  if (fp?.mode === 'QR_CHECKIN') {
-                    return (
-                      <>
-                        <View style={styles.vaultKeyBox}>
-                          <Typography
-                            variant="caption"
-                            weight="bold"
-                            style={{ color: '#94A3B8' }}
-                          >
-                            QR CHECK-IN REFERENCE
-                          </Typography>
-                          <View style={styles.vaultCodeRow}>
-                            <Typography
-                              variant="h2"
-                              weight="bold"
-                              style={{ color: '#38BDF8', letterSpacing: 2 }}
-                            >
-                              {fp.qrReference || booking.bookingReference}
-                            </Typography>
-                            <TouchableOpacity
-                              activeOpacity={0.8}
-                              onPress={() =>
-                                copyCredential(
-                                  'QR Reference',
-                                  fp.qrReference || booking.bookingReference,
-                                )
-                              }
-                              style={styles.copySmallBtn}
-                            >
-                              <AppIcon name="copy" size={13} color="#fff" />
-                              <Typography
-                                variant="caption"
-                                weight="bold"
-                                style={{ color: '#fff', marginLeft: 4 }}
-                              >
-                                Copy
-                              </Typography>
-                            </TouchableOpacity>
-                          </View>
-                        </View>
-
-                        <View style={styles.wifiBox}>
-                          <Typography
-                            variant="caption"
-                            style={{ color: '#94A3B8' }}
-                          >
-                            MEETING POINT & CHECK-IN WINDOW
-                          </Typography>
-                          <Typography
-                            variant="body"
-                            weight="bold"
-                            style={{ color: '#fff', marginTop: 2 }}
-                          >
-                            {fp.meetingPoint || booking.businessName}
-                          </Typography>
-                          {fp.checkInWindow ? (
-                            <Typography
-                              variant="caption"
-                              style={{ color: '#CBD5E1', marginTop: 2 }}
-                            >
-                              Window: {fp.checkInWindow}
-                            </Typography>
-                          ) : null}
-                        </View>
-                      </>
-                    );
-                  }
-
-                  if (fp?.mode === 'DELIVERY_PROOF') {
-                    return (
-                      <View style={styles.vaultKeyBox}>
-                        <Typography
-                          variant="caption"
-                          weight="bold"
-                          style={{ color: '#94A3B8' }}
-                        >
-                          HANDOFF REFERENCE
-                        </Typography>
-                        <Typography
-                          variant="h2"
-                          weight="bold"
-                          style={{ color: '#34D399', marginTop: 4 }}
-                        >
-                          {fp.reference || booking.bookingReference}
-                        </Typography>
-                        {fp.instructions ? (
-                          <Typography
-                            variant="caption"
-                            style={{ color: '#CBD5E1', marginTop: 4 }}
-                          >
-                            {fp.instructions}
-                          </Typography>
-                        ) : null}
-                      </View>
-                    );
-                  }
-
-                  const doorPin = fp?.vaultPin;
-                  const wifiSsid = fp?.wifiSsid;
-                  const wifiPassword = fp?.wifiPassword;
-                  return (
-                    <>
-                      {/* Smart Lock Door Code */}
-                      <View style={styles.vaultKeyBox}>
-                        <Typography
-                          variant="caption"
-                          weight="bold"
-                          style={{ color: '#94A3B8' }}
-                        >
-                          KEYLESS SMART LOCK ACCESS PIN
-                        </Typography>
-                        <View style={styles.vaultCodeRow}>
-                          <Typography
-                            variant="h2"
-                            weight="bold"
-                            style={{ color: '#34D399', letterSpacing: 4 }}
-                          >
-                            {doorPin ? `#${doorPin}` : booking.bookingReference}
-                          </Typography>
-                          {doorPin ? (
-                            <TouchableOpacity
-                              activeOpacity={0.8}
-                              onPress={() =>
-                                copyCredential('Door PIN', doorPin)
-                              }
-                              style={styles.copySmallBtn}
-                            >
-                              <AppIcon name="copy" size={13} color="#fff" />
-                              <Typography
-                                variant="caption"
-                                weight="bold"
-                                style={{ color: '#fff', marginLeft: 4 }}
-                              >
-                                Copy
-                              </Typography>
-                            </TouchableOpacity>
-                          ) : null}
-                        </View>
-                        {fp?.exactAddress ? (
-                          <Typography
-                            variant="caption"
-                            style={{ color: '#CBD5E1', marginTop: 4 }}
-                          >
-                            {fp.exactAddress}
-                          </Typography>
-                        ) : null}
-                      </View>
-
-                      {/* High Speed Wi-Fi Credentials */}
-                      <View style={styles.wifiBox}>
-                        <View
-                          style={{
-                            flexDirection: 'row',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                          }}
-                        >
-                          <View style={{ flex: 1 }}>
-                            <Typography
-                              variant="caption"
-                              style={{ color: '#94A3B8' }}
-                            >
-                              GUEST WI-FI NETWORK
-                            </Typography>
-                            <Typography
-                              variant="body"
-                              weight="bold"
-                              style={{ color: '#fff' }}
-                            >
-                              {wifiSsid ||
-                                `${booking.businessCategory || 'Host'}_Guest_WiFi`}
-                            </Typography>
-                            {fp?.checkInInstructions ? (
-                              <Typography
-                                variant="caption"
-                                style={{ color: '#CBD5E1', marginTop: 3 }}
-                              >
-                                {fp.checkInInstructions}
-                              </Typography>
-                            ) : null}
-                          </View>
-                          {wifiPassword ? (
-                            <TouchableOpacity
-                              activeOpacity={0.8}
-                              onPress={() =>
-                                copyCredential('Wi-Fi Password', wifiPassword)
-                              }
-                              style={styles.copySmallBtn}
-                            >
-                              <AppIcon name="wifi" size={13} color="#38BDF8" />
-                              <Typography
-                                variant="caption"
-                                weight="bold"
-                                style={{ color: '#38BDF8', marginLeft: 4 }}
-                              >
-                                Copy Key
-                              </Typography>
-                            </TouchableOpacity>
-                          ) : null}
-                        </View>
-                      </View>
-                    </>
-                  );
-                })()
-              ) : (
-                /* LOCKED LUXURY VAULT FOR PENDING RESERVATIONS */
-                <View style={styles.lockedVaultContainer}>
-                  {/* Encrypted PIN Card */}
-                  <View style={styles.lockedBox}>
-                    <View style={styles.lockedBoxHeader}>
-                      <AppIcon name="lock" size={13} color="#F59E0B" />
-                      <Typography
-                        variant="caption"
-                        weight="bold"
-                        style={{ color: '#FCD34D', fontSize: 11 }}
-                      >
-                        KEYLESS SMART LOCK ACCESS PIN
-                      </Typography>
-                    </View>
-                    <View style={styles.vaultCodeRow}>
-                      <Typography
-                        variant="h2"
-                        weight="bold"
-                        style={{
-                          color: 'rgba(255,255,255,0.4)',
-                          letterSpacing: 6,
-                        }}
-                      >
-                        • • • •
-                      </Typography>
-                      <View style={styles.lockedBadge}>
-                        <AppIcon name="shield" size={11} color="#F59E0B" />
-                        <Typography
-                          variant="caption"
-                          weight="bold"
-                          style={{
-                            color: '#F59E0B',
-                            fontSize: 10,
-                            marginLeft: 4,
-                          }}
-                        >
-                          Protected
-                        </Typography>
-                      </View>
-                    </View>
-                    <Typography
-                      variant="caption"
-                      style={{ color: '#94A3B8', marginTop: 4, fontSize: 11 }}
-                    >
-                      Door PIN code generates upon host reservation
-                      confirmation.
-                    </Typography>
-                  </View>
-
-                  {/* Encrypted Wi-Fi Box */}
-                  <View style={styles.lockedBox}>
-                    <View style={styles.lockedBoxHeader}>
-                      <AppIcon name="wifi" size={13} color="#38BDF8" />
-                      <Typography
-                        variant="caption"
-                        weight="bold"
-                        style={{ color: '#7DD3FC', fontSize: 11 }}
-                      >
-                        HIGH-SPEED GUEST WI-FI ACCESS
-                      </Typography>
-                    </View>
-                    <View
-                      style={{
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        marginTop: 4,
-                      }}
-                    >
-                      <Typography
-                        variant="body"
-                        weight="medium"
-                        style={{ color: 'rgba(255,255,255,0.7)', fontSize: 13 }}
-                      >
-                        Encrypted Wi-Fi Credential
-                      </Typography>
-                      <Typography
-                        variant="caption"
-                        weight="bold"
-                        style={{ color: '#64748B', letterSpacing: 3 }}
-                      >
-                        ••••••••
-                      </Typography>
-                    </View>
-                  </View>
-
-                  {/* Verification Timeline Steps */}
-                  <View style={styles.timelineCard}>
-                    <View style={styles.timelineStep}>
-                      <View
-                        style={[
-                          styles.timelineDot,
-                          { backgroundColor: '#10B981' },
-                        ]}
-                      >
-                        <AppIcon name="check" size={10} color="#FFFFFF" />
-                      </View>
-                      <Typography
-                        variant="caption"
-                        weight="bold"
-                        style={{
-                          color: '#E2E8F0',
-                          marginLeft: 8,
-                          fontSize: 11,
-                        }}
-                      >
-                        1. Reservation Request Sent
-                      </Typography>
-                    </View>
-                    <View style={styles.timelineLine} />
-                    <View style={styles.timelineStep}>
-                      <View
-                        style={[
-                          styles.timelineDot,
-                          { backgroundColor: '#F59E0B' },
-                        ]}
-                      >
-                        <AppIcon name="clock" size={10} color="#FFFFFF" />
-                      </View>
-                      <Typography
-                        variant="caption"
-                        weight="bold"
-                        style={{
-                          color: '#FCD34D',
-                          marginLeft: 8,
-                          fontSize: 11,
-                        }}
-                      >
-                        2. Awaiting Host Review & Acceptance
-                      </Typography>
-                    </View>
-                    <View style={styles.timelineLine} />
-                    <View style={styles.timelineStep}>
-                      <View
-                        style={[
-                          styles.timelineDot,
-                          { backgroundColor: 'rgba(255,255,255,0.2)' },
-                        ]}
-                      >
-                        <AppIcon name="key" size={10} color="#94A3B8" />
-                      </View>
-                      <Typography
-                        variant="caption"
-                        weight="medium"
-                        style={{
-                          color: '#94A3B8',
-                          marginLeft: 8,
-                          fontSize: 11,
-                        }}
-                      >
-                        3. Digital Key PIN & Wi-Fi Decrypts
-                      </Typography>
-                    </View>
-                  </View>
+              {/* No issued credential proof exists yet. Do not render any
+                  PIN, OTP, Wi-Fi value, QR, or raw service attribute here. */}
+              <View style={styles.lockedVaultContainer}>
+                <View style={styles.vaultKeyBox}>
+                  <Typography
+                    variant="caption"
+                    weight="bold"
+                    style={{ color: '#FCD34D' }}
+                  >
+                    CHECK-IN CREDENTIAL UNAVAILABLE
+                  </Typography>
+                  <Typography
+                    variant="bodySm"
+                    style={{ color: '#E2E8F0', marginTop: 12 }}
+                  >
+                    Wakeru has not verified a currently issued access key or
+                    check-in code for this booking. Contact the host through
+                    your booking details for authorized check-in instructions.
+                  </Typography>
                 </View>
-              )}
+                <Typography
+                  variant="caption"
+                  style={{ color: '#94A3B8', marginTop: 10 }}
+                >
+                  Booking reference: {bookingRef}. This is a reference only, not
+                  an access credential.
+                </Typography>
+              </View>
 
               {/* Offline Check-in Stamp Badge */}
               <View style={styles.passportSealRow}>
@@ -1309,13 +878,13 @@ export function BookingVoucherPass({
                     weight="bold"
                     style={{ color: '#FCD34D' }}
                   >
-                    100% OFFLINE VAULT SECURED
+                    BOOKING INFORMATION
                   </Typography>
                   <Typography
                     variant="caption"
                     style={{ color: '#94A3B8', fontSize: 11 }}
                   >
-                    Ref: {bookingRef} · Stored securely on your device
+                    Ref: {bookingRef} · Not an access code
                   </Typography>
                 </View>
               </View>

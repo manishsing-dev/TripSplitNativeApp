@@ -23,7 +23,6 @@ import { Button } from '../../../components/ui/Button';
 import { GlobalBackground } from '../../../components/ui/GlobalBackground';
 import GlobalLoader from '../../../components/common/GlobalLoader';
 import AppIcon from '../../../components/common/AppIcon';
-import { VoucherQRCode } from '../../../components/local/VoucherQRCode';
 import { VenueLocationMapCard } from '../../../components/local/VenueLocationMapCard';
 import { TripSplitPickerModal } from '../bookings/components/TripSplitPickerModal';
 import { useTravelerReservationDetail } from '../../../hooks/useLocal';
@@ -76,7 +75,7 @@ export default function ReservationDetailScreen() {
       haptics.success();
       showToast.success(
         'Saved to Offline Vault! 📱',
-        'Available anytime in remote areas with zero network.',
+        'Saved reservation information is available offline; no access credential is stored.',
       );
     }
   };
@@ -125,7 +124,7 @@ export default function ReservationDetailScreen() {
                 textAlign: 'center',
               }}
             >
-              Voucher Not Available Offline
+              Reservation Details Not Available Offline
             </Typography>
             <Typography
               variant="body"
@@ -186,13 +185,13 @@ export default function ReservationDetailScreen() {
           : 'Reservation Status Unavailable';
 
   const headerSubtitle = isCompleted
-    ? 'Archived Check-in Voucher'
+    ? 'Archived Reservation Details'
     : isCancelled
-      ? 'Deactivated Check-in Pass'
+      ? 'Cancelled Reservation Details'
       : isDeclined
-        ? 'Host Notice & Pass Void'
+        ? 'Host Notice'
         : isConfirmed
-          ? 'Digital Check-in Voucher'
+          ? 'Reservation Details'
           : 'Check-in not verified';
 
   const bannerBadgeLabel = isCompleted
@@ -202,7 +201,7 @@ export default function ReservationDetailScreen() {
       : isDeclined
         ? '✕ DECLINED BY HOST'
         : isConfirmed
-          ? '✓ CONFIRMED & GUARANTEED'
+          ? '✓ CONFIRMED RESERVATION'
           : 'STATUS UNAVAILABLE';
 
   const bannerBadgeVariant = isCompleted
@@ -216,11 +215,11 @@ export default function ReservationDetailScreen() {
   const bannerSubtitle = isCompleted
     ? 'This stay & itinerary concluded successfully. Voucher archived for your records.'
     : isCancelled
-      ? 'This reservation was cancelled. The room hold and voucher code have been deactivated.'
+      ? 'This reservation was cancelled. No check-in credential is available.'
       : isDeclined
         ? 'The host was unable to accommodate this reservation inquiry for the selected dates.'
         : isConfirmed && actualBookingRef
-          ? 'Present this digital voucher upon arrival for guaranteed check-in.'
+          ? 'Reservation confirmed. Check-in credentials have not been verified.'
           : 'A verified check-in reference is unavailable.';
 
   const rejectionReason =
@@ -360,8 +359,8 @@ export default function ReservationDetailScreen() {
     try {
       haptics.light();
       await Share.share({
-        title: `Voucher: ${reservation.businessName}`,
-        message: `🎟️ Confirmed Digital Check-in Voucher\n\nVenue: ${reservation.businessName || 'Verified Experience'}\nBooking Ref: #${bookingRef}\nDate: ${reservation.bookingDate}\nService: ${reservation.serviceName || 'General Service'}\nStatus: Confirmed & Guaranteed\n\nPresent this code upon arrival for express check-in.`,
+        title: `Reservation reference: ${reservation.businessName}`,
+        message: `Reservation details\nVenue: ${reservation.businessName || 'Experience'}\nBooking reference: ${bookingRef}\nDate: ${reservation.bookingDate}\nService: ${reservation.serviceName || 'Service'}\nThis reference is not an access or check-in credential.`,
       });
     } catch {}
   };
@@ -561,7 +560,7 @@ export default function ReservationDetailScreen() {
               >
                 {isDeclined
                   ? 'No payment was debited. You can browse other available stays nearby.'
-                  : 'The room hold has been released. The voucher code is inactive.'}
+                  : 'The reservation is inactive. No check-in credential is available.'}
               </Typography>
             </GlassCard>
           )}
@@ -697,7 +696,7 @@ export default function ReservationDetailScreen() {
                   weight="bold"
                   style={{ color: '#F59E0B', marginLeft: 6 }}
                 >
-                  Remote Check-in Pass Verified
+                  Reservation information saved offline
                 </Typography>
               </View>
               <Typography
@@ -708,9 +707,8 @@ export default function ReservationDetailScreen() {
                   lineHeight: 16,
                 }}
               >
-                You are offline. This official pass is secured on your device.
-                Show the QR code below or state Reference #{bookingRef} for
-                instant check-in.
+                You are offline. Your reservation reference is available; no
+                check-in credential is verified.
               </Typography>
             </GlassCard>
           )}
@@ -725,13 +723,16 @@ export default function ReservationDetailScreen() {
             ]}
           >
             <View style={{ alignItems: 'center' }}>
-              {isConfirmed && actualBookingRef ? (
-                <VoucherQRCode code={actualBookingRef} size={170} />
-              ) : (
-                <Typography variant="bodySm">
-                  Check-in code unavailable
-                </Typography>
-              )}
+              <Typography variant="bodySm" weight="bold">
+                Check-in credential unavailable
+              </Typography>
+              <Typography variant="caption" color="textSecondary">
+                {actualBookingRef
+                  ? 'Booking reference: ' +
+                    actualBookingRef +
+                    '. Not an access code.'
+                  : 'Booking reference unavailable.'}
+              </Typography>
               {(isCancelled || isDeclined) && (
                 <View
                   style={[
@@ -753,7 +754,7 @@ export default function ReservationDetailScreen() {
                       fontSize: 11,
                     }}
                   >
-                    VOUCHER VOID / INACTIVE
+                    RESERVATION INACTIVE
                   </Typography>
                 </View>
               )}
@@ -782,7 +783,7 @@ export default function ReservationDetailScreen() {
                       fontSize: 11,
                     }}
                   >
-                    CHECKED IN / FULFILLED
+                    RESERVATION COMPLETED
                   </Typography>
                 </View>
               )}

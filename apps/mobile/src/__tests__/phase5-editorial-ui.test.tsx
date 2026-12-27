@@ -601,7 +601,7 @@ describe('Phase 5 Editorial UI, Offline Vault & Vendor Controls', () => {
     expect(queryByText('Taxes & GST')).toBeNull();
   });
 
-  it('persists fulfillmentPayload in MMKV offline vault and renders Saved Offline badge', () => {
+  it('retains safe booking reference offline but never persists or displays unprovisioned credentials', () => {
     bindSyncAccount('synthetic-traveler', true);
     const bookingPayload = {
       id: 'bk-901',
@@ -638,13 +638,17 @@ describe('Phase 5 Editorial UI, Offline Vault & Vendor Controls', () => {
     const restored = offlineVoucherVault.getBookingDetail('bk-901');
     expect(restored).toBeTruthy();
     expect(restored?._isOfflineCached).toBe(true);
-    expect(restored?.fulfillmentPayload?.rideStartOtp).toBe('4921');
-    expect(restored?.fulfillmentPayload?.vaultPin).toBe('8842');
+    expect(restored?.fulfillmentPayload).toBeUndefined();
+    expect(restored?.bookingReference).toBe('WK-778899');
 
-    const { getByText } = render(
-      <BookingVoucherPass booking={restored!} isOfflineSaved />,
+    const { getByText, queryByText } = render(
+      <BookingVoucherPass booking={bookingPayload} isOfflineSaved />,
     );
     expect(getByText('Saved Offline')).toBeTruthy();
+    expect(getByText('CHECK-IN CREDENTIAL UNAVAILABLE')).toBeTruthy();
+    expect(queryByText('4921')).toBeNull();
+    expect(queryByText('8842')).toBeNull();
+    expect(queryByText('QR CHECK-IN REFERENCE')).toBeNull();
     bindSyncAccount(null);
   });
 
@@ -671,6 +675,49 @@ describe('Phase 5 Editorial UI, Offline Vault & Vendor Controls', () => {
     expect(queryByText('TS-849201')).toBeNull();
     bindSyncAccount(null);
   });
+
+  it.each(['EXPIRED', 'CANCELLED', 'COMPLETED'])(
+    'historical %s record still never exposes unissued credential fields',
+    status => {
+      bindSyncAccount('synthetic-traveler', true);
+      const { queryByText, getByText, unmount } = render(
+        <BookingVoucherPass
+          booking={
+            {
+              id: 'historical-booking',
+              bookingReference: 'REF-HISTORICAL',
+              status,
+              currency: 'INR',
+              priceSnapshotMinor: 12345,
+              reservation: {
+                id: 'historical-reservation',
+                bookingRequestId: 'historical-booking',
+                bookingReference: 'REF-HISTORICAL',
+                status: 'COMPLETED',
+              },
+              service: { attributes: { vaultPin: 'DUMMY-HISTORICAL-RAW' } },
+              fulfillmentPayload: {
+                mode: 'VAULT_UNLOCK',
+                vaultPin: 'DUMMY-HISTORICAL-PIN',
+                wifiPassword: 'DUMMY-HISTORICAL-WIFI',
+                qrReference: 'DUMMY-HISTORICAL-QR',
+              },
+            } as any
+          }
+        />,
+      );
+      expect(getByText('CHECK-IN CREDENTIAL UNAVAILABLE')).toBeTruthy();
+      for (const value of [
+        'DUMMY-HISTORICAL-RAW',
+        'DUMMY-HISTORICAL-PIN',
+        'DUMMY-HISTORICAL-WIFI',
+        'DUMMY-HISTORICAL-QR',
+      ])
+        expect(queryByText(value)).toBeNull();
+      unmount();
+      bindSyncAccount(null);
+    },
+  );
 
   it('switches region currency in region.store and invokes vendor organization + time slot mutations', async () => {
     useRegionStore.getState().setRegionCode('US');

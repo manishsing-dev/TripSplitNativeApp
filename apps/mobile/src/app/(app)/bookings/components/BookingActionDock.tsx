@@ -206,7 +206,7 @@ export function BookingActionDock({
                 weight="bold"
                 style={{ color: '#FFFFFF', fontSize: 15, letterSpacing: 0.2 }}
               >
-                View Digital Check-in Voucher
+                View Reservation Details
               </Typography>
             </TouchableOpacity>
           )}

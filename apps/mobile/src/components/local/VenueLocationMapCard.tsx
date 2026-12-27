@@ -830,7 +830,7 @@ export function VenueLocationMapCard({
                   >
                     <AppIcon name="shield-check" size={13} color="#818CF8" />
                     <Text style={styles.sheetBookingRefText}>
-                      Guaranteed Arrival • Booking Ref #{bookingRef}
+                      Reservation reference #{bookingRef}
                     </Text>
                   </View>
                 )}

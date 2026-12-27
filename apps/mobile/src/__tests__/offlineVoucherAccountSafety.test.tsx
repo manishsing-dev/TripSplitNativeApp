@@ -59,7 +59,16 @@ function booking(id = 'booking-a', ref = 'REF-A'): any {
       currency: 'KWD',
       priceSnapshotMinor: 12345,
       bookingDate: '2026-01-01',
+      serviceName: ref + ' service',
       fulfillmentPayload: { mode: 'OTP_START_END', rideStartOtp: 'DUMMY-OTP' },
+      service: {
+        id: 'service-fixture',
+        serviceName: ref + ' service',
+        attributes: {
+          vaultPin: 'DUMMY-PIN',
+          otherNested: { wifiPassword: 'DUMMY-WIFI' },
+        },
+      },
     },
   };
 }
@@ -94,9 +103,8 @@ it('isolates exact owner including identical record IDs; old unscoped data is in
   const a = booking();
   mockStorage.set('voucher_vault_res_legacy', JSON.stringify(a.reservation));
   expect(vault.saveBookings([a])).toBe(true);
-  expect(vault.getVoucher('REF-A')?.fulfillmentPayload?.rideStartOtp).toBe(
-    'DUMMY-OTP',
-  );
+  expect(vault.getVoucher('REF-A')?.serviceName).toBe('REF-A service');
+  expect(vault.getVoucher('REF-A')?.fulfillmentPayload).toBeUndefined();
   expect(vault.getBookingDetail(a.id)?.priceSnapshotMinor).toBe(12345);
   const epochA = getSessionEpoch();
   bindSyncAccount('account-B', true);
@@ -108,17 +116,15 @@ it('isolates exact owner including identical record IDs; old unscoped data is in
   const b = booking(a.id, 'REF-B');
   b.reservation.fulfillmentPayload.rideStartOtp = 'B-DUMMY';
   vault.saveBookings([b]);
-  expect(vault.getVoucher('REF-B')?.fulfillmentPayload?.rideStartOtp).toBe(
-    'B-DUMMY',
-  );
+  expect(vault.getVoucher('REF-B')?.serviceName).toBe('REF-B service');
+  expect(vault.getVoucher('REF-B')?.fulfillmentPayload).toBeUndefined();
   expect(vault.getVoucher('REF-A')).toBeNull();
   bindSyncAccount(null);
   expect(vault.getBookings()).toEqual([]);
   expect(vault.getVoucher('REF-B')).toBeNull();
   bindSyncAccount('account-A', true);
-  expect(vault.getVoucher('REF-A')?.fulfillmentPayload?.rideStartOtp).toBe(
-    'DUMMY-OTP',
-  );
+  expect(vault.getVoucher('REF-A')?.serviceName).toBe('REF-A service');
+  expect(vault.getVoucher('REF-A')?.fulfillmentPayload).toBeUndefined();
   expect(vault.getVoucher('legacy')).toBeNull();
   expect(mockStorage.has('voucher_vault_res_legacy')).toBe(true);
 });
@@ -173,9 +179,8 @@ it.each([401, 403, 404])(
       await result.current.refetch();
     });
     await waitFor(() => expect(result.current.data?.id).toBe(a.id));
-    expect(vault.getVoucher('REF-A')?.fulfillmentPayload?.rideStartOtp).toBe(
-      'DUMMY-OTP',
-    );
+    expect(vault.getVoucher('REF-A')?.serviceName).toBe('REF-A service');
+    expect(vault.getVoucher('REF-A')?.fulfillmentPayload).toBeUndefined();
   },
 );
 
@@ -230,4 +235,76 @@ it('delayed owned response after account switch or logout cannot write or reveal
   act(() => bindSyncAccount(null));
   expect(result.current.data).toBeUndefined();
   expect(vault.getBookings()).toEqual([]);
+});
+
+it('raw old scoped credential rows remain physically intact but never hydrate secrets; new snapshots preserve safe metadata only', () => {
+  const a = booking();
+  a.service = {
+    id: 'svc-fixture',
+    serviceName: 'Synthetic service',
+    attributes: {
+      vaultPin: 'DUMMY-RAW-PIN',
+      nested: { wifiPassword: 'DUMMY-RAW-WIFI' },
+    },
+  };
+  a.reservation.bookingRequest = { ...a, reservation: undefined };
+  vault.saveBookings([a]);
+  expect(vault.getBookingDetail(a.id)?.bookingReference).toBe('REF-A');
+  expect(vault.getBookingDetail(a.id)?.currency).toBe('KWD');
+  expect(vault.getBookingDetail(a.id)?.service?.serviceName).toBe(
+    'Synthetic service',
+  );
+  expect(JSON.stringify([...mockStorage.values()])).not.toContain('DUMMY-RAW');
+  expect(JSON.stringify([...mockStorage.values()])).not.toContain('DUMMY-OTP');
+  // Simulate pre-upgrade scoped JSON with proofless credentials.
+  const reservationKey = [...mockStorage.keys()].find(k =>
+    k.includes(':reservation:'),
+  )!;
+  const bookingKey = [...mockStorage.keys()].find(
+    k => k.includes(':booking:') && k.endsWith(a.id),
+  )!;
+  const rawReservation = JSON.stringify(a.reservation);
+  const rawBooking = JSON.stringify(a);
+  mockStorage.set(reservationKey, rawReservation);
+  mockStorage.set(bookingKey, rawBooking);
+  expect(JSON.stringify(vault.getVoucher('REF-A'))).not.toMatch(
+    /DUMMY-(?:OTP|RAW|PIN|WIFI)/,
+  );
+  expect(JSON.stringify(vault.getBookingDetail(a.id))).not.toMatch(
+    /DUMMY-(?:OTP|RAW|PIN|WIFI)/,
+  );
+  expect(vault.getVoucher('REF-A')?.bookingReference).toBe('REF-A');
+  expect(mockStorage.get(reservationKey)).toBe(rawReservation);
+  expect(mockStorage.get(bookingKey)).toBe(rawBooking);
+});
+
+it('online list/detail/reservation responses strip raw and proofless credentials before query consumers see them', async () => {
+  const a = booking();
+  a.service = {
+    id: 'svc-fixture',
+    serviceName: 'Synthetic service',
+    attributes: { vaultPin: 'DUMMY-RAW-PIN' },
+  };
+  mockGetBooking.mockResolvedValue(ok(a));
+  mockGetReservation.mockResolvedValue(ok(a.reservation));
+  mockGetBookings.mockResolvedValue(ok([a]));
+  const detail = renderHook(() => useTravelerBookingDetail(a.id), { wrapper });
+  const reservation = renderHook(
+    () => useTravelerReservationDetail(a.reservation.id),
+    { wrapper },
+  );
+  const list = renderHook(() => useTravelerBookings(), { wrapper });
+  await waitFor(() => expect(detail.result.current.data?.id).toBe(a.id));
+  await waitFor(() =>
+    expect(reservation.result.current.data?.id).toBe(a.reservation.id),
+  );
+  await waitFor(() => expect(list.result.current.data?.[0]?.id).toBe(a.id));
+  for (const result of [
+    detail.result.current.data,
+    reservation.result.current.data,
+    list.result.current.data,
+  ]) {
+    expect(JSON.stringify(result)).not.toMatch(/DUMMY-(?:OTP|RAW|PIN|WIFI)/);
+  }
+  expect(detail.result.current.data.currency).toBe('KWD');
 });

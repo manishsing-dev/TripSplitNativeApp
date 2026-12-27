@@ -497,12 +497,9 @@ export default function BookingDetailScreen() {
             {/* 4. Luxury Boarding Pass & Itinerary Voucher */}
             <BookingVoucherPass
               booking={booking}
-              isOfflineSaved={
-                !isOnline ||
-                Boolean(
-                  (booking as { _isOfflineCached?: boolean })._isOfflineCached,
-                )
-              }
+              isOfflineSaved={Boolean(
+                (booking as { _isOfflineCached?: boolean })._isOfflineCached,
+              )}
             />
 
             {/* 4. Luxury Venue Location & Concierge Contact Card */}

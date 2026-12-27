@@ -8,6 +8,7 @@ const mockConfirm = jest.fn();
 const mockAddStop = jest.fn();
 const mockAddAccommodation = jest.fn();
 const mockAddItinerary = jest.fn();
+const mockQRCode = jest.fn();
 const mockMutation = { mutateAsync: jest.fn(), isPending: false };
 const mockBooking = {
   id: 'booking-synthetic',
@@ -86,7 +87,10 @@ jest.mock('../utils/toast', () => ({
 jest.mock('../components/common/AppIcon', () => () => null);
 jest.mock('../components/common/GlobalLoader', () => () => null);
 jest.mock('../components/local/VoucherQRCode', () => ({
-  VoucherQRCode: () => null,
+  VoucherQRCode: (props: any) => {
+    mockQRCode(props);
+    return null;
+  },
 }));
 jest.mock('../components/local/VenueLocationMapCard', () => ({
   VenueLocationMapCard: () => null,
@@ -203,4 +207,22 @@ it('reservation split unknown price/currency never passes guessed INR or nominal
   expect(params).not.toHaveProperty('bookingCurrency');
   expect(params).not.toHaveProperty('bookingAmountMinor');
   expect(params).not.toHaveProperty('presetAmount');
+});
+
+it('actual confirmed reservation reference is informational, never rendered as a QR or unprovisioned access credential', () => {
+  mockReservation.fulfillmentPayload = {
+    mode: 'VAULT_UNLOCK',
+    vaultPin: 'DUMMY-SECRET-PIN',
+    wifiPassword: 'DUMMY-WIFI-PASSWORD',
+    qrReference: 'DUMMY-QR',
+  };
+  render(<ReservationDetailScreen />);
+  expect(screen.getByText('Check-in credential unavailable')).toBeTruthy();
+  expect(
+    screen.getByText('Booking reference: R-123. Not an access code.'),
+  ).toBeTruthy();
+  expect(screen.queryByText('DUMMY-SECRET-PIN')).toBeNull();
+  expect(screen.queryByText('DUMMY-WIFI-PASSWORD')).toBeNull();
+  expect(screen.queryByText('DUMMY-QR')).toBeNull();
+  expect(mockQRCode).not.toHaveBeenCalled();
 });

@@ -1,3 +1,4 @@
+import { redactUnprovisionedVoucher } from '../../utils/unprovisionedVoucherPrivacy';
 import { MMKVStorage } from '../../core/storage/MMKVStorage';
 import { getSessionEpoch, getSyncAccountId } from '../../db/sessionEpoch';
 import type {
@@ -184,7 +185,7 @@ class OfflineVoucherVault {
     const ns = namespace(epoch);
     if (!ns || !validReservation(reservation)) return false;
     const row: CachedReservation = {
-      ...reservation,
+      ...redactUnprovisionedVoucher(reservation),
       _isOfflineCached: true,
       _cachedAt: new Date().toISOString(),
     };
@@ -213,7 +214,7 @@ class OfflineVoucherVault {
     if (!ns || !validId(idOrRef)) return null;
     const row = this.rawVoucher(ns, idOrRef);
     if (!row || blocked(ns, 'voucher', reservationAliases(row))) return null;
-    return { ...row, _isOfflineCached: true };
+    return { ...redactUnprovisionedVoucher(row), _isOfflineCached: true };
   }
 
   public getAllVouchers(): CachedReservation[] {
@@ -240,10 +241,13 @@ class OfflineVoucherVault {
     if (!ns || !Array.isArray(bookings) || !bookings.every(validBooking))
       return false;
     const merged = new Map(
-      (replaceList ? [] : this.rawBookings(ns)).map(b => [b.id, b]),
+      (replaceList ? [] : this.rawBookings(ns)).map(b => [
+        b.id,
+        redactUnprovisionedVoucher(b),
+      ]),
     );
     for (const booking of bookings) {
-      const row: CachedBookingRequest = { ...booking };
+      const row: CachedBookingRequest = redactUnprovisionedVoucher(booking);
       const actual =
         validReservation(booking.reservation) &&
         booking.reservation.bookingRequestId === booking.id
@@ -252,15 +256,8 @@ class OfflineVoucherVault {
       // Do not manufacture a voucher from a host's ACCEPTED status or a
       // booking-only payload. Never carry an old reservation into a new read.
       if (actual) {
-        const voucher = {
-          ...actual,
-          fulfillmentPayload:
-            actual.fulfillmentPayload ?? booking.fulfillmentPayload,
-        };
-        if (String(voucher.status).toUpperCase() === 'CANCELLED')
-          delete voucher.fulfillmentPayload;
+        const voucher = redactUnprovisionedVoucher(actual);
         row.reservation = voucher;
-        row.fulfillmentPayload = voucher.fulfillmentPayload;
         this.saveVoucher(voucher, epoch);
       } else {
         const previous = this.rawVoucher(ns, booking.id);
@@ -300,9 +297,12 @@ class OfflineVoucherVault {
         fulfillmentPayload: _fulfillmentPayload,
         ...withoutDenied
       } = row;
-      return { ...withoutDenied, _isOfflineCached: true };
+      return {
+        ...redactUnprovisionedVoucher(withoutDenied),
+        _isOfflineCached: true,
+      };
     }
-    return { ...row, _isOfflineCached: true };
+    return { ...redactUnprovisionedVoucher(row), _isOfflineCached: true };
   }
 
   /** Explicit server denial hides every known alias, without erasing any

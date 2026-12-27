@@ -1,3 +1,4 @@
+import { redactUnprovisionedVoucher } from '../utils/unprovisionedVoucherPrivacy';
 import {
   onlineCheckoutUnavailable,
   reviewBookingQuote,
@@ -271,8 +272,11 @@ export function useTravelerBookings() {
           !bookings.every(row => typeof row?.id === 'string' && row.id)
         )
           throw travelerUnavailable();
-        offlineVoucherVault.saveBookings(bookings, epoch, true);
-        return bookings as BookingRequest[];
+        const safeBookings = redactUnprovisionedVoucher(
+          bookings as BookingRequest[],
+        );
+        offlineVoucherVault.saveBookings(safeBookings, epoch, true);
+        return safeBookings;
       } catch (error) {
         requireTravelerSession(epoch);
         if (travelerDenied(error)) offlineVoucherVault.denyBookings(epoch);
@@ -312,8 +316,9 @@ export function useTravelerBookingDetail(id?: string) {
         );
         requireTravelerSession(epoch);
         if (!exactTravelerId(data, id)) throw travelerUnavailable();
-        offlineVoucherVault.saveBookings([data], epoch);
-        return data;
+        const safeBooking = redactUnprovisionedVoucher(data);
+        offlineVoucherVault.saveBookings([safeBooking], epoch);
+        return safeBooking;
       } catch (error) {
         requireTravelerSession(epoch);
         if (travelerDenied(error)) offlineVoucherVault.denyBooking(id, epoch);
@@ -357,10 +362,13 @@ export function useTravelerReservationDetail(id?: string) {
         requireTravelerSession(epoch);
         if (
           !exactTravelerId(data, id) ||
-          !offlineVoucherVault.saveVoucher(data, epoch)
+          !offlineVoucherVault.saveVoucher(
+            redactUnprovisionedVoucher(data),
+            epoch,
+          )
         )
           throw travelerUnavailable();
-        return data;
+        return redactUnprovisionedVoucher(data);
       } catch (error) {
         requireTravelerSession(epoch);
         if (travelerDenied(error))
@@ -404,7 +412,7 @@ export function useCreateBookingRequest() {
         payload,
       );
       requireTravelerSession(epoch);
-      return response;
+      return redactUnprovisionedVoucher(response);
     },
     onSuccess: (_response, _variables, started) => {
       if (started !== getSessionEpoch() || !getSyncAccountId()) return;
@@ -1231,7 +1239,9 @@ export function useVendorBookingDetail(
       if (!requestId) return null;
       const res = await localVendorApi.getBookingRequestDetail(requestId);
       const raw = res as any;
-      return raw?.data || raw?.booking || (raw?.id ? raw : null);
+      return redactUnprovisionedVoucher(
+        raw?.data || raw?.booking || (raw?.id ? raw : null),
+      );
     },
     enabled: !!requestId && enabled,
   });
@@ -1247,12 +1257,16 @@ export function useVendorBookingRequests(businessId?: string, enabled = true) {
         limit: 50,
       });
       const raw = res as any;
-      if (Array.isArray(raw)) return raw;
-      if (Array.isArray(raw?.data)) return raw.data;
-      if (Array.isArray(raw?.requests)) return raw.requests;
-      if (Array.isArray(raw?.bookings)) return raw.bookings;
-      if (Array.isArray(raw?.data?.requests)) return raw.data.requests;
-      if (Array.isArray(raw?.data?.bookings)) return raw.data.bookings;
+      if (Array.isArray(raw)) return redactUnprovisionedVoucher(raw);
+      if (Array.isArray(raw?.data)) return redactUnprovisionedVoucher(raw.data);
+      if (Array.isArray(raw?.requests))
+        return redactUnprovisionedVoucher(raw.requests);
+      if (Array.isArray(raw?.bookings))
+        return redactUnprovisionedVoucher(raw.bookings);
+      if (Array.isArray(raw?.data?.requests))
+        return redactUnprovisionedVoucher(raw.data.requests);
+      if (Array.isArray(raw?.data?.bookings))
+        return redactUnprovisionedVoucher(raw.data.bookings);
       return [];
     },
     enabled: Boolean(businessId) && enabled,
@@ -1266,10 +1280,12 @@ export function useVendorReservations(businessId?: string, enabled = true) {
       if (!businessId) return [];
       const res = await localVendorApi.getReservations(businessId);
       const raw = res as any;
-      if (Array.isArray(raw)) return raw;
-      if (Array.isArray(raw?.data)) return raw.data;
-      if (Array.isArray(raw?.reservations)) return raw.reservations;
-      if (Array.isArray(raw?.data?.reservations)) return raw.data.reservations;
+      if (Array.isArray(raw)) return redactUnprovisionedVoucher(raw);
+      if (Array.isArray(raw?.data)) return redactUnprovisionedVoucher(raw.data);
+      if (Array.isArray(raw?.reservations))
+        return redactUnprovisionedVoucher(raw.reservations);
+      if (Array.isArray(raw?.data?.reservations))
+        return redactUnprovisionedVoucher(raw.data.reservations);
       return [];
     },
     enabled: Boolean(businessId) && enabled,
@@ -1395,9 +1411,10 @@ export function useAllVendorBookingRequests(options?: {
         limit: options?.limit || 30,
       });
       const raw = res as any;
-      if (Array.isArray(raw?.data)) return raw.data;
-      if (Array.isArray(raw?.requests)) return raw.requests;
-      if (Array.isArray(raw)) return raw;
+      if (Array.isArray(raw?.data)) return redactUnprovisionedVoucher(raw.data);
+      if (Array.isArray(raw?.requests))
+        return redactUnprovisionedVoucher(raw.requests);
+      if (Array.isArray(raw)) return redactUnprovisionedVoucher(raw);
       return [];
     },
     enabled: options?.enabled !== false,
@@ -2667,7 +2684,7 @@ export function useCheckoutBooking() {
         throw new Error(
           'Reservation confirmation not verified. Review your booking status before retrying.',
         );
-      return res;
+      return redactUnprovisionedVoucher(res);
     },
     onSuccess: (res, vars, epoch) => {
       if (epoch !== getSessionEpoch() || !getSyncAccountId()) return;
