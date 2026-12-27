@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Pressable,
   Share,
@@ -13,6 +13,12 @@ import { BottomSheet } from '../ui/BottomSheet';
 import { Button } from '../ui/Button';
 import AppIcon from '../common/AppIcon';
 import { usePublishTripBlueprint } from '../../hooks/useCommunity';
+import {
+  useCommunityScope,
+  assertCommunityScope,
+  communityScopeCurrent,
+  type CommunityReadScope,
+} from '../../services/communityReadPrivacy';
 import { showToast } from '../../utils/toast';
 import { haptics } from '../../utils/haptics';
 import { normalizeApiError } from '../../utils/error';
@@ -50,6 +56,19 @@ export function PublishBlueprintSheet({
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const publishMutation = usePublishTripBlueprint(trip._id);
+  const scope = useCommunityScope();
+  const modalScope = useRef<{
+    scope: CommunityReadScope;
+    tripId: string;
+  } | null>(null);
+  if (!visible) modalScope.current = null;
+  else if (!modalScope.current)
+    modalScope.current = { scope, tripId: trip._id };
+  const canShow = Boolean(
+    modalScope.current?.scope.owner &&
+    modalScope.current.tripId === trip._id &&
+    communityScopeCurrent(modalScope.current.scope),
+  );
 
   const [title, setTitle] = useState(trip.title || '');
   const [summary, setSummary] = useState(
@@ -74,8 +93,18 @@ export function PublishBlueprintSheet({
       );
       setPublishedBlueprint(null);
       setErrorMsg(null);
+      setVisibility('PRIVATE_LINK');
+      setSelectedTags(['weekend']);
+      setCreatorTipsByStopId({});
     }
-  }, [visible, trip.title, trip.description]);
+  }, [
+    visible,
+    scope.epoch,
+    scope.region,
+    trip._id,
+    trip.title,
+    trip.description,
+  ]);
 
   const toggleTag = (tag: string) => {
     haptics.selection();
@@ -87,6 +116,8 @@ export function PublishBlueprintSheet({
   };
 
   const handlePublish = async () => {
+    const captured = modalScope.current;
+    if (!captured || !canShow || !communityScopeCurrent(captured.scope)) return;
     haptics.medium();
     setErrorMsg(null);
     try {
@@ -102,12 +133,19 @@ export function PublishBlueprintSheet({
         coverPhotoUrl: trip.coverImage || undefined,
         creatorTipsByStopId: cleanedTips,
       });
+      assertCommunityScope(captured.scope);
+      if (modalScope.current !== captured) return;
       if (bp) {
         setPublishedBlueprint(bp);
         haptics.success();
         showToast.success('Blueprint Published', 'Share link is ready!');
       }
     } catch (err) {
+      if (
+        !communityScopeCurrent(captured.scope) ||
+        modalScope.current !== captured
+      )
+        return;
       const normalized = normalizeApiError(err);
       setErrorMsg(
         normalized.message ||
@@ -121,20 +159,42 @@ export function PublishBlueprintSheet({
     : '';
 
   const handleCopyLink = async () => {
-    if (!shareUrl) return;
+    const captured = modalScope.current;
+    if (
+      !shareUrl ||
+      !captured ||
+      !canShow ||
+      !communityScopeCurrent(captured.scope)
+    )
+      return;
     await Clipboard.setStringAsync(shareUrl);
+    if (
+      !communityScopeCurrent(captured.scope) ||
+      modalScope.current !== captured
+    )
+      return;
     haptics.light();
     showToast.success('Copied', 'Blueprint link copied to clipboard');
   };
 
   const handleNativeShare = async () => {
-    if (!shareUrl || !publishedBlueprint) return;
+    const captured = modalScope.current;
+    if (
+      !shareUrl ||
+      !publishedBlueprint ||
+      !captured ||
+      !canShow ||
+      !communityScopeCurrent(captured.scope)
+    )
+      return;
     await Share.share({
       title: publishedBlueprint.title,
       message: `Check out my trip blueprint "${publishedBlueprint.title}" on Wakeru:\n${shareUrl}`,
       url: shareUrl,
     }).catch(() => {});
   };
+
+  if (!canShow) return null;
 
   return (
     <BottomSheet

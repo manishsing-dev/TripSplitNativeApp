@@ -2,7 +2,14 @@ import React from 'react';
 import { Text } from 'react-native';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createTestQueryClient } from '../../test-utils/queryClient';
-import { render, fireEvent } from '@testing-library/react-native';
+import {
+  act,
+  render,
+  fireEvent,
+  renderHook,
+  waitFor,
+} from '@testing-library/react-native';
+import { bindSyncAccount } from '../db/sessionEpoch';
 
 jest.mock('../core/storage/MMKVStorage', () => {
   const store = new Map<string, string>();
@@ -58,7 +65,8 @@ jest.mock('expo-clipboard', () => ({
 
 const mockReconcileServerTrips = jest.fn(async () => {});
 const mockReconcileServerExpenses = jest.fn(async () => {});
-const mockSetSyncMetadata = jest.fn(async () => {});
+const mockSetSyncMetadata = jest.fn(async (_key: string, _value: string) => {});
+const mockGetTripById = jest.fn(async (_id: string): Promise<any> => null);
 
 jest.mock('../repositories/trip.repository', () => ({
   tripRepository: {
@@ -77,6 +85,9 @@ jest.mock('../repositories/expense.repository', () => ({
 
 jest.mock('../db', () => ({
   getLocalDatabase: () => ({
+    getCanonicalTripId: async (tripId: string) => tripId,
+    getTripById: (tripId: string) => mockGetTripById(tripId),
+    getExpenseById: async () => null,
     setSyncMetadata: (key: any, value: any) =>
       (mockSetSyncMetadata as any)(key, value),
   }),
@@ -263,15 +274,18 @@ const mockSampleBlueprint: any = {
 jest.mock('../services/api/community.api', () => ({
   communityApi: {
     getBySlug: jest.fn(async () => ({
+      success: true,
       data: { blueprint: mockSampleBlueprint },
     })),
     getFeed: jest.fn(async () => ({
+      success: true,
       data: {
         blueprints: [mockSampleBlueprint],
         pagination: { page: 1, total: 1 },
       },
     })),
     publishFromTrip: jest.fn(async () => ({
+      success: true,
       data: { blueprint: mockSampleBlueprint },
     })),
     cloneBlueprint: jest.fn(),
@@ -283,10 +297,63 @@ import {
   CloneBlueprintModal,
   computeCloneBudgetEstimate,
 } from '../components/community/CloneBlueprintModal';
-import { hydrateClonedTripOffline } from '../hooks/useCommunity';
+import {
+  hydrateClonedTripOffline,
+  useBlueprintDetail,
+  useCommunityBlueprints,
+  useCloneBlueprint,
+} from '../hooks/useCommunity';
+import { currentCommunityScope } from '../services/communityReadPrivacy';
+import { useRegionStore } from '../stores/region.store';
 import CommunityBlueprintDetailScreen from '../app/(app)/community/[slug]';
 import { AppSidebar } from '../components/ui/AppSidebar';
 
+function clonePayload(id: string, expenseId: string, owner = 'user-1'): any {
+  return {
+    trip: {
+      _id: id,
+      id,
+      title: 'Goa 4D Coastal Escape',
+      createdBy: owner,
+      baseCurrency: 'INR',
+      members: [{ userId: owner, isActive: true, role: 'admin' }],
+      stops: [{ _id: 'stop_1', currency: 'INR' }],
+    },
+    travelPlan: {
+      _id: 'plan_1',
+      id: 'plan_1',
+      tripId: id,
+      itinerary: [{ day: 'Day 1' }],
+      budgetOverview: { currency: 'INR', total: 100 },
+      notes: '',
+      travelGoals: [],
+      flightDetails: [],
+      accommodationDetails: [],
+      transportDetails: [],
+      packingList: [],
+      checklist: [],
+      documents: [],
+      importantContacts: [],
+    },
+    expenses: [
+      {
+        _id: expenseId,
+        tripId: id,
+        stopId: 'stop_1',
+        title: 'Planned: Stays',
+        localCurrency: 'INR',
+        baseCurrency: 'INR',
+        amountLocal: 4000,
+        amountBase: 4000,
+        exchangeRateUsed: 1,
+        paidBy: owner,
+        splits: [{ userId: owner, amountLocal: 4000, amountBase: 4000 }],
+      },
+    ],
+    clonedFromBlueprintSlug: 'goa-coastal-escape-a1b2',
+    exchangeRateUsed: 1,
+  };
+}
 function renderWithQuery(ui: React.ReactElement) {
   const client = createTestQueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
@@ -300,7 +367,10 @@ describe('Mobile Community Trip Blueprints', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockAuthState.user.activeMode = 'customer';
+    bindSyncAccount('user-1', true);
+    useRegionStore.getState().setRegionCode('IN');
   });
+  afterEach(() => bindSyncAccount(null));
 
   it('renders Privacy & Safety Shield message inside PublishBlueprintSheet', () => {
     const trip: any = {
@@ -351,13 +421,7 @@ describe('Mobile Community Trip Blueprints', () => {
   });
 
   it('hydrates cloned trip, plan, and expenses into SQLite as SYNCED without duplicate outbox upload', async () => {
-    const payload: any = {
-      trip: { _id: 'trip_cloned_9', title: 'Goa 4D Coastal Escape' },
-      travelPlan: { tripId: 'trip_cloned_9', itinerary: [{ day: 'Day 1' }] },
-      expenses: [{ _id: 'exp_1', title: 'Planned: Stays', amountLocal: 4000 }],
-      clonedFromBlueprintSlug: 'goa-coastal-escape-a1b2',
-      exchangeRateUsed: 1,
-    };
+    const payload = clonePayload('trip_cloned_9', 'exp_1');
 
     await hydrateClonedTripOffline(payload);
 
@@ -368,15 +432,20 @@ describe('Mobile Community Trip Blueprints', () => {
           title: 'Goa 4D Coastal Escape',
         }),
       ],
-      { force: true },
+      undefined,
     );
     expect(mockReconcileServerExpenses).toHaveBeenCalledWith('trip_cloned_9', [
       expect.objectContaining({ _id: 'exp_1', tripId: 'trip_cloned_9' }),
     ]);
     expect(mockSetSyncMetadata).toHaveBeenCalledWith(
-      'plan_trip_cloned_9',
-      JSON.stringify(payload.travelPlan),
+      expect.stringContaining('travel_plan_cache_v2:trip_cloned_9:itinerary:'),
+      expect.stringContaining('trip_cloned_9'),
     );
+    expect(
+      mockSetSyncMetadata.mock.calls.every(
+        ([key]) => !String(key).startsWith('plan_'),
+      ),
+    ).toBe(true);
   });
 
   it('shows muted Seasonal / Currently Unavailable badge for paused Postgres vendors on Detail screen', async () => {
@@ -416,20 +485,13 @@ describe('Mobile Community Trip Blueprints', () => {
 
   it('clones a blueprint via CloneBlueprintModal, hydrates SQLite, and navigates to the new trip ID', async () => {
     const { communityApi } = require('../services/api/community.api');
+    const copied = clonePayload('trip_cloned_99', 'exp_99');
+    delete copied.expenses[0].exchangeRateUsed;
+    delete copied.expenses[0].paidBy;
+    delete copied.expenses[0].splits;
     (communityApi.cloneBlueprint as jest.Mock).mockResolvedValueOnce({
-      data: {
-        trip: {
-          _id: 'trip_cloned_99',
-          title: 'Goa 4D Coastal Escape',
-          stops: [],
-        },
-        travelPlan: { tripId: 'trip_cloned_99', itinerary: [] },
-        expenses: [
-          { _id: 'exp_99', tripId: 'trip_cloned_99', title: 'Planned: Stays' },
-        ],
-        clonedFromBlueprintSlug: 'goa-coastal-escape-a1b2',
-        exchangeRateUsed: 1,
-      },
+      success: true,
+      data: copied,
     });
 
     const onClose = jest.fn();
@@ -508,7 +570,15 @@ describe('Mobile Community Trip Blueprints', () => {
     } = require('../components/community/PublishBlueprintSheet');
     const { communityApi } = require('../services/api/community.api');
     (communityApi.publishFromTrip as jest.Mock).mockResolvedValueOnce({
-      data: { blueprint: mockSampleBlueprint },
+      success: true,
+      data: {
+        blueprint: {
+          ...mockSampleBlueprint,
+          sourceTripId: 'trip_1',
+          creatorUserId: 'user-1',
+          visibility: 'PRIVATE_LINK',
+        },
+      },
     });
 
     const { getByText, findByText } = renderWithQuery(
@@ -531,5 +601,298 @@ describe('Mobile Community Trip Blueprints', () => {
     expect(
       await findByText('https://wakeru.net/blueprint/goa-coastal-escape-a1b2'),
     ).toBeTruthy();
+  });
+  it('does not retain another owner private link in global or current offline cache, and rejects 403 before fallback', async () => {
+    const { communityApi } = require('../services/api/community.api');
+    const { MMKVStorage } = require('../core/storage/MMKVStorage');
+    const privateLink = {
+      ...mockSampleBlueprint,
+      slug: 'private-link-a',
+      creatorUserId: 'friend',
+      visibility: 'PRIVATE_LINK',
+    };
+    MMKVStorage.setItem(
+      'wakeru_community_detail_private-link-a',
+      JSON.stringify({ ...privateLink, title: 'Old global private' }),
+    );
+    const client = createTestQueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const wrapper = ({ children }: any) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    (communityApi.getBySlug as jest.Mock).mockResolvedValueOnce({
+      success: true,
+      data: { blueprint: privateLink },
+    });
+    const view = renderHook(() => useBlueprintDetail('private-link-a'), {
+      wrapper,
+    });
+    await waitFor(() =>
+      expect(view.result.current.data?.title).toBe(privateLink.title),
+    );
+    expect(
+      [...MMKVStorage.__store.keys()].filter(
+        (k: string) => k.includes('snapshot') && k.includes('private-link-a'),
+      ),
+    ).toEqual([]);
+    (communityApi.getBySlug as jest.Mock).mockRejectedValueOnce({
+      statusCode: 403,
+    });
+    await act(async () => {
+      await view.result.current.refetch();
+    });
+    expect(view.result.current.data).toBeUndefined();
+    (communityApi.getBySlug as jest.Mock).mockRejectedValueOnce({
+      code: 'ERR_NETWORK',
+    });
+    await act(async () => {
+      await view.result.current.refetch();
+    });
+    expect(view.result.current.data).toBeUndefined();
+    expect(
+      MMKVStorage.getString('wakeru_community_detail_private-link-a'),
+    ).toContain('Old global private');
+  });
+  it('allows owned private offline proof only for same account/region and rejects after explicit deny', async () => {
+    const { communityApi } = require('../services/api/community.api');
+    const own = {
+      ...mockSampleBlueprint,
+      slug: 'own-private',
+      creatorUserId: 'user-1',
+      visibility: 'PRIVATE_LINK',
+      title: 'Owner A private',
+    };
+    const client = createTestQueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const wrapper = ({ children }: any) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    (communityApi.getBySlug as jest.Mock).mockResolvedValueOnce({
+      success: true,
+      data: { blueprint: own },
+    });
+    const view = renderHook(() => useBlueprintDetail('own-private'), {
+      wrapper,
+    });
+    await waitFor(() =>
+      expect(view.result.current.data?.title).toBe('Owner A private'),
+    );
+    (communityApi.getBySlug as jest.Mock).mockRejectedValueOnce({
+      code: 'ERR_NETWORK',
+    });
+    await act(async () => {
+      await view.result.current.refetch();
+    });
+    expect(view.result.current.data?.title).toBe('Owner A private');
+    (communityApi.getBySlug as jest.Mock).mockRejectedValueOnce({
+      code: 'ERR_NETWORK',
+    });
+    act(() => bindSyncAccount('user-B', true));
+    await waitFor(() => expect(view.result.current.isError).toBe(true));
+    expect(view.result.current.data).toBeUndefined();
+    (communityApi.getBySlug as jest.Mock).mockRejectedValueOnce({
+      statusCode: 404,
+    });
+    act(() => bindSyncAccount('user-1', true));
+    await waitFor(() => expect(view.result.current.isError).toBe(true));
+    (communityApi.getBySlug as jest.Mock).mockRejectedValueOnce({
+      code: 'ERR_NETWORK',
+    });
+    await act(async () => {
+      await view.result.current.refetch();
+    });
+    expect(view.result.current.data).toBeUndefined();
+  });
+  it('never exposes an old-account delayed detail and permits only verified public region feed offline', async () => {
+    const { communityApi } = require('../services/api/community.api');
+    let release: (v: unknown) => void = () => {};
+    const own = {
+      ...mockSampleBlueprint,
+      slug: 'delayed-private',
+      creatorUserId: 'user-1',
+      visibility: 'PRIVATE_LINK',
+      title: 'Old account',
+    };
+    (communityApi.getBySlug as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise(r => {
+          release = r;
+        }),
+    );
+    (communityApi.getBySlug as jest.Mock).mockResolvedValueOnce({
+      success: true,
+      data: {
+        blueprint: {
+          ...own,
+          creatorUserId: 'user-B',
+          title: 'Current account',
+        },
+      },
+    });
+    const client = createTestQueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const wrapper = ({ children }: any) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    const view = renderHook(() => useBlueprintDetail('delayed-private'), {
+      wrapper,
+    });
+    await waitFor(() =>
+      expect(communityApi.getBySlug).toHaveBeenCalledTimes(1),
+    );
+    act(() => bindSyncAccount('user-B', true));
+    await waitFor(() =>
+      expect(view.result.current.data?.title).toBe('Current account'),
+    );
+    await act(async () => {
+      release({ success: true, data: { blueprint: own } });
+    });
+    expect(view.result.current.data?.title).toBe('Current account');
+    (communityApi.getFeed as jest.Mock).mockResolvedValueOnce({
+      success: true,
+      data: { blueprints: [mockSampleBlueprint], pagination: { page: 1 } },
+    });
+    const feed = renderHook(() => useCommunityBlueprints({ q: 'synthetic' }), {
+      wrapper,
+    });
+    await waitFor(() =>
+      expect(feed.result.current.data?.blueprints).toHaveLength(1),
+    );
+    (communityApi.getFeed as jest.Mock).mockRejectedValueOnce({
+      code: 'ERR_NETWORK',
+    });
+    await act(async () => {
+      await feed.result.current.refetch();
+    });
+    expect(feed.result.current.data?.blueprints).toHaveLength(1);
+    (communityApi.getFeed as jest.Mock).mockResolvedValueOnce({
+      success: true,
+      data: { blueprints: [own], pagination: { page: 1 } },
+    });
+    await act(async () => {
+      await feed.result.current.refetch();
+    });
+    await waitFor(() => expect(feed.result.current.data).toBeUndefined());
+  });
+  it('stops clone hydration after the account switches during the first repository await', async () => {
+    let release: () => void = () => {};
+    mockReconcileServerTrips.mockImplementationOnce(
+      () =>
+        new Promise<void>(r => {
+          release = r;
+        }),
+    );
+    const scope = currentCommunityScope();
+    const pending = hydrateClonedTripOffline(
+      clonePayload('stale-trip', 'stale-exp'),
+      scope,
+    );
+    await waitFor(() =>
+      expect(mockReconcileServerTrips).toHaveBeenCalledTimes(1),
+    );
+    bindSyncAccount('user-B', true);
+    release();
+    await expect(pending).rejects.toThrow();
+    expect(mockReconcileServerExpenses).not.toHaveBeenCalled();
+    expect(mockSetSyncMetadata).not.toHaveBeenCalled();
+  });
+  it('does not invent full ledger rows from actual sparse clone expense summaries', async () => {
+    const payload = clonePayload('sparse-trip', 'sparse-exp');
+    delete payload.expenses[0].exchangeRateUsed;
+    delete payload.expenses[0].paidBy;
+    delete payload.expenses[0].splits;
+    await hydrateClonedTripOffline(payload);
+    expect(mockReconcileServerTrips).toHaveBeenCalled();
+    expect(mockReconcileServerExpenses).not.toHaveBeenCalled();
+    expect(mockSetSyncMetadata).toHaveBeenCalledWith(
+      expect.stringContaining('travel_plan_cache_v2:sparse-trip:itinerary:'),
+      expect.any(String),
+    );
+  });
+  it('rejects delayed clone acknowledgement after account change before any local write', async () => {
+    const { communityApi } = require('../services/api/community.api');
+    let release: (value: unknown) => void = () => {};
+    (communityApi.cloneBlueprint as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise(r => {
+          release = r;
+        }),
+    );
+    const client = createTestQueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    const wrapper = ({ children }: any) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    const view = renderHook(
+      () => useCloneBlueprint('goa-coastal-escape-a1b2'),
+      { wrapper },
+    );
+    let pending: Promise<unknown>;
+    act(() => {
+      pending = view.result.current
+        .mutateAsync({ startDate: '2027-01-01', groupSize: 2 })
+        .catch(e => e);
+    });
+    await waitFor(() =>
+      expect(communityApi.cloneBlueprint).toHaveBeenCalledTimes(1),
+    );
+    act(() => bindSyncAccount('user-B', true));
+    await act(async () => {
+      release({ success: true, data: clonePayload('old-ack', 'old-exp') });
+      await pending!;
+    });
+    expect(await pending!).toBeInstanceOf(Error);
+    expect(mockReconcileServerTrips).not.toHaveBeenCalled();
+    expect(mockSetSyncMetadata).not.toHaveBeenCalled();
+  });
+  it('does not overwrite an already stored trip or its drafts with an old clone receipt', async () => {
+    mockGetTripById.mockResolvedValueOnce({
+      id: 'existing-trip',
+      syncStatus: 'PENDING',
+    });
+    await hydrateClonedTripOffline(
+      clonePayload('existing-trip', 'existing-exp'),
+    );
+    expect(mockReconcileServerTrips).not.toHaveBeenCalled();
+    expect(mockReconcileServerExpenses).not.toHaveBeenCalled();
+    expect(mockSetSyncMetadata).not.toHaveBeenCalled();
+  });
+  it('does not reuse an owned private cached detail in another region', async () => {
+    const { communityApi } = require('../services/api/community.api');
+    const own = {
+      ...mockSampleBlueprint,
+      slug: 'region-private',
+      creatorUserId: 'user-1',
+      visibility: 'PRIVATE_LINK',
+    };
+    const client = createTestQueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const wrapper = ({ children }: any) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    (communityApi.getBySlug as jest.Mock).mockResolvedValueOnce({
+      success: true,
+      data: { blueprint: own },
+    });
+    const view = renderHook(() => useBlueprintDetail('region-private'), {
+      wrapper,
+    });
+    await waitFor(() =>
+      expect(view.result.current.data?.slug).toBe('region-private'),
+    );
+    (communityApi.getBySlug as jest.Mock).mockRejectedValueOnce({
+      code: 'ERR_NETWORK',
+    });
+    act(() => useRegionStore.getState().setRegionCode('US'));
+    await waitFor(() => expect(view.result.current.isError).toBe(true));
+    expect(view.result.current.data).toBeUndefined();
   });
 });

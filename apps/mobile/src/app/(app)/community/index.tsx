@@ -246,13 +246,26 @@ export default function CommunityBlueprintsFeedScreen() {
                 <AppIcon name="map" size={26} color={colors.primary} />
               </View>
               <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>
-                No blueprints match this filter yet
+                {data
+                  ? 'No blueprints match this filter yet'
+                  : 'Community templates unavailable'}
               </Text>
               <Text style={[styles.emptySub, { color: colors.textSecondary }]}>
-                Try clearing search filters or share one of your own Trips as
-                the first blueprint for this destination.
+                {data
+                  ? 'Try clearing search filters or share one of your own Trips as the first blueprint for this destination.'
+                  : 'Refresh to check the current community templates.'}
               </Text>
-              {hasFilters ? (
+              {!data ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    void refetch();
+                  }}
+                  style={{ padding: 12 }}
+                >
+                  <Text style={{ color: colors.primary }}>Try again</Text>
+                </Pressable>
+              ) : hasFilters ? (
                 <Pressable
                   accessibilityRole="button"
                   onPress={() => {

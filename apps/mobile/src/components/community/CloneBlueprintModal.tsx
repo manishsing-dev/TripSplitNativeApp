@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Platform,
   Pressable,
@@ -16,6 +16,12 @@ import { BottomSheet } from '../ui/BottomSheet';
 import { Button } from '../ui/Button';
 import AppIcon from '../common/AppIcon';
 import { useCloneBlueprint } from '../../hooks/useCommunity';
+import {
+  useCommunityScope,
+  assertCommunityScope,
+  communityScopeCurrent,
+  type CommunityReadScope,
+} from '../../services/communityReadPrivacy';
 import { formatCurrency } from '../../utils/formatters';
 import { haptics } from '../../utils/haptics';
 import { showToast } from '../../utils/toast';
@@ -70,6 +76,18 @@ export function CloneBlueprintModal({
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const cloneMutation = useCloneBlueprint(blueprint.slug);
+  const scope = useCommunityScope();
+  const modalScope = useRef<{ scope: CommunityReadScope; slug: string } | null>(
+    null,
+  );
+  if (!visible) modalScope.current = null;
+  else if (!modalScope.current)
+    modalScope.current = { scope, slug: blueprint.slug };
+  const canShow = Boolean(
+    modalScope.current?.scope.owner &&
+    modalScope.current.slug === blueprint.slug &&
+    communityScopeCurrent(modalScope.current.scope),
+  );
 
   const [startDate, setStartDate] = useState<Date>(() => {
     const d = new Date();
@@ -82,6 +100,23 @@ export function CloneBlueprintModal({
   );
   const [includeBudgetExpenses, setIncludeBudgetExpenses] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  useEffect(() => {
+    if (!visible || !canShow) return;
+    const date = new Date();
+    date.setDate(date.getDate() + 7);
+    setStartDate(date);
+    setGroupSize(Math.max(1, blueprint.recommendedGroupSize || 2));
+    setIncludeBudgetExpenses(true);
+    setShowDatePicker(false);
+    setErrorMsg(null);
+  }, [
+    visible,
+    canShow,
+    scope.epoch,
+    scope.region,
+    blueprint.slug,
+    blueprint.recommendedGroupSize,
+  ]);
 
   const durationDays = Math.max(1, blueprint.durationDays || 1);
   const endDate = useMemo(() => {
@@ -110,6 +145,8 @@ export function CloneBlueprintModal({
   }, [blueprint, groupSize, durationDays]);
 
   const handleConfirmClone = async () => {
+    const captured = modalScope.current;
+    if (!captured || !canShow || !communityScopeCurrent(captured.scope)) return;
     haptics.medium();
     setErrorMsg(null);
     try {
@@ -119,6 +156,8 @@ export function CloneBlueprintModal({
         includeBudgetExpenses,
         targetCurrency: blueprint.currency || 'INR',
       });
+      assertCommunityScope(captured.scope);
+      if (modalScope.current !== captured) return;
       const clonedTripId = String(
         result?.trip?._id || (result?.trip as any)?.id || '',
       ).trim();
@@ -127,12 +166,17 @@ export function CloneBlueprintModal({
       }
       haptics.success();
       showToast.success(
-        'Trip Created Offline & Online',
-        `${result.trip.title} synced cleanly.`,
+        'Trip Created',
+        `${result.trip.title} was created on the server.`,
       );
       onClose();
       router.replace(`/trips/${clonedTripId}` as any);
     } catch (err) {
+      if (
+        !communityScopeCurrent(captured.scope) ||
+        modalScope.current !== captured
+      )
+        return;
       const normalized = normalizeApiError(err);
       const msg = normalized.message || 'Unable to clone blueprint right now.';
       setErrorMsg(msg);
@@ -141,6 +185,7 @@ export function CloneBlueprintModal({
   };
 
   const currency = blueprint.currency || 'INR';
+  if (!canShow) return null;
 
   return (
     <BottomSheet

@@ -38,9 +38,11 @@ export default function CommunityBlueprintDetailScreen() {
   const insets = useSafeAreaInsets();
   const styles = useMemo(() => createStyles(colors), [colors]);
 
-  const { data: blueprint, isLoading } = useBlueprintDetail(
-    Array.isArray(slug) ? slug[0] : slug,
-  );
+  const {
+    data: blueprint,
+    isLoading,
+    refetch,
+  } = useBlueprintDetail(Array.isArray(slug) ? slug[0] : slug);
   const [budgetExpanded, setBudgetExpanded] = useState(true);
   const [showCloneModal, setShowCloneModal] = useState(false);
 
@@ -87,8 +89,15 @@ export default function CommunityBlueprintDetailScreen() {
         <View style={styles.centerBox}>
           <AppIcon name="map" size={32} color={colors.textTertiary} />
           <Text style={[styles.heroTitle, { color: colors.textPrimary }]}>
-            Blueprint not found
+            Blueprint unavailable
           </Text>
+          <Button
+            title="Try Again"
+            variant="outline"
+            onPress={() => {
+              void refetch();
+            }}
+          />
           <Button
             title="Go Back"
             variant="outline"
