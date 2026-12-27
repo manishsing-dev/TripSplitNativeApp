@@ -12,6 +12,18 @@ function fixture(realExpenses = false, realConflicts = false) {
   const replies = [];
   const db = {
     saveTrip: async () => {},
+    applyAuthoritativeTripSnapshot: async (trip, members, guard) => {
+      guard?.();
+      await db.saveTrip(trip);
+      guard?.();
+      return 'applied';
+    },
+    applyAuthoritativeExpenseSnapshot: async (expense, splits, guard) => {
+      guard?.();
+      await db.saveExpense(expense);
+      guard?.();
+      return 'applied';
+    },
     enqueueSync: async row => {
       const item = {
         ...row,
@@ -58,11 +70,12 @@ function fixture(realExpenses = false, realConflicts = false) {
       },
       onSyncAccountChange: () => () => {},
       hasSyncAccount: () => session.active,
+      getSyncAccountId: () => (session.active ? 'me' : null),
     },
     'hooks/@tanstack/react-query': { useQuery: options => options },
     'stores/auth.store': {
       useAuthStore: Object.assign(() => true, {
-        getState: () => ({ user: { _id: 'me' } }),
+        getState: () => ({ isAuthenticated: true, user: { _id: 'me' } }),
       }),
     },
 
@@ -870,9 +883,25 @@ for (const [currency, major, minor] of [
             trips: [
               {
                 _id: 't',
+                title: 'Synthetic trip',
+                status: 'active',
+                startDate: '2026-12-01',
+                endDate: '2026-12-01',
+                updatedAt: '2026-12-01T00:00:00.000Z',
                 baseCurrency: currency,
                 totalBudget: major,
                 totalSpentBase: major,
+                members: [
+                  {
+                    userId: 'me',
+                    displayName: 'Synthetic self',
+                    role: 'owner',
+                    isActive: true,
+                    totalPaidBase: major,
+                    totalOwesBase: major,
+                  },
+                ],
+                memberCount: 1,
               },
             ],
             expenses: [
@@ -883,6 +912,27 @@ for (const [currency, major, minor] of [
                 localCurrency: currency,
                 amountBase: 1.234,
                 baseCurrency: 'KWD',
+                title: 'Synthetic expense',
+                category: 'other',
+                stopId: 's',
+                date: '2026-12-01',
+                createdAt: '2026-12-01',
+                updatedAt: '2026-12-01T00:00:00.000Z',
+                exchangeRateUsed: 1,
+                paidBy: 'me',
+                paidByName: 'Synthetic self',
+                splitMethod: 'personal',
+                isSettled: true,
+                isArchived: false,
+                splits: [
+                  {
+                    userId: 'me',
+                    displayName: 'Synthetic self',
+                    amountLocal: major,
+                    amountBase: 1.234,
+                    isPaid: true,
+                  },
+                ],
               },
             ],
             settlements: [],
@@ -1366,29 +1416,54 @@ test('IMP-17 compares actual currency exponents and retains pending drafts acros
       { amountLocal: major, currency, tripId: 't' },
       't',
     );
-    const page = expense => ({
-      success: true,
-      data: {
-        serverTimestamp: '2026-12-19T00:00:00.000Z',
-        trips: [],
-        expenses: [
-          {
-            _id: 'x',
-            tripId: 't',
-            amountLocal: major,
-            localCurrency: currency,
-            amountBase: major,
-            baseCurrency: currency,
-            updatedAt: '2026-12-18T13:00:00.000Z',
-            ...expense,
-          },
-        ],
-        settlements: [],
-        revokedTripIds: [],
-        hasMore: false,
-        nextCursor: null,
-      },
-    });
+    const page = expense => {
+      const row = {
+        _id: 'x',
+        tripId: 't',
+        stopId: 's',
+        title: 'Synthetic expense',
+        category: 'other',
+        amountLocal: major,
+        localCurrency: currency,
+        amountBase: major,
+        baseCurrency: currency,
+        updatedAt: '2026-12-18T13:00:00.000Z',
+        createdAt: '2026-12-18T10:00:00.000Z',
+        date: '2026-12-18',
+        exchangeRateUsed: 1,
+        paidBy: 'me',
+        paidByName: 'Synthetic self',
+        splitMethod: 'personal',
+        isSettled: true,
+        isArchived: false,
+        ...expense,
+      };
+      return {
+        success: true,
+        data: {
+          serverTimestamp: '2026-12-19T00:00:00.000Z',
+          trips: [],
+          expenses: [
+            {
+              ...row,
+              splits: [
+                {
+                  userId: 'me',
+                  displayName: 'Synthetic self',
+                  amountLocal: row.amountLocal,
+                  amountBase: row.amountBase,
+                  isPaid: true,
+                },
+              ],
+            },
+          ],
+          settlements: [],
+          revokedTripIds: [],
+          hasMore: false,
+          nextCursor: null,
+        },
+      };
+    };
     replies.push(
       page({}),
       page({ amountLocal: major + 1, updatedAt: '2026-12-18T11:00:00.000Z' }),
@@ -1401,7 +1476,9 @@ test('IMP-17 compares actual currency exponents and retains pending drafts acros
       page({ amountLocal: major + 1 }),
     );
     for (let i = 0; i < 3; i++) {
-      assert.deepEqual((await engine.pullRemoteChanges()).errors, []);
+      const result = await engine.pullRemoteChanges();
+      if (i === 2) assert.match(result.errors[0], /split snapshot unavailable/);
+      else assert.deepEqual(result.errors, []);
       assert.equal(local.syncStatus, 'PENDING');
       assert.equal(items.get(id).status, 'PENDING');
     }

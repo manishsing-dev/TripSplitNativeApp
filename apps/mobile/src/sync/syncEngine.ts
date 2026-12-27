@@ -1,4 +1,9 @@
 import { stripOfflineSettlementLinks } from '../utils/offlineSettlementPrivacy';
+import {
+  currentSyncMemberIds,
+  verifiedTripSnapshot,
+  verifiedExpenseSnapshot,
+} from '../utils/syncSnapshotProof';
 import { toMajorUnits, toMinorUnits } from '../utils/money/money';
 import { getSessionEpoch, hasSyncAccount } from '../db/sessionEpoch';
 // src/sync/syncEngine.ts
@@ -1071,35 +1076,31 @@ export class SyncEngine {
           return !!result;
         };
 
-        // Reconcile Trips
-        if (trips && Array.isArray(trips)) {
-          for (const t of trips) {
-            const tripRowId = t._id || t.id;
-            if (!tripRowId || (await shouldSkipRevoked(tripRowId))) continue;
-            await this.db.saveTrip({
-              id: tripRowId,
-              title: t.title,
-              description: t.description,
-              coverImage: t.coverImage,
-              startDate: t.startDate,
-              endDate: t.endDate,
-              status: t.status,
-              baseCurrency: t.baseCurrency,
-              totalBudgetMinor: toMinorUnits(
-                t.totalBudget ?? 0,
-                t.baseCurrency,
-              ),
-              totalSpentMinor: toMinorUnits(
-                t.totalSpentBase ?? 0,
-                t.baseCurrency,
-              ),
-              syncStatus: 'SYNCED',
-              updatedAt: t.updatedAt || new Date().toISOString(),
-              rawJson: JSON.stringify(t),
-            });
-            assertPullSession();
-            pulledCount++;
+        // Reconcile Trips with the full server member snapshot. A dirty
+        // local parent or child rollup is not overwritten, or checkpointed as
+        // if that server page had been applied.
+        const memberIds = trips.length
+          ? currentSyncMemberIds()
+          : new Set<string>();
+        for (const t of trips) {
+          const tripRowId = t._id || t.id;
+          if (!tripRowId || (await shouldSkipRevoked(tripRowId))) continue;
+          const verified = verifiedTripSnapshot(t, memberIds);
+          if (!verified) {
+            invalidateProgress = true;
+            throw new Error('Authoritative trip member snapshot unavailable');
           }
+          const outcome = await this.db.applyAuthoritativeTripSnapshot(
+            verified.trip,
+            verified.members,
+            assertPullSession,
+          );
+          assertPullSession();
+          if (outcome !== 'applied')
+            throw new Error(
+              'Local trip edits need review before applying the server member snapshot',
+            );
+          pulledCount++;
         }
 
         // Reconcile Expenses
@@ -1107,6 +1108,13 @@ export class SyncEngine {
           for (const e of expenses) {
             const expId = e._id || e.id;
             if (!expId || (await shouldSkipRevoked(e.tripId))) continue;
+            const verified = verifiedExpenseSnapshot(e);
+            if (!verified) {
+              invalidateProgress = true;
+              throw new Error(
+                'Authoritative expense split snapshot unavailable',
+              );
+            }
             const local = await this.db.getExpenseById(expId);
             assertPullSession();
             const evalResult = ConflictResolver.evaluateExpenseConflict(
@@ -1137,44 +1145,16 @@ export class SyncEngine {
               });
               assertPullSession();
             } else {
-              await this.db.saveExpense({
-                id: expId,
-                clientOperationId: e.clientOperationId || `srv_${expId}`,
-                tripId: e.tripId,
-                stopId: e.stopId,
-                title: e.title,
-                category: e.category,
-                amountMinor: toMinorUnits(
-                  e.amountLocal ?? 0,
-                  e.localCurrency || e.currency || e.baseCurrency,
-                ),
-                currency:
-                  e.localCurrency || e.currency || e.baseCurrency || 'INR',
-                amountBaseMinor: toMinorUnits(
-                  e.amountBase ?? 0,
-                  e.baseCurrency,
-                ),
-                baseCurrency: e.baseCurrency || 'INR',
-                exchangeRateUsed: e.exchangeRateUsed || 1,
-                paidBy: e.paidBy,
-                paidByName: e.paidByName || '',
-                splitMethod: e.splitMethod || 'equal',
-                date: e.date,
-                notes: e.notes || '',
-                latitude: e.location?.latitude ?? null,
-                longitude: e.location?.longitude ?? null,
-                locationJson: e.location
-                  ? JSON.stringify(e.location)
-                  : undefined,
-                tagsJson: e.tags ? JSON.stringify(e.tags) : undefined,
-                isSettled: Boolean(e.isSettled),
-                isArchived: Boolean(e.isArchived),
-                syncStatus: 'SYNCED',
-                createdAt: e.createdAt,
-                updatedAt: e.updatedAt || new Date().toISOString(),
-                rawJson: JSON.stringify(e),
-              });
+              const outcome = await this.db.applyAuthoritativeExpenseSnapshot(
+                verified.expense,
+                verified.splits,
+                assertPullSession,
+              );
               assertPullSession();
+              if (outcome !== 'applied')
+                throw new Error(
+                  'Local expense edits need review before applying the server split snapshot',
+                );
               pulledCount++;
             }
           }

@@ -4,6 +4,7 @@ let mockEpoch = 1;
 jest.mock('../db/sessionEpoch', () => ({
   getSessionEpoch: () => mockEpoch,
   hasSyncAccount: () => true,
+  getSyncAccountId: () => 'self',
 }));
 jest.mock('../services/api/client', () => ({
   __esModule: true,
@@ -20,11 +21,27 @@ const mockDb = {
   setSyncMetadata: jest.fn(async (key: string, val: string) => {
     mockMetadata.set(key, val);
   }),
-  saveTrip: jest.fn(async () => {}),
+  saveTrip: jest.fn(async (_trip: any) => {}),
+  applyAuthoritativeTripSnapshot: jest.fn(
+    async (trip: any, _members: any[], guard?: () => void) => {
+      guard?.();
+      await mockDb.saveTrip(trip);
+      guard?.();
+      return 'applied';
+    },
+  ),
   deleteTrip: jest.fn(async () => {}),
   getExpenses: jest.fn(async () => [] as any[]),
   getExpenseById: jest.fn(async () => null),
   saveExpense: jest.fn(async (_expense: any) => {}),
+  applyAuthoritativeExpenseSnapshot: jest.fn(
+    async (expense: any, _splits: any[], guard?: () => void) => {
+      guard?.();
+      await mockDb.saveExpense(expense);
+      guard?.();
+      return 'applied';
+    },
+  ),
   updateExpense: jest.fn(async () => {}),
   deleteExpense: jest.fn(async () => {}),
   saveSettlement: jest.fn(async () => {}),
@@ -63,6 +80,62 @@ import {
   readSyncPullContinuation,
 } from '../db/syncPullContinuation';
 import { notifyTripRevocation, tripRevocationKey } from '../db/tripRevocation';
+
+const fixtureDate = '2026-12-17T01:00:00.000Z';
+const fixtureTrip = (value: Record<string, any>) => ({
+  title: 'Synthetic trip',
+  status: 'active',
+  baseCurrency: 'INR',
+  startDate: fixtureDate,
+  endDate: fixtureDate,
+  updatedAt: fixtureDate,
+  totalSpentBase: 0,
+  members: [
+    {
+      userId: 'self',
+      displayName: 'Synthetic self',
+      role: 'owner',
+      isActive: true,
+      totalPaidBase: 0,
+      totalOwesBase: 0,
+    },
+  ],
+  memberCount: 1,
+  ...value,
+});
+const fixtureExpense = (value: Record<string, any>) => {
+  const result = {
+    title: 'Synthetic expense',
+    category: 'food',
+    stopId: 'stop-fixture',
+    amountLocal: 1,
+    amountBase: 1,
+    localCurrency: 'INR',
+    baseCurrency: 'INR',
+    exchangeRateUsed: 1,
+    date: fixtureDate,
+    createdAt: fixtureDate,
+    updatedAt: fixtureDate,
+    paidBy: 'self',
+    paidByName: 'Synthetic self',
+    splitMethod: 'personal',
+    isSettled: true,
+    isArchived: false,
+    ...value,
+  };
+  return {
+    splits: [
+      {
+        userId: 'self',
+        displayName: 'Synthetic self',
+        amountLocal: result.amountLocal,
+        amountBase: result.amountBase,
+        isPaid: true,
+      },
+    ],
+    ...result,
+  };
+};
 
 describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Pagination & Revocation', () => {
   beforeEach(() => {
@@ -126,12 +199,12 @@ describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Paginatio
       data: {
         serverTimestamp: '2026-12-17T02:00:00.000Z',
         trips: [
-          {
+          fixtureTrip({
             _id: 'trip_A',
             title: 'Trip A',
             status: 'active',
             baseCurrency: 'INR',
-          },
+          }),
         ],
         expenses: [],
         settlements: [],
@@ -160,12 +233,12 @@ describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Paginatio
       data: {
         serverTimestamp: '2026-12-17T02:05:00.000Z',
         trips: [
-          {
+          fixtureTrip({
             _id: 'trip_B',
             title: 'Trip B Modified',
             status: 'active',
             baseCurrency: 'INR',
-          },
+          }),
         ],
         expenses: [],
         settlements: [],
@@ -201,7 +274,7 @@ describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Paginatio
           serverTimestamp: '2026-12-17T03:00:00.000Z',
           trips: [],
           expenses: [
-            {
+            fixtureExpense({
               _id: 'exp_1',
               tripId: 't1',
               title: 'P1',
@@ -210,7 +283,7 @@ describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Paginatio
               amountBase: 10,
               date: '2026-12-17',
               createdAt: '2026-12-17',
-            },
+            }),
           ],
           settlements: [],
           revokedTripIds: [],
@@ -352,6 +425,12 @@ describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Paginatio
       hasMore: false,
       nextCursor: null,
       ...data,
+      ...(Array.isArray(data.trips)
+        ? { trips: data.trips.map((t: any) => fixtureTrip(t)) }
+        : {}),
+      ...(Array.isArray(data.expenses)
+        ? { expenses: data.expenses.map((e: any) => fixtureExpense(e)) }
+        : {}),
     },
   });
   it('consumes 205 expense rows across fixed snapshot pages, retaining original scoped watermark', async () => {
@@ -1069,13 +1148,11 @@ describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Paginatio
     mockMetadata.set('last_sync_timestamp', watermark);
     mockPost.mockImplementation(cappedRows);
     const engine = new SyncEngine();
-    const push = jest
-      .spyOn(engine, 'pushPendingChanges')
-      .mockResolvedValue({
-        pushedCount: 0,
-        conflicts: 0,
-        errors: ['Push unavailable'],
-      });
+    const push = jest.spyOn(engine, 'pushPendingChanges').mockResolvedValue({
+      pushedCount: 0,
+      conflicts: 0,
+      errors: ['Push unavailable'],
+    });
     try {
       const result = await engine.sync();
       expect(result.pulledCount).toBe(200);
@@ -1091,6 +1168,241 @@ describe('BE-QA-008, BE-QA-010 & BE-QA-011: Mobile SyncEngine Cursors, Paginatio
       stopIdleTimer(engine);
     }
   }, 30000);
+  it('applies exact server member and split snapshots including JPY/KWD identities and roles, parent/child together', async () => {
+    mockMetadata.set('last_sync_timestamp', watermark);
+    mockPost.mockResolvedValueOnce(
+      page({
+        trips: [
+          {
+            _id: 't1',
+            baseCurrency: 'KWD',
+            totalSpentBase: 1.234,
+            members: [
+              {
+                userId: 'self',
+                displayName: 'Current payer',
+                role: 'owner',
+                isActive: true,
+                totalPaidBase: 1.234,
+                totalOwesBase: 0.617,
+              },
+              {
+                userId: 'other',
+                displayName: 'Member',
+                role: 'member',
+                isActive: true,
+                totalPaidBase: 0,
+                totalOwesBase: 0.617,
+              },
+            ],
+            memberCount: 2,
+          },
+        ],
+        expenses: [
+          {
+            _id: 'e1',
+            tripId: 't1',
+            localCurrency: 'JPY',
+            baseCurrency: 'KWD',
+            amountLocal: 200,
+            amountBase: 1.234,
+            exchangeRateUsed: 0.00617,
+            splitMethod: 'equal',
+            splits: [
+              {
+                userId: 'self',
+                displayName: 'Current payer',
+                amountLocal: 100,
+                amountBase: 0.617,
+                isPaid: true,
+              },
+              {
+                userId: 'other',
+                displayName: 'Member',
+                amountLocal: 100,
+                amountBase: 0.617,
+                isPaid: false,
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    expect((await new SyncEngine().pullRemoteChanges()).errors).toEqual([]);
+    expect(mockDb.applyAuthoritativeTripSnapshot).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 't1', totalSpentMinor: 1234 }),
+      [
+        expect.objectContaining({
+          userId: 'self',
+          role: 'owner',
+          totalPaidMinor: 1234,
+          totalOwesMinor: 617,
+        }),
+        expect.objectContaining({
+          userId: 'other',
+          totalPaidMinor: 0,
+          totalOwesMinor: 617,
+        }),
+      ],
+      expect.any(Function),
+    );
+    expect(mockDb.applyAuthoritativeExpenseSnapshot).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'e1',
+        amountMinor: 200,
+        amountBaseMinor: 1234,
+      }),
+      [
+        expect.objectContaining({
+          userId: 'self',
+          amountMinor: 100,
+          amountBaseMinor: 617,
+          isPaid: true,
+        }),
+        expect.objectContaining({
+          userId: 'other',
+          amountMinor: 100,
+          amountBaseMinor: 617,
+          isPaid: false,
+        }),
+      ],
+      expect.any(Function),
+    );
+    expect(mockMetadata.get('last_sync_timestamp')).toBe(snapshot);
+  });
+  it.each([
+    { members: undefined },
+    { members: [], memberCount: 0 },
+    {
+      members: [
+        {
+          userId: 'other',
+          displayName: 'Other',
+          role: 'owner',
+          isActive: true,
+          totalPaidBase: 0,
+          totalOwesBase: 0,
+        },
+      ],
+      memberCount: 1,
+    },
+    { memberCount: 9 },
+    {
+      members: [
+        {
+          userId: 'self',
+          displayName: 'Current',
+          role: 'owner',
+          isActive: true,
+          totalPaidBase: NaN,
+          totalOwesBase: 0,
+        },
+      ],
+      memberCount: 1,
+    },
+  ])(
+    'rejects incomplete/unowned member snapshot %j before parent write and watermark',
+    async incomplete => {
+      mockMetadata.set('last_sync_timestamp', watermark);
+      mockPost.mockResolvedValueOnce(
+        page({ trips: [{ _id: 't1', ...incomplete }] }),
+      );
+      expect((await new SyncEngine().pullRemoteChanges()).errors[0]).toContain(
+        'member snapshot unavailable',
+      );
+      expect(mockDb.applyAuthoritativeTripSnapshot).not.toHaveBeenCalled();
+      expect(mockMetadata.get('last_sync_timestamp')).toBe(watermark);
+    },
+  );
+  it.each([
+    { splits: undefined },
+    { splits: [], splitMethod: 'equal' },
+    { splits: [], splitMethod: 'personal' },
+    {
+      splits: [
+        {
+          userId: 'self',
+          displayName: 'Current',
+          amountLocal: 0.99,
+          amountBase: 1,
+          isPaid: true,
+        },
+      ],
+    },
+    {
+      splits: [
+        {
+          userId: 'self',
+          displayName: 'Current',
+          amountLocal: 0.5,
+          amountBase: 0.5,
+          isPaid: true,
+        },
+        {
+          userId: 'self',
+          displayName: 'Current',
+          amountLocal: 0.5,
+          amountBase: 0.5,
+          isPaid: true,
+        },
+      ],
+    },
+    { localCurrency: 'XYZ' },
+  ])(
+    'rejects incomplete/unverified split snapshot %j before parent write and watermark',
+    async incomplete => {
+      mockMetadata.set('last_sync_timestamp', watermark);
+      mockPost.mockResolvedValueOnce(
+        page({ expenses: [{ _id: 'e1', tripId: 't1', ...incomplete }] }),
+      );
+      expect((await new SyncEngine().pullRemoteChanges()).errors[0]).toContain(
+        'split snapshot unavailable',
+      );
+      expect(mockDb.applyAuthoritativeExpenseSnapshot).not.toHaveBeenCalled();
+      expect(mockMetadata.get('last_sync_timestamp')).toBe(watermark);
+    },
+  );
+  it('accepts explicit zero-total empty splits as known complete, not missing; protected race stops watermark', async () => {
+    mockMetadata.set('last_sync_timestamp', watermark);
+    mockPost.mockResolvedValueOnce(
+      page({
+        expenses: [
+          {
+            _id: 'zero',
+            tripId: 't1',
+            amountLocal: 0,
+            amountBase: 0,
+            splits: [],
+          },
+        ],
+      }),
+    );
+    mockDb.applyAuthoritativeExpenseSnapshot.mockResolvedValueOnce('protected');
+    const pending = await new SyncEngine().pullRemoteChanges();
+    expect(pending.errors[0]).toContain('Local expense edits');
+    expect(mockDb.saveExpense).not.toHaveBeenCalled();
+    expect(mockMetadata.get('last_sync_timestamp')).toBe(watermark);
+    mockPost.mockResolvedValueOnce(
+      page({
+        expenses: [
+          {
+            _id: 'zero',
+            tripId: 't1',
+            amountLocal: 0,
+            amountBase: 0,
+            splits: [],
+          },
+        ],
+      }),
+    );
+    expect((await new SyncEngine().pullRemoteChanges()).errors).toEqual([]);
+    expect(mockDb.applyAuthoritativeExpenseSnapshot).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 'zero', amountMinor: 0 }),
+      [],
+      expect.any(Function),
+    );
+    expect(mockMetadata.get('last_sync_timestamp')).toBe(snapshot);
+  });
 });
 
 describe('BE-QA-008: same-account sync request scheduling', () => {

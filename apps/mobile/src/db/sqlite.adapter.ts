@@ -12,6 +12,13 @@ import {
   SyncOperationType,
 } from './database.interface';
 import { buildStopMapper } from './remap.utils';
+import {
+  mayApplyTripSnapshot,
+  mayApplyExpenseSnapshot,
+  replaceAuthoritativeMembers,
+  replaceAuthoritativeSplits,
+  type AuthoritativeSnapshotResult,
+} from './authoritativeSnapshot';
 
 type Db = SQLite.SQLiteDatabase;
 
@@ -69,6 +76,7 @@ export class SQLiteDatabaseAdapter implements ILocalDatabase {
 
   /** Serializes ALL writes so a transaction never absorbs unrelated statements. */
   private writeLock: Promise<void> = Promise.resolve();
+  private facade: Db | null = null;
 
   // ==================================================================
   // INIT + MIGRATIONS
@@ -103,10 +111,42 @@ export class SQLiteDatabaseAdapter implements ILocalDatabase {
     this.db = db;
   }
 
-  private async getDb(): Promise<Db> {
+  private async getRawDb(): Promise<Db> {
     if (!this.db) await this.initialize();
     if (!this.db) throw new Error('[DB] Database failed to initialize');
     return this.db;
+  }
+
+  private serializeStatement<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.writeLock.then(fn);
+    this.writeLock = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  // Reads use the same queue as write transactions so no observer on this
+  // SQLite connection can see a parent without its complete child rows.
+  private async getDb(): Promise<Db> {
+    const raw = await this.getRawDb();
+    if (!this.facade)
+      this.facade = {
+        execAsync: sql => this.serializeStatement(() => raw.execAsync(sql)),
+        runAsync: (sql, ...params) =>
+          this.serializeStatement(() => raw.runAsync(sql, ...params)),
+        getFirstAsync: <T = any>(sql: string, ...params: any[]) =>
+          this.serializeStatement(() => raw.getFirstAsync<T>(sql, ...params)),
+        getAllAsync: <T = any>(sql: string, ...params: any[]) =>
+          this.serializeStatement(() => raw.getAllAsync<T>(sql, ...params)),
+        withTransactionAsync: async <T>(
+          _task: () => Promise<T>,
+        ): Promise<T> => {
+          throw new Error('Use adapter atomic transaction');
+        },
+        closeAsync: () => raw.closeAsync(),
+      };
+    return this.facade;
   }
 
   private async ensureColumn(
@@ -282,7 +322,7 @@ export class SQLiteDatabaseAdapter implements ILocalDatabase {
    */
   private runExclusive<T>(fn: (db: Db) => Promise<T>): Promise<T> {
     const run = this.writeLock.then(async () => {
-      const db = await this.getDb();
+      const db = await this.getRawDb();
       await db.execAsync('BEGIN IMMEDIATE');
       try {
         const result = await fn(db);
@@ -369,6 +409,23 @@ export class SQLiteDatabaseAdapter implements ILocalDatabase {
         merged.updatedAt,
       ],
     );
+  }
+
+  async applyAuthoritativeTripSnapshot(
+    trip: LocalTrip,
+    members: LocalTripMember[],
+    guard: () => void = () => {},
+  ): Promise<AuthoritativeSnapshotResult> {
+    return this.runExclusive(async db => {
+      if (!(await mayApplyTripSnapshot(db, trip, members, guard)))
+        return 'protected';
+      guard();
+      await this._saveTrip(db, trip);
+      guard();
+      await replaceAuthoritativeMembers(db, trip.id, members, guard);
+      guard();
+      return 'applied';
+    });
   }
 
   async saveTrip(trip: Partial<LocalTrip>): Promise<void> {
@@ -719,6 +776,23 @@ export class SQLiteDatabaseAdapter implements ILocalDatabase {
         );
       }
     }
+  }
+
+  async applyAuthoritativeExpenseSnapshot(
+    expense: LocalExpense,
+    splits: LocalSplit[],
+    guard: () => void = () => {},
+  ): Promise<AuthoritativeSnapshotResult> {
+    return this.runExclusive(async db => {
+      if (!(await mayApplyExpenseSnapshot(db, expense, splits, guard)))
+        return 'protected';
+      guard();
+      await this._saveExpense(db, expense);
+      guard();
+      await replaceAuthoritativeSplits(db, expense.id, splits, guard);
+      guard();
+      return 'applied';
+    });
   }
 
   async saveExpense(

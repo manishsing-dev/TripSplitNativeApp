@@ -11,6 +11,14 @@ import {
   SyncEntityType,
   SyncOperationType,
 } from './database.interface';
+import {
+  mayApplyTripSnapshot,
+  mayApplyExpenseSnapshot,
+  replaceAuthoritativeMembers,
+  replaceAuthoritativeSplits,
+  type AuthoritativeSnapshotResult,
+} from './authoritativeSnapshot';
+type Db = SQLite.SQLiteDatabase;
 
 export class SQLiteDatabaseAdapter implements ILocalDatabase {
   constructor(private readonly dbName: string) {}
@@ -21,6 +29,8 @@ export class SQLiteDatabaseAdapter implements ILocalDatabase {
 
   private db: SQLite.SQLiteDatabase | null = null;
   private initPromise: Promise<void> | null = null;
+  private writeLock: Promise<void> = Promise.resolve();
+  private facade: Db | null = null;
 
   async initialize(): Promise<void> {
     if (this.initPromise) return this.initPromise;
@@ -40,9 +50,60 @@ export class SQLiteDatabaseAdapter implements ILocalDatabase {
     return this.initPromise;
   }
 
-  private async getDb(): Promise<SQLite.SQLiteDatabase> {
+  private async getRawDb(): Promise<Db> {
     await this.initialize();
-    return this.db!;
+    if (!this.db) throw new Error('[DB] Database failed to initialize');
+    return this.db;
+  }
+
+  private serializeStatement<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.writeLock.then(fn);
+    this.writeLock = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  // Every existing statement uses this serialized connection facade. The
+  // raw transaction below owns the same lock for its entire parent/child
+  // snapshot so unrelated local writes or reads cannot be absorbed into it.
+  private async getDb(): Promise<Db> {
+    const raw = await this.getRawDb();
+    if (!this.facade)
+      this.facade = {
+        execAsync: sql => this.serializeStatement(() => raw.execAsync(sql)),
+        runAsync: (sql, ...params) =>
+          this.serializeStatement(() => raw.runAsync(sql, ...params)),
+        getFirstAsync: <T = any>(sql: string, ...params: any[]) =>
+          this.serializeStatement(() => raw.getFirstAsync<T>(sql, ...params)),
+        getAllAsync: <T = any>(sql: string, ...params: any[]) =>
+          this.serializeStatement(() => raw.getAllAsync<T>(sql, ...params)),
+        withTransactionAsync: async <T>(
+          _task: () => Promise<T>,
+        ): Promise<T> => {
+          throw new Error('Use adapter atomic transaction');
+        },
+        closeAsync: () => raw.closeAsync(),
+      };
+    return this.facade;
+  }
+
+  private runExclusive<T>(fn: (db: Db) => Promise<T>): Promise<T> {
+    return this.serializeStatement(async () => {
+      const raw = await this.getRawDb();
+      await raw.execAsync('BEGIN IMMEDIATE');
+      try {
+        const result = await fn(raw);
+        await raw.execAsync('COMMIT');
+        return result;
+      } catch (error) {
+        try {
+          await raw.execAsync('ROLLBACK');
+        } catch {}
+        throw error;
+      }
+    });
   }
 
   private async runMigrations(): Promise<void> {
@@ -214,7 +275,10 @@ export class SQLiteDatabaseAdapter implements ILocalDatabase {
   }
 
   async getTripById(id: string): Promise<LocalTrip | null> {
-    const db = await this.getDb();
+    return this._getTrip(await this.getDb(), id);
+  }
+
+  private async _getTrip(db: Db, id: string): Promise<LocalTrip | null> {
     const row = await db.getFirstAsync<any>(
       `SELECT id, title, description, cover_image as coverImage, start_date as startDate,
               end_date as endDate, status, base_currency as baseCurrency,
@@ -226,9 +290,8 @@ export class SQLiteDatabaseAdapter implements ILocalDatabase {
     return row || null;
   }
 
-  async saveTrip(trip: Partial<LocalTrip>): Promise<void> {
-    const db = await this.getDb();
-    const existing = trip.id ? await this.getTripById(trip.id) : null;
+  private async _saveTrip(db: Db, trip: Partial<LocalTrip>): Promise<void> {
+    const existing = trip.id ? await this._getTrip(db, trip.id) : null;
     const now = new Date().toISOString();
 
     const merged: LocalTrip = {
@@ -269,6 +332,27 @@ export class SQLiteDatabaseAdapter implements ILocalDatabase {
         merged.updatedAt,
       ],
     );
+  }
+
+  async saveTrip(trip: Partial<LocalTrip>): Promise<void> {
+    await this.runExclusive(db => this._saveTrip(db, trip));
+  }
+
+  async applyAuthoritativeTripSnapshot(
+    trip: LocalTrip,
+    members: LocalTripMember[],
+    guard: () => void = () => {},
+  ): Promise<AuthoritativeSnapshotResult> {
+    return this.runExclusive(async db => {
+      if (!(await mayApplyTripSnapshot(db, trip, members, guard)))
+        return 'protected';
+      guard();
+      await this._saveTrip(db, trip);
+      guard();
+      await replaceAuthoritativeMembers(db, trip.id, members, guard);
+      guard();
+      return 'applied';
+    });
   }
 
   async saveTrips(trips: Partial<LocalTrip>[]): Promise<void> {
@@ -385,24 +469,25 @@ export class SQLiteDatabaseAdapter implements ILocalDatabase {
     tripId: string,
     members: LocalTripMember[],
   ): Promise<void> {
-    const db = await this.getDb();
-    for (const m of members) {
-      await db.runAsync(
-        `INSERT OR REPLACE INTO trip_members (
+    await this.runExclusive(async db => {
+      for (const m of members) {
+        await db.runAsync(
+          `INSERT OR REPLACE INTO trip_members (
           trip_id, user_id, display_name, photo_url, role, is_active, total_paid_minor, total_owes_minor
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          tripId,
-          m.userId,
-          m.displayName,
-          m.photoURL || '',
-          m.role || 'member',
-          m.isActive ? 1 : 0,
-          m.totalPaidMinor || 0,
-          m.totalOwesMinor || 0,
-        ],
-      );
-    }
+          [
+            tripId,
+            m.userId,
+            m.displayName,
+            m.photoURL || '',
+            m.role || 'member',
+            m.isActive ? 1 : 0,
+            m.totalPaidMinor || 0,
+            m.totalOwesMinor || 0,
+          ],
+        );
+      }
+    });
   }
 
   // ----------------------------------------------------------
@@ -458,7 +543,10 @@ export class SQLiteDatabaseAdapter implements ILocalDatabase {
   }
 
   async getExpenseById(id: string): Promise<LocalExpense | null> {
-    const db = await this.getDb();
+    return this._getExpense(await this.getDb(), id);
+  }
+
+  private async _getExpense(db: Db, id: string): Promise<LocalExpense | null> {
     const row = await db.getFirstAsync<any>(
       `SELECT id, client_operation_id as clientOperationId, trip_id as tripId, stop_id as stopId,
               title, category, amount_minor as amountMinor, currency,
@@ -510,12 +598,12 @@ export class SQLiteDatabaseAdapter implements ILocalDatabase {
     };
   }
 
-  async saveExpense(
+  private async _saveExpense(
+    db: Db,
     expense: Partial<LocalExpense>,
     splits?: LocalSplit[],
   ): Promise<void> {
-    const db = await this.getDb();
-    const existing = expense.id ? await this.getExpenseById(expense.id) : null;
+    const existing = expense.id ? await this._getExpense(db, expense.id) : null;
     const now = new Date().toISOString();
 
     const merged: LocalExpense = {
@@ -638,6 +726,30 @@ export class SQLiteDatabaseAdapter implements ILocalDatabase {
         );
       }
     }
+  }
+
+  async saveExpense(
+    expense: Partial<LocalExpense>,
+    splits?: LocalSplit[],
+  ): Promise<void> {
+    await this.runExclusive(db => this._saveExpense(db, expense, splits));
+  }
+
+  async applyAuthoritativeExpenseSnapshot(
+    expense: LocalExpense,
+    splits: LocalSplit[],
+    guard: () => void = () => {},
+  ): Promise<AuthoritativeSnapshotResult> {
+    return this.runExclusive(async db => {
+      if (!(await mayApplyExpenseSnapshot(db, expense, splits, guard)))
+        return 'protected';
+      guard();
+      await this._saveExpense(db, expense);
+      guard();
+      await replaceAuthoritativeSplits(db, expense.id, splits, guard);
+      guard();
+      return 'applied';
+    });
   }
 
   async updateExpense(

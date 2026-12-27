@@ -92,8 +92,13 @@ async function guardedOperation(
     first.startsWith('plan_')
   )
     await assertTripAuthorized(db, first.slice(5));
-  if (key === 'saveTrip') await assertTripAuthorized(db, first?.id);
-  if (key === 'saveExpense' || key === 'saveSettlement')
+  if (key === 'saveTrip' || key === 'applyAuthoritativeTripSnapshot')
+    await assertTripAuthorized(db, first?.id);
+  if (
+    key === 'saveExpense' ||
+    key === 'saveSettlement' ||
+    key === 'applyAuthoritativeExpenseSnapshot'
+  )
     await assertTripAuthorized(db, first?.tripId);
   if (key === 'saveSettlement')
     args = [sanitizeOfflineSettlementRecord(first), ...args.slice(1)];
@@ -176,6 +181,20 @@ export function scopedDatabase(
         });
         lease.active++;
         try {
+          if (
+            key === 'applyAuthoritativeTripSnapshot' ||
+            key === 'applyAuthoritativeExpenseSnapshot'
+          ) {
+            const callerGuard = args[2];
+            args = [
+              args[0],
+              args[1],
+              () => {
+                assertSessionEpoch(started);
+                if (typeof callerGuard === 'function') callerGuard();
+              },
+            ];
+          }
           const result = await guardedOperation(lease.db, key, args);
           assertSessionEpoch(started);
           return result;

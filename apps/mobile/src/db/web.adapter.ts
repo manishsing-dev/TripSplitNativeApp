@@ -121,6 +121,18 @@ export class WebDatabaseAdapter implements ILocalDatabase {
     };
   }
 
+  async applyAuthoritativeTripSnapshot(
+    _trip: LocalTrip,
+    _members: LocalTripMember[],
+    _guard?: () => void,
+  ): Promise<'applied' | 'protected'> {
+    // AsyncStorage's independent trip/member keys cannot be committed as a
+    // transaction. Never pretend the complete offline snapshot was applied.
+    throw new Error(
+      'Atomic authoritative offline snapshot unavailable on this platform',
+    );
+  }
+
   async saveTrip(trip: Partial<LocalTrip>): Promise<void> {
     await this.saveTrips([trip]);
   }
@@ -411,6 +423,16 @@ export class WebDatabaseAdapter implements ILocalDatabase {
       splitsMap.set(merged.id, splits);
       await this.saveMap(KEYS.SPLITS, splitsMap);
     }
+  }
+
+  async applyAuthoritativeExpenseSnapshot(
+    _expense: LocalExpense,
+    _splits: LocalSplit[],
+    _guard?: () => void,
+  ): Promise<'applied' | 'protected'> {
+    throw new Error(
+      'Atomic authoritative offline snapshot unavailable on this platform',
+    );
   }
 
   async saveExpense(
