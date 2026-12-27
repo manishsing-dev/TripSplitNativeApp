@@ -2,6 +2,7 @@ import apiClient, { ApiResponse } from './client';
 import type {
   BlueprintVisibility,
   CloneBlueprintInput,
+  CloneBlueprintPreview,
   CloneBlueprintResponse,
   CommunityBlueprint,
   CommunityFeedFilters,
@@ -47,13 +48,25 @@ export const communityApi = {
     return apiClient.get(`/community/blueprints/${encodeURIComponent(slug)}`);
   },
 
+  previewClone: async (
+    slug: string,
+    payload: CloneBlueprintInput,
+  ): Promise<ApiResponse<CloneBlueprintPreview>> => {
+    return apiClient.post(
+      `/community/blueprints/${encodeURIComponent(slug)}/preview`,
+      payload,
+    );
+  },
+
   cloneBlueprint: async (
     slug: string,
     payload: CloneBlueprintInput,
+    operationId: string,
   ): Promise<ApiResponse<CloneBlueprintResponse>> => {
     return apiClient.post(
       `/community/blueprints/${encodeURIComponent(slug)}/clone`,
       payload,
+      { headers: { 'Idempotency-Key': operationId } },
     );
   },
 

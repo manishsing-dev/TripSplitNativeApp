@@ -6,6 +6,13 @@ import { expenseRepository } from '../repositories/expense.repository';
 import { getLocalDatabase } from '../db';
 import { getTripRevocationRevision } from '../db/tripRevocation';
 import { expenseCurrencyExponent } from '../utils/expenseFxReview';
+import { serverCurrencyExponent } from '../utils/bookingSnapshotMoney';
+import {
+  reviewedClonePreview,
+  validCloneSelection,
+  validClonePreviewId,
+  validCloneOperationId,
+} from '../utils/communityMoney';
 import {
   plannerSectionScope,
   readScopedPlanner,
@@ -52,7 +59,7 @@ function confirmedClone(
     !tripId ||
     ((trip as any).id != null && (trip as any).id !== tripId) ||
     trip.createdBy !== scope.owner ||
-    expenseCurrencyExponent(trip.baseCurrency) == null ||
+    serverCurrencyExponent(trip.baseCurrency) == null ||
     !Array.isArray(trip.members) ||
     !trip.members.some(
       member =>
@@ -69,7 +76,7 @@ function confirmedClone(
         exp.tripId !== tripId ||
         !exp.stopId ||
         !trip.stops.some(stop => stop._id === exp.stopId) ||
-        expenseCurrencyExponent(exp.localCurrency) == null ||
+        serverCurrencyExponent(exp.localCurrency) == null ||
         exp.baseCurrency !== trip.baseCurrency ||
         !Number.isFinite(exp.amountLocal) ||
         !Number.isFinite(exp.amountBase),
@@ -88,6 +95,18 @@ export async function hydrateClonedTripOffline(
   scope: CommunityReadScope = currentCommunityScope(),
 ): Promise<void> {
   const tripId = confirmedClone(result, scope);
+  // Installed local row adapters have a narrower denomination set than the
+  // server. A verified server copy remains valid without guessing local minor units.
+  if (
+    expenseCurrencyExponent(result.trip.baseCurrency) !==
+      serverCurrencyExponent(result.trip.baseCurrency) ||
+    result.expenses.some(
+      expense =>
+        expenseCurrencyExponent(expense.localCurrency) !==
+        serverCurrencyExponent(expense.localCurrency),
+    )
+  )
+    return;
   const db = getLocalDatabase();
   const check = () => requireOwner(scope);
   check();
@@ -284,13 +303,45 @@ export function usePublishTripBlueprint(tripId: string) {
   });
 }
 
-export function useCloneBlueprint(slug: string) {
-  const queryClient = useQueryClient();
+export function usePreviewCloneBlueprint(slug: string) {
   const scope = useCommunityScope();
   return useMutation({
     mutationFn: async (input: CloneBlueprintInput) => {
       requireOwner(scope);
-      const response = await communityApi.cloneBlueprint(slug, input);
+      if (!validCloneSelection(input) || input.previewId !== undefined)
+        throw new Error(
+          'Choose a known copy currency and review your dates and group.',
+        );
+      const response = await communityApi.previewClone(slug, input);
+      requireOwner(scope);
+      const preview = reviewedClonePreview(communityReply(response), input);
+      if (!preview)
+        throw new Error('Current copy preview could not be verified.');
+      return preview;
+    },
+  });
+}
+
+export function useCloneBlueprint(slug: string) {
+  const queryClient = useQueryClient();
+  const scope = useCommunityScope();
+  return useMutation({
+    mutationFn: async (
+      request: CloneBlueprintInput & { operationId: string },
+    ) => {
+      requireOwner(scope);
+      const { operationId, ...input } = request;
+      if (
+        !validCloneSelection(input) ||
+        !validClonePreviewId(input.previewId) ||
+        !validCloneOperationId(operationId)
+      )
+        throw new Error('Review the current copy before creating a trip.');
+      const response = await communityApi.cloneBlueprint(
+        slug,
+        input,
+        operationId,
+      );
       requireOwner(scope);
       const data = communityReply(
         response,
@@ -298,6 +349,10 @@ export function useCloneBlueprint(slug: string) {
       if (data.clonedFromBlueprintSlug !== slug)
         throw new Error('Copied blueprint could not be verified.');
       confirmedClone(data, scope);
+      if (data.trip.baseCurrency !== input.targetCurrency)
+        throw new Error(
+          'Copied trip currency did not match the reviewed selection.',
+        );
       try {
         await hydrateClonedTripOffline(data, scope);
       } catch (error: any) {

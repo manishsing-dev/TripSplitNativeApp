@@ -155,10 +155,10 @@ jest.mock('../components/ui/Button', () => {
   const ReactMock = require('react');
   const { Pressable, Text: RNText } = require('react-native');
   return {
-    Button: ({ title, onPress, testID }: any) =>
+    Button: ({ title, onPress, testID, disabled }: any) =>
       ReactMock.createElement(
         Pressable,
-        { onPress, testID },
+        { onPress, testID, disabled, accessibilityState: { disabled } },
         ReactMock.createElement(RNText, null, title),
       ),
   };
@@ -288,6 +288,25 @@ jest.mock('../services/api/community.api', () => ({
       success: true,
       data: { blueprint: mockSampleBlueprint },
     })),
+    previewClone: jest.fn(async (_slug: string, input: any) => {
+      const endDate = new Date(input.startDate);
+      endDate.setDate(endDate.getDate() + 2);
+      return {
+        success: true,
+        data: {
+          previewId: 'a'.repeat(64),
+          title: 'Goa 4D Coastal Escape',
+          startDate: input.startDate,
+          endDate: endDate.toISOString(),
+          currency: input.targetCurrency,
+          groupSize: input.groupSize,
+          totalBudget: 4000 + 1000 * input.groupSize + 1000,
+          expenseCount: input.includeBudgetExpenses ? 3 : 0,
+          dayCount: 3,
+          activityCount: 5,
+        },
+      };
+    }),
     cloneBlueprint: jest.fn(),
   },
 }));
@@ -302,8 +321,14 @@ import {
   useBlueprintDetail,
   useCommunityBlueprints,
   useCloneBlueprint,
+  usePreviewCloneBlueprint,
 } from '../hooks/useCommunity';
 import { currentCommunityScope } from '../services/communityReadPrivacy';
+import {
+  formatTemplateHundredths,
+  formatCommunityMinor,
+  reviewedClonePreview,
+} from '../utils/communityMoney';
 import { useRegionStore } from '../stores/region.store';
 import CommunityBlueprintDetailScreen from '../app/(app)/community/[slug]';
 import { AppSidebar } from '../components/ui/AppSidebar';
@@ -400,9 +425,12 @@ describe('Mobile Community Trip Blueprints', () => {
       mockSampleBlueprint.budgetBenchmarks,
       4,
       3,
+      'INR',
     );
-    expect(est.estimatedTotalMinor).toBe(900000);
-    expect(est.estimatedPerPersonMinor).toBe(225000);
+    expect(est).toEqual({
+      estimatedTotalMinor: 900000,
+      estimatedPerPersonMinor: 225000,
+    });
 
     const { getByTestId } = renderWithQuery(
       <CloneBlueprintModal
@@ -495,7 +523,7 @@ describe('Mobile Community Trip Blueprints', () => {
     });
 
     const onClose = jest.fn();
-    const { getByTestId } = renderWithQuery(
+    const { getByTestId, findByText } = renderWithQuery(
       <CloneBlueprintModal
         visible={true}
         onClose={onClose}
@@ -504,7 +532,12 @@ describe('Mobile Community Trip Blueprints', () => {
     );
 
     fireEvent.press(getByTestId('confirm-clone-btn'));
-    await new Promise(resolve => setTimeout(resolve, 25));
+    await findByText('Create Reviewed Trip');
+    expect(communityApi.cloneBlueprint).not.toHaveBeenCalled();
+    fireEvent.press(getByTestId('confirm-clone-btn'));
+    await waitFor(() =>
+      expect(mockRouterReplace).toHaveBeenCalledWith('/trips/trip_cloned_99'),
+    );
 
     expect(mockReconcileServerTrips).toHaveBeenCalled();
     expect(mockSetSyncMetadata).toHaveBeenCalled();
@@ -837,7 +870,14 @@ describe('Mobile Community Trip Blueprints', () => {
     let pending: Promise<unknown>;
     act(() => {
       pending = view.result.current
-        .mutateAsync({ startDate: '2027-01-01', groupSize: 2 })
+        .mutateAsync({
+          startDate: '2027-01-01T12:00:00.000Z',
+          groupSize: 2,
+          includeBudgetExpenses: true,
+          targetCurrency: 'INR',
+          previewId: 'a'.repeat(64),
+          operationId: '12345678-1234-4123-8123-123456789012',
+        })
         .catch(e => e);
     });
     await waitFor(() =>
@@ -894,5 +934,204 @@ describe('Mobile Community Trip Blueprints', () => {
     act(() => useRegionStore.getState().setRegionCode('US'));
     await waitFor(() => expect(view.result.current.isError).toBe(true));
     expect(view.result.current.data).toBeUndefined();
+  });
+  it('decodes published legacy hundredths separately from actual ISO minor amounts for JPY, KWD and INR', () => {
+    expect(formatTemplateHundredths(12345, 'JPY')).toBe('JPY 123.45');
+    expect(formatCommunityMinor(12345, 'JPY')).toBe('JPY 12,345');
+    expect(formatTemplateHundredths(12345, 'KWD')).toBe('KWD 123.45');
+    expect(formatCommunityMinor(12345, 'KWD')).toBe('KWD 12.345');
+    expect(formatTemplateHundredths(12345, 'INR')).toBe('INR 123.45');
+    expect(formatCommunityMinor(0, 'INR')).toBe('INR 0.00');
+    expect(formatTemplateHundredths(100, undefined)).toBe(
+      'Estimate unavailable',
+    );
+    expect(formatCommunityMinor(100, 'XYZ')).toBe('Amount unavailable');
+    const benchmarks: any = [
+      { estimatedMinor: 149, costBasis: 'PER_GROUP' },
+      { estimatedMinor: 150, costBasis: 'PER_GROUP' },
+    ];
+    expect(computeCloneBudgetEstimate(benchmarks, 2, 1, 'JPY')).toEqual({
+      estimatedTotalMinor: 3,
+      estimatedPerPersonMinor: 2,
+    });
+    expect(computeCloneBudgetEstimate(benchmarks, 2, 1, 'KWD')).toEqual({
+      estimatedTotalMinor: 2990,
+      estimatedPerPersonMinor: 1495,
+    });
+    expect(
+      computeCloneBudgetEstimate(
+        [{ estimatedMinor: undefined, costBasis: 'PER_PERSON' }] as any,
+        2,
+        1,
+        'INR',
+      ),
+    ).toBeNull();
+    expect(computeCloneBudgetEstimate(undefined, 2, 1, 'INR')).toBeNull();
+  });
+  it('rejects mismatched preview target/group/date or noncanonical exact major precision', () => {
+    const input = {
+      startDate: '2027-01-10T12:00:00.000Z',
+      groupSize: 2,
+      targetCurrency: 'JPY',
+      includeBudgetExpenses: false,
+    };
+    const preview = {
+      previewId: 'a'.repeat(64),
+      title: 'Synthetic',
+      startDate: input.startDate,
+      endDate: '2027-01-12T12:00:00.000Z',
+      currency: 'JPY',
+      groupSize: 2,
+      totalBudget: 270,
+      expenseCount: 0,
+      dayCount: 3,
+      activityCount: 4,
+    };
+    expect(reviewedClonePreview(preview, input)?.totalBudgetMinor).toBe(270);
+    for (const invalid of [
+      { ...preview, currency: 'INR' },
+      { ...preview, groupSize: 3 },
+      { ...preview, startDate: '2027-01-11T12:00:00Z' },
+      { ...preview, totalBudget: 1.5 },
+      { ...preview, expenseCount: 1 },
+    ])
+      expect(reviewedClonePreview(invalid, input)).toBeNull();
+  });
+  it('does not dispatch even preview for a template without explicit supported currency', async () => {
+    const { communityApi } = require('../services/api/community.api');
+    const view = renderWithQuery(
+      <CloneBlueprintModal
+        visible
+        onClose={jest.fn()}
+        blueprint={{ ...mockSampleBlueprint, currency: 'XYZ' }}
+      />,
+    );
+    expect(view.getByText('Copy currency: Unavailable')).toBeTruthy();
+    fireEvent.press(view.getByTestId('confirm-clone-btn'));
+    expect(communityApi.previewClone).not.toHaveBeenCalled();
+    expect(communityApi.cloneBlueprint).not.toHaveBeenCalled();
+  });
+  it('requires new server review after selection changes, never clones the old preview', async () => {
+    const { communityApi } = require('../services/api/community.api');
+    const view = renderWithQuery(
+      <CloneBlueprintModal
+        visible
+        onClose={jest.fn()}
+        blueprint={mockSampleBlueprint}
+      />,
+    );
+    fireEvent.press(view.getByTestId('confirm-clone-btn'));
+    await view.findByText('Create Reviewed Trip');
+    fireEvent.press(view.getByTestId('group-size-plus'));
+    expect(view.getByText('Review Copy')).toBeTruthy();
+    expect(communityApi.cloneBlueprint).not.toHaveBeenCalled();
+    fireEvent.press(view.getByTestId('confirm-clone-btn'));
+    await view.findByText('Create Reviewed Trip');
+    expect(communityApi.previewClone).toHaveBeenCalledTimes(2);
+    expect(communityApi.previewClone.mock.calls[1][1].groupSize).toBe(3);
+  });
+  it('reuses the exact reviewed body and UUID after an uncertain clone response', async () => {
+    const { communityApi } = require('../services/api/community.api');
+    const copied = clonePayload('retry-copy', 'retry-exp');
+    delete copied.expenses[0].exchangeRateUsed;
+    delete copied.expenses[0].paidBy;
+    delete copied.expenses[0].splits;
+    (communityApi.cloneBlueprint as jest.Mock).mockRejectedValueOnce({
+      statusCode: 408,
+      code: 'TIMEOUT',
+      message: 'Request timed out',
+    });
+    (communityApi.cloneBlueprint as jest.Mock).mockResolvedValueOnce({
+      success: true,
+      data: copied,
+    });
+    const view = renderWithQuery(
+      <CloneBlueprintModal
+        visible
+        onClose={jest.fn()}
+        blueprint={mockSampleBlueprint}
+      />,
+    );
+    fireEvent.press(view.getByTestId('confirm-clone-btn'));
+    await view.findByText('Create Reviewed Trip');
+    fireEvent.press(view.getByTestId('confirm-clone-btn'));
+    await view.findByText('Retry Reviewed Copy');
+    view.unmount();
+    const reopened = renderWithQuery(
+      <CloneBlueprintModal
+        visible
+        onClose={jest.fn()}
+        blueprint={mockSampleBlueprint}
+      />,
+    );
+    await reopened.findByText('Retry Reviewed Copy');
+    fireEvent.press(reopened.getByTestId('confirm-clone-btn'));
+    await waitFor(() =>
+      expect(communityApi.cloneBlueprint).toHaveBeenCalledTimes(2),
+    );
+    const [first, second] = communityApi.cloneBlueprint.mock.calls;
+    expect(first).toEqual(second);
+    expect(first[1].previewId).toBe('a'.repeat(64));
+    expect(first[1].targetCurrency).toBe('INR');
+    expect(first[1].operationId).toBeUndefined();
+    expect(first[2]).toMatch(
+      /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i,
+    );
+  });
+  it('rejects a delayed preview after owner switch and never dispatches clone', async () => {
+    const { communityApi } = require('../services/api/community.api');
+    let release: (value: unknown) => void = () => {};
+    (communityApi.previewClone as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise(r => {
+          release = r;
+        }),
+    );
+    const client = createTestQueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    const wrapper = ({ children }: any) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    const view = renderHook(
+      () => usePreviewCloneBlueprint('goa-coastal-escape-a1b2'),
+      { wrapper },
+    );
+    const input = {
+      startDate: '2027-01-10T12:00:00.000Z',
+      groupSize: 2,
+      targetCurrency: 'INR',
+      includeBudgetExpenses: true,
+    };
+    let pending: Promise<unknown>;
+    act(() => {
+      pending = view.result.current.mutateAsync(input).catch(e => e);
+    });
+    await waitFor(() =>
+      expect(communityApi.previewClone).toHaveBeenCalledTimes(1),
+    );
+    act(() => bindSyncAccount('user-B', true));
+    await act(async () => {
+      release({
+        success: true,
+        data: {
+          previewId: 'a'.repeat(64),
+          title: 'Old preview',
+          ...input,
+          currency: 'INR',
+          endDate: '2027-01-12T12:00:00.000Z',
+          totalBudget: 123,
+          expenseCount: 1,
+          dayCount: 3,
+          activityCount: 4,
+        },
+      });
+      await pending!;
+    });
+    expect(await pending!).toBeInstanceOf(Error);
+    expect(communityApi.cloneBlueprint).not.toHaveBeenCalled();
   });
 });

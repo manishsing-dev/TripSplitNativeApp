@@ -15,19 +15,31 @@ import { useTheme } from '../../providers/ThemeProvider';
 import { BottomSheet } from '../ui/BottomSheet';
 import { Button } from '../ui/Button';
 import AppIcon from '../common/AppIcon';
-import { useCloneBlueprint } from '../../hooks/useCommunity';
+import {
+  useCloneBlueprint,
+  usePreviewCloneBlueprint,
+} from '../../hooks/useCommunity';
 import {
   useCommunityScope,
   assertCommunityScope,
   communityScopeCurrent,
   type CommunityReadScope,
 } from '../../services/communityReadPrivacy';
-import { formatCurrency } from '../../utils/formatters';
+import { serverCurrencyExponent } from '../../utils/bookingSnapshotMoney';
+import {
+  computeCloneBudgetEstimate,
+  formatCommunityMinor,
+  roundedCommunityShare,
+  validCloneSelection,
+  validCloneOperationId,
+  reviewedClonePreview,
+} from '../../utils/communityMoney';
+import { generateUUID } from '../../utils/uuid';
 import { haptics } from '../../utils/haptics';
 import { showToast } from '../../utils/toast';
 import { normalizeApiError } from '../../utils/error';
 import type {
-  BlueprintBudgetBenchmark,
+  CloneBlueprintInput,
   CommunityBlueprint,
 } from '../../types/community.types';
 
@@ -36,31 +48,20 @@ const TABULAR_NUMS = tabularNumbersStyle ?? {
   fontWeight: '700' as const,
 };
 
-export function computeCloneBudgetEstimate(
-  benchmarks: BlueprintBudgetBenchmark[],
-  groupSize: number,
-  durationDays: number,
-): { estimatedTotalMinor: number; estimatedPerPersonMinor: number } {
-  const safeGroup = Math.max(1, Math.round(groupSize));
-  const nights = Math.max(1, Math.round(durationDays) - 1);
-
-  let estimatedTotalMinor = 0;
-  for (const bm of benchmarks || []) {
-    const unit = Math.max(0, Number(bm.estimatedMinor || 0));
-    if (bm.costBasis === 'PER_PERSON') {
-      estimatedTotalMinor += Math.round(unit * safeGroup);
-    } else if (bm.costBasis === 'PER_NIGHT') {
-      estimatedTotalMinor += Math.round(unit * nights);
-    } else {
-      estimatedTotalMinor += Math.round(unit);
-    }
-  }
-
-  return {
-    estimatedTotalMinor,
-    estimatedPerPersonMinor: Math.round(estimatedTotalMinor / safeGroup),
-  };
-}
+export { computeCloneBudgetEstimate } from '../../utils/communityMoney';
+type Review = {
+  fingerprint: string;
+  input: CloneBlueprintInput;
+  preview: NonNullable<ReturnType<typeof reviewedClonePreview>>;
+  operationId: string;
+};
+// Retain an uncertain reviewed action for this app session even if its
+// modal is closed/reopened. Different account epochs or regions cannot use it.
+const uncertainCopies = new Map<string, Review>();
+const copyKey = (scope: CommunityReadScope, slug: string) =>
+  JSON.stringify([scope.owner, scope.epoch, scope.region, slug]);
+const startingGroup = (value: number) =>
+  Number.isSafeInteger(value) && value >= 1 && value <= 50 ? value : 1;
 
 export interface CloneBlueprintModalProps {
   visible: boolean;
@@ -76,6 +77,7 @@ export function CloneBlueprintModal({
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const cloneMutation = useCloneBlueprint(blueprint.slug);
+  const previewMutation = usePreviewCloneBlueprint(blueprint.slug);
   const scope = useCommunityScope();
   const modalScope = useRef<{ scope: CommunityReadScope; slug: string } | null>(
     null,
@@ -89,6 +91,14 @@ export function CloneBlueprintModal({
     communityScopeCurrent(modalScope.current.scope),
   );
 
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
   const [startDate, setStartDate] = useState<Date>(() => {
     const d = new Date();
     d.setDate(d.getDate() + 7);
@@ -96,19 +106,41 @@ export function CloneBlueprintModal({
   });
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [groupSize, setGroupSize] = useState<number>(
-    Math.max(1, blueprint.recommendedGroupSize || 2),
+    startingGroup(blueprint.recommendedGroupSize),
   );
   const [includeBudgetExpenses, setIncludeBudgetExpenses] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [reviewed, setReviewed] = useState<Review | null>(null);
+  const [attempted, setAttempted] = useState<string | null>(null);
+  const pendingAction = useRef<object | null>(null);
+  const selectionRef = useRef<string | null>(null);
   useEffect(() => {
     if (!visible || !canShow) return;
-    const date = new Date();
-    date.setDate(date.getDate() + 7);
-    setStartDate(date);
-    setGroupSize(Math.max(1, blueprint.recommendedGroupSize || 2));
-    setIncludeBudgetExpenses(true);
+    const captured = modalScope.current;
+    const prior = captured
+      ? uncertainCopies.get(copyKey(captured.scope, captured.slug))
+      : undefined;
+    if (prior) {
+      setStartDate(new Date(prior.input.startDate));
+      setGroupSize(prior.input.groupSize);
+      setIncludeBudgetExpenses(prior.input.includeBudgetExpenses === true);
+      setReviewed(prior);
+      setAttempted(prior.fingerprint);
+      setErrorMsg(
+        'Previous copy status uncertain. Retry the exact reviewed copy or check your trips.',
+      );
+    } else {
+      const date = new Date();
+      date.setDate(date.getDate() + 7);
+      setStartDate(date);
+      setGroupSize(startingGroup(blueprint.recommendedGroupSize));
+      setIncludeBudgetExpenses(true);
+      setErrorMsg(null);
+      setReviewed(null);
+      setAttempted(null);
+    }
     setShowDatePicker(false);
-    setErrorMsg(null);
+    pendingAction.current = null;
   }, [
     visible,
     canShow,
@@ -118,52 +150,138 @@ export function CloneBlueprintModal({
     blueprint.recommendedGroupSize,
   ]);
 
-  const durationDays = Math.max(1, blueprint.durationDays || 1);
+  const currency =
+    serverCurrencyExponent(blueprint.currency) !== null
+      ? blueprint.currency
+      : null;
+  const durationDays =
+    Number.isSafeInteger(blueprint.durationDays) && blueprint.durationDays > 0
+      ? blueprint.durationDays
+      : null;
   const endDate = useMemo(() => {
-    const d = new Date(startDate.getTime());
-    d.setDate(d.getDate() + durationDays - 1);
-    return d;
+    if (durationDays === null || !Number.isFinite(startDate.getTime()))
+      return null;
+    const date = new Date(startDate.getTime());
+    date.setDate(date.getDate() + durationDays - 1);
+    return date;
   }, [startDate, durationDays]);
-
-  const budgetEstimate = useMemo(() => {
-    if (!blueprint.budgetBenchmarks?.length) {
-      const scaledTotal = Math.round(
-        (blueprint.estimatedPerPersonMinor || 0) * groupSize,
-      );
-      return {
-        estimatedTotalMinor: scaledTotal,
-        estimatedPerPersonMinor: Math.round(
-          scaledTotal / Math.max(1, groupSize),
-        ),
-      };
-    }
-    return computeCloneBudgetEstimate(
-      blueprint.budgetBenchmarks,
+  const selection = useMemo<CloneBlueprintInput | null>(() => {
+    if (!currency || !Number.isFinite(startDate.getTime())) return null;
+    const input = {
+      startDate: startDate.toISOString(),
       groupSize,
-      durationDays,
-    );
-  }, [blueprint, groupSize, durationDays]);
+      includeBudgetExpenses,
+      targetCurrency: currency,
+    };
+    return validCloneSelection(input) ? input : null;
+  }, [currency, startDate, groupSize, includeBudgetExpenses]);
+  const fingerprint = selection
+    ? JSON.stringify([blueprint.slug, selection])
+    : null;
+  selectionRef.current = fingerprint;
+  const currentReview =
+    reviewed && reviewed.fingerprint === fingerprint ? reviewed : null;
+  const changedAfterAttempt = attempted !== null && attempted !== fingerprint;
+  const budgetEstimate = useMemo(
+    () =>
+      durationDays === null
+        ? null
+        : computeCloneBudgetEstimate(
+            blueprint.budgetBenchmarks,
+            groupSize,
+            durationDays,
+            currency,
+          ),
+    [blueprint.budgetBenchmarks, groupSize, durationDays, currency],
+  );
+  const displayedTotal = currentReview
+    ? currentReview.preview.totalBudgetMinor
+    : (budgetEstimate?.estimatedTotalMinor ?? null);
+  const displayedShare =
+    displayedTotal === null
+      ? null
+      : roundedCommunityShare(displayedTotal, groupSize);
+  const shownEnd = currentReview
+    ? new Date(currentReview.preview.endDate)
+    : endDate;
 
   const handleConfirmClone = async () => {
     const captured = modalScope.current;
-    if (!captured || !canShow || !communityScopeCurrent(captured.scope)) return;
+    const requestFingerprint = fingerprint;
+    if (
+      !mounted.current ||
+      !captured ||
+      !canShow ||
+      !communityScopeCurrent(captured.scope) ||
+      pendingAction.current
+    )
+      return;
+    if (!selection || !requestFingerprint) {
+      setErrorMsg(
+        'Copy currency or selection unavailable. Refresh the template.',
+      );
+      return;
+    }
+    if (changedAfterAttempt) {
+      setErrorMsg(
+        'Previous copy status may be uncertain. Restore the previously reviewed selection to retry or check your trips.',
+      );
+      return;
+    }
+    const action = {};
+    pendingAction.current = action;
     haptics.medium();
     setErrorMsg(null);
     try {
+      if (!currentReview) {
+        const preview = await previewMutation.mutateAsync(selection);
+        assertCommunityScope(captured.scope);
+        if (
+          !mounted.current ||
+          modalScope.current !== captured ||
+          selectionRef.current !== requestFingerprint
+        )
+          return;
+        const operationId = generateUUID();
+        if (!validCloneOperationId(operationId))
+          throw new Error('Copy review could not be saved.');
+        setReviewed({
+          fingerprint: requestFingerprint,
+          input: selection,
+          preview,
+          operationId,
+        });
+        return;
+      }
+      // Same in-session reviewed body and UUID for every uncertain retry.
+      setAttempted(requestFingerprint);
+      const receiptKey = copyKey(captured.scope, captured.slug);
+      const uncertain = uncertainCopies.get(receiptKey);
+      if (uncertain && uncertain.operationId !== currentReview.operationId)
+        throw new Error(
+          'Previous copy status must be reviewed before another copy.',
+        );
+      uncertainCopies.set(receiptKey, currentReview);
       const result = await cloneMutation.mutateAsync({
-        startDate: startDate.toISOString(),
-        groupSize,
-        includeBudgetExpenses,
-        targetCurrency: blueprint.currency || 'INR',
+        ...currentReview.input,
+        previewId: currentReview.preview.previewId,
+        operationId: currentReview.operationId,
       });
       assertCommunityScope(captured.scope);
-      if (modalScope.current !== captured) return;
-      const clonedTripId = String(
-        result?.trip?._id || (result?.trip as any)?.id || '',
-      ).trim();
-      if (!clonedTripId) {
+      if (
+        uncertainCopies.get(receiptKey)?.operationId ===
+        currentReview.operationId
+      )
+        uncertainCopies.delete(receiptKey);
+      if (
+        !mounted.current ||
+        modalScope.current !== captured ||
+        selectionRef.current !== requestFingerprint
+      )
+        return;
+      const clonedTripId = result.trip._id;
+      if (!clonedTripId)
         throw new Error('Cloned trip ID missing from server response.');
-      }
       haptics.success();
       showToast.success(
         'Trip Created',
@@ -171,20 +289,41 @@ export function CloneBlueprintModal({
       );
       onClose();
       router.replace(`/trips/${clonedTripId}` as any);
-    } catch (err) {
+    } catch (err: any) {
       if (
+        !mounted.current ||
         !communityScopeCurrent(captured.scope) ||
-        modalScope.current !== captured
+        modalScope.current !== captured ||
+        selectionRef.current !== requestFingerprint
       )
         return;
       const normalized = normalizeApiError(err);
-      const msg = normalized.message || 'Unable to clone blueprint right now.';
+      const msg =
+        normalized.message || 'Unable to verify or create the copy right now.';
+      // This exact backend review-conflict is checked before any clone writes.
+      // A changed preview requires another explicit user review, not a silent retry.
+      if (
+        currentReview &&
+        (err?.statusCode ?? err?.response?.status) === 400 &&
+        msg.includes(
+          'The template or exchange rate changed. Review your copy again.',
+        )
+      ) {
+        const receiptKey = copyKey(captured.scope, captured.slug);
+        if (
+          uncertainCopies.get(receiptKey)?.operationId ===
+          currentReview.operationId
+        )
+          uncertainCopies.delete(receiptKey);
+        setReviewed(null);
+        setAttempted(null);
+      }
       setErrorMsg(msg);
-      showToast.error('Clone Failed', msg);
+      if (currentReview) showToast.error('Copy status unavailable', msg);
+    } finally {
+      if (pendingAction.current === action) pendingAction.current = null;
     }
   };
-
-  const currency = blueprint.currency || 'INR';
   if (!canShow) return null;
 
   return (
@@ -210,6 +349,7 @@ export function CloneBlueprintModal({
         >
           <View style={styles.datesRow}>
             <Pressable
+              disabled={previewMutation.isPending || cloneMutation.isPending}
               onPress={() => {
                 haptics.light();
                 setShowDatePicker(true);
@@ -234,13 +374,13 @@ export function CloneBlueprintModal({
 
             <View style={[styles.dateCol, { alignItems: 'flex-end' }]}>
               <Text style={[styles.label, { color: colors.textTertiary }]}>
-                END DATE ({durationDays}D)
+                END DATE {durationDays !== null ? `(${durationDays}D)` : ''}
               </Text>
               <Text
                 testID="clone-end-date-text"
                 style={[styles.dateText, { color: colors.textPrimary }]}
               >
-                {format(endDate, 'MMM d, yyyy')}
+                {shownEnd ? format(shownEnd, 'MMM d, yyyy') : 'Unavailable'}
               </Text>
             </View>
           </View>
@@ -282,6 +422,7 @@ export function CloneBlueprintModal({
             <View style={styles.stepperControls}>
               <Pressable
                 testID="group-size-minus"
+                disabled={previewMutation.isPending || cloneMutation.isPending}
                 onPress={() => {
                   haptics.selection();
                   setGroupSize(g => Math.max(1, g - 1));
@@ -306,6 +447,7 @@ export function CloneBlueprintModal({
 
               <Pressable
                 testID="group-size-plus"
+                disabled={previewMutation.isPending || cloneMutation.isPending}
                 onPress={() => {
                   haptics.selection();
                   setGroupSize(g => Math.min(50, g + 1));
@@ -336,16 +478,16 @@ export function CloneBlueprintModal({
         >
           <View style={styles.totalItem}>
             <Text style={[styles.label, { color: colors.textSecondary }]}>
-              EST. TOTAL ({groupSize} PAX)
+              {currentReview ? 'REVIEWED TOTAL' : 'EST. TOTAL'} ({groupSize}{' '}
+              PAX)
             </Text>
             <Text
               testID="clone-est-total"
               style={[styles.totalValue, { color: colors.textPrimary }]}
             >
-              {formatCurrency(
-                budgetEstimate.estimatedTotalMinor / 100,
-                currency,
-              )}
+              {displayedTotal === null
+                ? 'Estimate unavailable'
+                : formatCommunityMinor(displayedTotal, currency)}
             </Text>
           </View>
 
@@ -359,13 +501,38 @@ export function CloneBlueprintModal({
               testID="clone-est-per-person"
               style={[styles.totalValue, { color: colors.primary }]}
             >
-              {formatCurrency(
-                budgetEstimate.estimatedPerPersonMinor / 100,
-                currency,
-              )}
+              {displayedShare === null
+                ? 'Estimate unavailable'
+                : formatCommunityMinor(displayedShare, currency)}
             </Text>
           </View>
         </View>
+
+        <Text style={[styles.cardSub, { color: colors.textSecondary }]}>
+          Copy currency: {currency ?? 'Unavailable'}
+          {currency ? ' (original template)' : ''}
+        </Text>
+        {currentReview ? (
+          <Text
+            testID="copy-reviewed-summary"
+            style={[styles.cardSub, { color: colors.textPrimary }]}
+          >
+            Reviewed server copy: {currentReview.preview.title} ·{' '}
+            {currentReview.preview.expenseCount} planned expense items ·{' '}
+            {currentReview.preview.dayCount} itinerary days
+          </Text>
+        ) : (
+          <Text style={[styles.cardSub, { color: colors.textSecondary }]}>
+            Local estimates are approximate. Review the current server copy
+            before creating a trip.
+          </Text>
+        )}
+        {changedAfterAttempt ? (
+          <Text style={[styles.cardSub, { color: colors.danger }]}>
+            Previous copy status uncertain. Restore the reviewed selection or
+            check your trips.
+          </Text>
+        ) : null}
 
         {/* Include Estimated Expenses Toggle */}
         <View
@@ -383,11 +550,13 @@ export function CloneBlueprintModal({
                 Include estimated expense budget items
               </Text>
               <Text style={[styles.cardSub, { color: colors.textSecondary }]}>
-                Creates editable planned expenses offline in SQLite
+                Adds planned budget items to the server copy; verified details
+                appear after refresh
               </Text>
             </View>
             <Switch
               value={includeBudgetExpenses}
+              disabled={previewMutation.isPending || cloneMutation.isPending}
               onValueChange={val => {
                 haptics.selection();
                 setIncludeBudgetExpenses(val);
@@ -419,12 +588,24 @@ export function CloneBlueprintModal({
         <Button
           testID="confirm-clone-btn"
           title={
-            cloneMutation.isPending
-              ? 'Creating Your Trip...'
-              : 'Clone & Open Trip'
+            previewMutation.isPending
+              ? 'Reviewing Copy...'
+              : cloneMutation.isPending
+                ? 'Creating Your Trip...'
+                : currentReview
+                  ? attempted
+                    ? 'Retry Reviewed Copy'
+                    : 'Create Reviewed Trip'
+                  : 'Review Copy'
           }
           variant="primary"
-          loading={cloneMutation.isPending}
+          loading={previewMutation.isPending || cloneMutation.isPending}
+          disabled={
+            !selection ||
+            changedAfterAttempt ||
+            previewMutation.isPending ||
+            cloneMutation.isPending
+          }
           onPress={handleConfirmClone}
         />
       </View>

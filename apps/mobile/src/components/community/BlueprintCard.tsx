@@ -9,7 +9,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { motion, tabularNumbersStyle } from '@tripsplit/design-system';
 import { useTheme } from '../../providers/ThemeProvider';
 import AppIcon from '../common/AppIcon';
-import { formatCurrency } from '../../utils/formatters';
+import { formatTemplateHundredths } from '../../utils/communityMoney';
 import { haptics } from '../../utils/haptics';
 import type { CommunityBlueprint } from '../../types/community.types';
 
@@ -61,10 +61,9 @@ export function BlueprintCard({
     );
   }, [blueprint.days, blueprint.stopCount]);
 
-  const perPersonMajor = (blueprint.estimatedPerPersonMinor || 0) / 100;
-  const formattedPerPerson = formatCurrency(
-    perPersonMajor,
-    blueprint.currency || 'INR',
+  const formattedPerPerson = formatTemplateHundredths(
+    blueprint.estimatedPerPersonMinor,
+    blueprint.currency,
   );
 
   const durationText = `${blueprint.durationDays}D • ${blueprint.destinationCity}`;

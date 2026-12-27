@@ -24,7 +24,10 @@ import { Button } from '../../../components/ui/Button';
 import AppIcon from '../../../components/common/AppIcon';
 import { CloneBlueprintModal } from '../../../components/community/CloneBlueprintModal';
 import { useBlueprintDetail } from '../../../hooks/useCommunity';
-import { formatCurrency } from '../../../utils/formatters';
+import {
+  formatTemplateHundredths,
+  formatCommunityMinor,
+} from '../../../utils/communityMoney';
 import { haptics } from '../../../utils/haptics';
 
 const TABULAR_NUMS = tabularNumbersStyle ?? {
@@ -108,9 +111,9 @@ export default function CommunityBlueprintDetailScreen() {
     );
   }
 
-  const currency = blueprint.currency || 'INR';
-  const perPersonFormatted = formatCurrency(
-    (blueprint.estimatedPerPersonMinor || 0) / 100,
+  const currency = blueprint.currency;
+  const perPersonFormatted = formatTemplateHundredths(
+    blueprint.estimatedPerPersonMinor,
     currency,
   );
   const totalStops = (blueprint.days || []).reduce(
@@ -330,10 +333,7 @@ export default function CommunityBlueprintDetailScreen() {
                           { color: colors.textPrimary },
                         ]}
                       >
-                        {formatCurrency(
-                          (bm.estimatedMinor || 0) / 100,
-                          currency,
-                        )}
+                        {formatTemplateHundredths(bm.estimatedMinor, currency)}
                       </Text>
                     </View>
                   ))}
@@ -556,9 +556,9 @@ export default function CommunityBlueprintDetailScreen() {
                                   { color: colors.textPrimary },
                                 ]}
                               >
-                                {formatCurrency(
-                                  vendor.currentPriceMinor / 100,
-                                  vendor.currency || currency,
+                                {formatCommunityMinor(
+                                  vendor.currentPriceMinor,
+                                  vendor.currency,
                                 )}
                               </Text>
                             ) : null}
