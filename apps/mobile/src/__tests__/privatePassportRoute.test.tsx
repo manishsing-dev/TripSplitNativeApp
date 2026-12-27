@@ -78,6 +78,8 @@ describe('WAK-STORY-001 direct mobile story entry', () => {
     expect(screen.getByText('Synthetic coastal trip')).toBeTruthy();
     expect(mockStory).not.toHaveBeenCalled();
     fireEvent.press(screen.getByRole('button', { name: 'Open passport' }));
+    expect(screen.getByText('Arrival · 2 / 6')).toBeTruthy();
+    fireEvent.press(screen.getByRole('button', { name: 'Next' }));
     expect(screen.getByText('Recorded stop')).toBeTruthy();
     mockStory.mockReturnValue({
       data: { title: 'Authorized old story', stats: { totalSpent: 100 } },
@@ -92,9 +94,14 @@ describe('WAK-STORY-001 direct mobile story entry', () => {
   });
   it('hides content while checking authorization and after account/route denial', () => {
     const screen = render(<TripStoryScreen />);
+    fireEvent.press(screen.getByRole('button', { name: 'Open passport' }));
+    fireEvent.press(screen.getByRole('button', { name: 'Next' }));
+    fireEvent.press(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByText('By the numbers · 4 / 6')).toBeTruthy();
     mockRead = { ...mockRead, isChecking: true, passport: null };
     screen.rerender(<TripStoryScreen />);
     expect(screen.queryByText('Synthetic coastal trip')).toBeNull();
+    expect(screen.queryByText('Planned calendar days')).toBeNull();
     expect(screen.getByText('Checking private trip story…')).toBeTruthy();
     mockRead = {
       ...mockRead,

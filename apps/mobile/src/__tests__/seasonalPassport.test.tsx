@@ -120,13 +120,17 @@ it('shows default immediately, applies the schedule to cover, stamp and postcard
   expect(s.getByText('EXPLORER EDITION')).toBeTruthy();
   await waitFor(() => expect(s.getByText('WINTER EDITION')).toBeTruthy());
   fireEvent.press(s.getByRole('button', { name: 'Open passport' }));
+  expect(s.getByText('ROUTE RECORD')).toBeTruthy();
+  fireEvent.press(s.getByRole('button', { name: 'Next' }));
   expect(s.getByText('WINTER')).toBeTruthy();
+  fireEvent.press(s.getByRole('button', { name: 'Next' }));
   fireEvent.press(s.getByRole('button', { name: 'Next' }));
   expect(s.getByText('WINTER POSTCARD')).toBeTruthy();
   fireEvent.press(
     s.getByRole('button', { name: 'Use explorer edition on this device' }),
   );
   expect(s.queryByText('WINTER POSTCARD')).toBeNull();
+  fireEvent.press(s.getByRole('button', { name: 'Next' }));
   fireEvent.press(s.getByRole('button', { name: 'Close' }));
   expect(s.getByText('EXPLORER EDITION')).toBeTruthy();
   s.unmount();

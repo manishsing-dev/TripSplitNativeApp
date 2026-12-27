@@ -5,6 +5,12 @@ export type PassportTrip = {
   dates?: string;
   completed: boolean;
   stops: string[];
+  /** Inclusive planned calendar dates, never an assertion of days actually travelled. */
+  plannedDays?: number;
+  /** Named, non-General rows from an explicitly supplied itinerary. */
+  recordedStopCount?: number;
+  /** Distinct active membership records, not attendance or the planned group size. */
+  activeMemberCount?: number;
 };
 
 const identity = (value: unknown): string => {
@@ -88,6 +94,30 @@ export function getPassportTrip(
     .filter(stop => stop.name && stop.name.toLowerCase() !== 'general')
     .sort((a, b) => a.order - b.order || a.index - b.index)
     .map(stop => stop.name);
+  // Dates are canonical calendar days, not milliseconds between local timestamps.
+  const plannedDays =
+    dates && start && end
+      ? (Date.parse(end + 'T00:00:00Z') - Date.parse(start + 'T00:00:00Z')) /
+          86400000 +
+        1
+      : undefined;
+  // Do not synthesize a group size from partial/malformed membership rows.
+  const membershipComplete =
+    Array.isArray(trip.members) &&
+    members.length > 0 &&
+    members.every(
+      member =>
+        member &&
+        typeof member.isActive === 'boolean' &&
+        (!member.isActive || Boolean(identity(member.userId ?? member._id))),
+    );
+  const activeMemberCount = membershipComplete
+    ? new Set(
+        members
+          .filter(member => member.isActive)
+          .map(member => identity(member.userId ?? member._id)),
+      ).size
+    : undefined;
   return {
     id: routeId,
     title:
@@ -97,6 +127,9 @@ export function getPassportTrip(
     dates,
     completed: trip.status === 'completed',
     stops,
+    plannedDays,
+    recordedStopCount: Array.isArray(trip.stops) ? stops.length : undefined,
+    activeMemberCount: activeMemberCount || undefined,
   };
 }
 
@@ -128,8 +161,16 @@ export function resolvePassportPreset(
   };
 }
 
+export const passportPages = [
+  'Cover',
+  'Arrival',
+  'Journey',
+  'By the numbers',
+  'Postcard',
+  'Back cover',
+] as const;
 export function passportPageAfter(page: number, delta: number): number {
-  return Math.max(0, Math.min(2, page + delta));
+  return Math.max(0, Math.min(passportPages.length - 1, page + delta));
 }
 
 export type PassportEdition = 'explorer' | 'christmas';
