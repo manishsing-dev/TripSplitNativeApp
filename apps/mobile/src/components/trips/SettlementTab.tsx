@@ -528,22 +528,44 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
     !settlementData ||
     !settlementData.settlement
   ) {
+    const notCalculated =
+      !settlementError &&
+      !settlementPlaceholder &&
+      settlementFetchStatus !== 'paused' &&
+      settlementData?.canonicalTripId === actionTripId &&
+      settlementData?.settlement === null;
     return (
       <View style={{ padding: 24, alignItems: 'center', gap: 12 }}>
         <Text
           accessibilityRole="alert"
           style={{ color: theme.colors.textPrimary }}
         >
-          Settlement balances are unavailable. They are not confirmed as zero.
+          {notCalculated
+            ? 'Settlement balances have not been calculated.'
+            : 'Settlement balances are unavailable. They are not confirmed as zero.'}
         </Text>
         <Pressable
           accessibilityRole="button"
-          disabled={settlementFetching}
+          disabled={settlementFetching || isCalculating}
           hitSlop={12}
-          onPress={() => retrySettlement()}
+          onPress={() => {
+            if (notCalculated)
+              calculateSettlement(tripId, {
+                onError: () =>
+                  showToast.error(
+                    'Settlement unavailable',
+                    'Please try again.',
+                  ),
+              });
+            else void retrySettlement();
+          }}
         >
           <Text style={{ color: theme.colors.accent }}>
-            {settlementFetching ? 'Loading…' : 'Retry'}
+            {settlementFetching || isCalculating
+              ? 'Loading…'
+              : notCalculated
+                ? 'Calculate settlements'
+                : 'Retry'}
           </Text>
         </Pressable>
       </View>

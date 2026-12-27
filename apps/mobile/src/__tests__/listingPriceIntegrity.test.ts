@@ -18,11 +18,7 @@ const service = (
   priceMinor: minor,
   priceUnit,
 });
-const business = (
-  id: string,
-  currency: string | undefined,
-  minor: number,
-) => ({
+const business = (id: string, currency: string | undefined, minor: number) => ({
   id,
   businessName: id,
   currency,

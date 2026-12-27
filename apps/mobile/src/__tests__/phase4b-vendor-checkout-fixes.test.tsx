@@ -149,13 +149,11 @@ describe('Phase 4B Mobile Checkout, Region & Vendor UI Fixes', () => {
     mockMmkvMap.clear();
     jest.clearAllMocks();
     bindSyncAccount('synthetic-traveler', true);
-    mockStatus
-      .mockReset()
-      .mockReturnValue({
-        data: undefined,
-        isFetching: false,
-        refetch: jest.fn(),
-      });
+    mockStatus.mockReset().mockReturnValue({
+      data: undefined,
+      isFetching: false,
+      refetch: jest.fn(),
+    });
   });
   afterEach(() => bindSyncAccount(null));
 

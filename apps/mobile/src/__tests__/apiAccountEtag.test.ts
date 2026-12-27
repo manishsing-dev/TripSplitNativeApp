@@ -162,19 +162,17 @@ it('rejects delayed expired-socket refresh from old account before any token wri
 
 it('shares one valid same-account expiry refresh and refuses an obsolete expected token', async () => {
   jest.mocked(storage.saveTokens).mockClear();
-  const post = jest
-    .spyOn(axios, 'post')
-    .mockResolvedValue({
+  const post = jest.spyOn(axios, 'post').mockResolvedValue({
+    data: {
+      success: true,
       data: {
-        success: true,
-        data: {
-          tokens: {
-            accessToken: 'new-fixture',
-            refreshToken: 'new-fixture-refresh',
-          },
+        tokens: {
+          accessToken: 'new-fixture',
+          refreshToken: 'new-fixture-refresh',
         },
       },
-    });
+    },
+  });
   const epoch = getSessionEpoch();
   expect(await apiClient.refreshSocketSession('not-current', epoch)).toBe(
     false,

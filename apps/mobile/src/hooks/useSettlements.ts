@@ -138,7 +138,8 @@ export function useSettlement(tripId: string) {
       }
       const settlement = response.data.settlement;
       if (
-        !isVerifiedSettlementSnapshot(settlement, route.tripId) ||
+        (settlement !== null &&
+          !isVerifiedSettlementSnapshot(settlement, route.tripId)) ||
         response.data.summary?.isStale === true
       ) {
         throw new Error('Settlement balances are unavailable.');

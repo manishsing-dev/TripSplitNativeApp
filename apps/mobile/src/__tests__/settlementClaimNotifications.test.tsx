@@ -355,12 +355,10 @@ it('WAK13 reviewed reversal closes only committed exact nonnull claim, mismatch 
       },
     },
   };
-  jest
-    .mocked(settlementsApi.revertPayment)
-    .mockResolvedValueOnce({
-      ...answer,
-      data: { ...answer.data, closedClaimId: 'claim-second' },
-    } as any);
+  jest.mocked(settlementsApi.revertPayment).mockResolvedValueOnce({
+    ...answer,
+    data: { ...answer.data, closedClaimId: 'claim-second' },
+  } as any);
   const { result } = renderHook(() => useRevertPayment(), { wrapper });
   await act(async () => {
     await expect(result.current.mutateAsync(reviewed)).rejects.toThrow(

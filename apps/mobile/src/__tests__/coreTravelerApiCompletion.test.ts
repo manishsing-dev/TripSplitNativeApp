@@ -332,6 +332,10 @@ describe('Core Traveler Remaining API Contracts & Hooks', () => {
         } as any)
         .mockResolvedValueOnce({
           success: true,
+          data: { settlement: { transactions: [] }, summary: {} },
+        } as any)
+        .mockResolvedValueOnce({
+          success: true,
           data: {
             settlement: {
               tripId,
@@ -355,15 +359,20 @@ describe('Core Traveler Remaining API Contracts & Hooks', () => {
       await act(async () => {
         await result.current.refetch();
       });
+      await waitFor(() => expect(result.current.data?.settlement).toBeNull());
+      expect(result.current.isError).toBe(false);
+      await act(async () => {
+        await result.current.refetch();
+      });
       await waitFor(() => expect(result.current.isError).toBe(true));
-      expect(result.current.data).toBeUndefined();
+      expect(result.current.data?.settlement).toBeNull();
       await act(async () => {
         await result.current.refetch();
       });
       await waitFor(() =>
         expect(result.current.data?.settlement.transactions).toEqual([]),
       );
-      expect(get).toHaveBeenCalledTimes(4);
+      expect(get).toHaveBeenCalledTimes(5);
       jest
         .spyOn(settlementsApi, 'calculateSettlement')
         .mockRejectedValueOnce(new Error('Unavailable'));

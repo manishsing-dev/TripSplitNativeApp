@@ -29,7 +29,10 @@ const mockTrip = {
   }),
 };
 jest.mock('expo-router', () => ({
-  router: { replace: (...args: any[]) => (mockReplace as any)(...args), back: jest.fn() },
+  router: {
+    replace: (...args: any[]) => (mockReplace as any)(...args),
+    back: jest.fn(),
+  },
   useLocalSearchParams: () => ({
     imageUri: 'synthetic-receipt',
     tripId,
