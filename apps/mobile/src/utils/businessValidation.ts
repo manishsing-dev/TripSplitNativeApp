@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { serverCurrencyExponent } from './bookingSnapshotMoney';
 
 export const BUSINESS_CATEGORIES = [
   'hotel',
@@ -95,7 +96,12 @@ export const businessServiceFormSchema = z.object({
   serviceType: z.enum(SERVICE_TYPES).default('other'),
   description: z.string().max(1000).optional(),
   priceMinor: z.coerce.number().int().min(0, 'Price must be 0 or greater'),
-  currency: z.string().length(3).default('INR'),
+  currency: z
+    .string()
+    .refine(
+      v => serverCurrencyExponent(v) !== null,
+      'Choose a supported currency',
+    ),
   priceUnit: z.string().max(30).optional(),
   maxCapacity: z.coerce.number().int().positive().optional(),
   totalInventory: z.coerce.number().int().min(1).default(1),

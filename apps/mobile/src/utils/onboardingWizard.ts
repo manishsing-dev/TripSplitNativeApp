@@ -1,4 +1,5 @@
 import { MMKVStorage } from './storage';
+import { getSyncAccountId, getSessionEpoch } from '../db/sessionEpoch';
 import {
   businessProfileFormSchema,
   extractZodFieldErrors,
@@ -25,11 +26,37 @@ export type OnboardingStepKey = (typeof WIZARD_STEPS)[number]['key'];
 
 export const WIZARD_DRAFT_STORAGE_KEY = 'vendor_business_onboarding_draft_v1';
 
+export type WizardDraftScope = { owner: string; region: string; epoch: number };
+export function captureWizardDraftScope(
+  region: string,
+): WizardDraftScope | null {
+  const owner = getSyncAccountId();
+  return owner && /^(IN|US|EU|SEA)$/.test(region)
+    ? { owner, region, epoch: getSessionEpoch() }
+    : null;
+}
+export function currentWizardDraftScope(
+  scope: WizardDraftScope | null,
+  region: string,
+): scope is WizardDraftScope {
+  return (
+    !!scope &&
+    scope.owner === getSyncAccountId() &&
+    scope.epoch === getSessionEpoch() &&
+    scope.region === region
+  );
+}
+function draftKey(scope: WizardDraftScope) {
+  return `vendor_business_onboarding_draft_v2:${encodeURIComponent(scope.owner)}:${scope.region}`;
+}
+
 export interface WizardDraftService {
   id: string;
   serviceName: string;
   serviceType: string;
   price: string;
+  currency?: string;
+  priceMinor?: number;
   priceUnit: string;
   description: string;
   attributes?: Record<string, any>;
@@ -88,9 +115,14 @@ export function createEmptyOnboardingDraft(
   };
 }
 
-export function saveOnboardingWizardDraft(draft: OnboardingWizardDraft): void {
+export function saveOnboardingWizardDraft(
+  draft: OnboardingWizardDraft,
+  scope: WizardDraftScope | null,
+  region: string,
+): void {
+  if (!currentWizardDraftScope(scope, region)) return;
   try {
-    MMKVStorage.setObject(WIZARD_DRAFT_STORAGE_KEY, {
+    MMKVStorage.setObject(draftKey(scope), {
       ...draft,
       updatedAt: new Date().toISOString(),
     });
@@ -99,11 +131,13 @@ export function saveOnboardingWizardDraft(draft: OnboardingWizardDraft): void {
   }
 }
 
-export function loadOnboardingWizardDraft(): OnboardingWizardDraft | null {
+export function loadOnboardingWizardDraft(
+  scope: WizardDraftScope | null,
+  region: string,
+): OnboardingWizardDraft | null {
+  if (!currentWizardDraftScope(scope, region)) return null;
   try {
-    const raw = MMKVStorage.getObject<OnboardingWizardDraft>(
-      WIZARD_DRAFT_STORAGE_KEY,
-    );
+    const raw = MMKVStorage.getObject<OnboardingWizardDraft>(draftKey(scope));
     if (!raw || typeof raw !== 'object') return null;
     return createEmptyOnboardingDraft(raw);
   } catch {
@@ -111,9 +145,13 @@ export function loadOnboardingWizardDraft(): OnboardingWizardDraft | null {
   }
 }
 
-export function clearOnboardingWizardDraft(): void {
+export function clearOnboardingWizardDraft(
+  scope: WizardDraftScope | null,
+  region: string,
+): void {
+  if (!currentWizardDraftScope(scope, region)) return;
   try {
-    MMKVStorage.deleteItem(WIZARD_DRAFT_STORAGE_KEY);
+    MMKVStorage.deleteItem(draftKey(scope));
   } catch {
     // Ignore cleanup errors
   }

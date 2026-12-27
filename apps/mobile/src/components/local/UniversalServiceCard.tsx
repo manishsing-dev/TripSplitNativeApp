@@ -22,6 +22,7 @@ import {
   reviewServiceListingPrice,
   formatListingShare,
 } from '../../utils/listingPrice';
+import { savedVendorServicePrice } from '../../utils/vendorServicePrice';
 import { haptics } from '../../utils/haptics';
 import { useWishlistStore } from '../../stores/wishlist.store';
 import type {
@@ -277,7 +278,10 @@ export function UniversalServiceCard({
     showPerPerson && Number.isSafeInteger(splitCount) && splitCount > 1
       ? splitCount
       : 1;
-  const priceText = formatListingShare(price, effectiveSplitDivisor);
+  const priceText =
+    service && savedVendorServicePrice(service)?.minor === 0
+      ? 'Price on request'
+      : formatListingShare(price, effectiveSplitDivisor);
   const priceUnit = price?.unit;
   const baseFormattedUnit = priceUnit
     ? priceUnit.startsWith('/')

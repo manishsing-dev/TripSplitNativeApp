@@ -339,6 +339,8 @@ function VendorBusinessManageInner() {
           serviceType={c.serviceType}
           setServiceType={c.setServiceType}
           servicePrice={c.servicePrice}
+          serviceCurrency={c.serviceCurrency}
+          setServiceCurrency={c.setServiceCurrency}
           setServicePrice={c.setServicePrice}
           serviceUnit={c.serviceUnit}
           setServiceUnit={c.setServiceUnit}
@@ -367,6 +369,7 @@ function VendorBusinessManageInner() {
           serviceType={c.editServiceType}
           setServiceType={c.setEditServiceType}
           servicePrice={c.editServicePrice}
+          serviceCurrency={c.editOriginalPrice?.currency}
           setServicePrice={c.setEditServicePrice}
           serviceUnit={c.editServiceUnit}
           setServiceUnit={c.setEditServiceUnit}

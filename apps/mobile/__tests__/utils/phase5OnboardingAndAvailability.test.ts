@@ -1,5 +1,7 @@
+import { bindSyncAccount } from '../../src/db/sessionEpoch';
 import {
   clearOnboardingWizardDraft,
+  captureWizardDraftScope,
   createEmptyOnboardingDraft,
   loadOnboardingWizardDraft,
   saveOnboardingWizardDraft,
@@ -27,8 +29,11 @@ jest.mock('../../src/utils/storage', () => {
 
 describe('Phase 5 6-Step Onboarding Wizard Validation & MMKV Persistence', () => {
   beforeEach(() => {
-    clearOnboardingWizardDraft();
+    bindSyncAccount('wizard-fixture');
+    clearOnboardingWizardDraft(captureWizardDraftScope('IN'), 'IN');
   });
+
+  afterEach(() => bindSyncAccount(null));
 
   it('defines the 6 required onboarding steps in exact order', () => {
     expect(WIZARD_STEPS.map(s => s.key)).toEqual([
@@ -96,14 +101,15 @@ describe('Phase 5 6-Step Onboarding Wizard Validation & MMKV Persistence', () =>
       city: 'Kasol',
     });
 
-    saveOnboardingWizardDraft(draft);
-    const restored = loadOnboardingWizardDraft();
+    const scope = captureWizardDraftScope('IN');
+    saveOnboardingWizardDraft(draft, scope, 'IN');
+    const restored = loadOnboardingWizardDraft(scope, 'IN');
     expect(restored?.stepIndex).toBe(2);
     expect(restored?.category).toBe('homestay');
     expect(restored?.businessName).toBe('Cedar Cottage');
     expect(restored?.city).toBe('Kasol');
 
-    clearOnboardingWizardDraft();
-    expect(loadOnboardingWizardDraft()).toBeNull();
+    clearOnboardingWizardDraft(scope, 'IN');
+    expect(loadOnboardingWizardDraft(scope, 'IN')).toBeNull();
   });
 });

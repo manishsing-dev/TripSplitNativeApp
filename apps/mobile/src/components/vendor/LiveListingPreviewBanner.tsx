@@ -5,11 +5,8 @@ import AppIcon from '../common/AppIcon';
 import { UniversalServiceCard } from '../local/UniversalServiceCard';
 import { Typography } from '../ui/Typography';
 import { haptics } from '../../utils/haptics';
-import {
-  bookingSnapshotMoney,
-  serverCurrencyExponent,
-} from '../../utils/bookingSnapshotMoney';
-import { exactMinorV1 } from '../../utils/money/exactExpenseV1';
+import { bookingSnapshotMoney } from '../../utils/bookingSnapshotMoney';
+import { parseVendorServiceMinor } from '../../utils/vendorServicePrice';
 
 export interface LiveListingPreviewBannerProps {
   businessName?: string;
@@ -54,12 +51,10 @@ export function LiveListingPreviewBanner({
   const theme = useTheme();
   const [expanded, setExpanded] = useState(defaultExpanded);
 
-  const rawPrice = String(basePriceMajor ?? '').trim();
-  const exponent = serverCurrencyExponent(currency);
-  const exactMinor =
-    exponent !== null && /^\d+(?:\.\d+)?$/.test(rawPrice)
-      ? exactMinorV1(Number(rawPrice), exponent)
-      : null;
+  const exactMinor = parseVendorServiceMinor(
+    String(basePriceMajor ?? ''),
+    currency,
+  );
   const price = bookingSnapshotMoney(exactMinor, currency);
 
   const syntheticBusiness = useMemo(

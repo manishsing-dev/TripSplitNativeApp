@@ -15,6 +15,11 @@ import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
 import AppIcon from '../common/AppIcon';
 import { getServiceFallbackImage } from '../../constants/serviceCatalog';
+import { savedVendorServicePrice } from '../../utils/vendorServicePrice';
+import {
+  bookingSnapshotMoney,
+  formatBookingSnapshotMoney,
+} from '../../utils/bookingSnapshotMoney';
 import { useMasterBootstrap } from '../../hooks/useLocal';
 
 export interface ServiceCardProps {
@@ -81,19 +86,27 @@ export function ServiceCard({
         : null;
 
   const sName = service.serviceName || service.name || 'Standard Service';
-  const currentMinor =
-    service.basePriceMinor != null
-      ? Number(service.basePriceMinor)
-      : Number(service.priceMinor || 0);
-  const price = currentMinor / 100;
-  const rawOriginalMinor = Number(
-    service.originalPriceMinor ?? service.compareAtPriceMinor ?? 0,
-  );
+  const saved = savedVendorServicePrice(service);
+  const priceLabel = !saved
+    ? 'Price unavailable'
+    : saved.minor === 0
+      ? 'Price on request'
+      : formatBookingSnapshotMoney(saved.minor, saved.currency);
+  const original = saved
+    ? bookingSnapshotMoney(
+        service.originalPriceMinor ?? service.compareAtPriceMinor,
+        saved.currency,
+      )
+    : null;
   const originalPrice =
-    rawOriginalMinor > currentMinor ? rawOriginalMinor / 100 : null;
+    original && saved && original.minor > saved.minor && saved.minor > 0
+      ? original
+      : null;
   const discountPercent =
-    originalPrice && currentMinor > 0
-      ? Math.round(((rawOriginalMinor - currentMinor) / rawOriginalMinor) * 100)
+    originalPrice && saved
+      ? Math.round(
+          ((originalPrice.minor - saved.minor) / originalPrice.minor) * 100,
+        )
       : null;
   const unit =
     service.priceUnit ||
@@ -274,7 +287,7 @@ export function ServiceCard({
                 { color: theme.colors.textPrimary },
               ]}
             >
-              ₹{price.toLocaleString('en-IN')}
+              {priceLabel}
             </Text>
           </View>
         </View>
@@ -359,7 +372,7 @@ export function ServiceCard({
               style={[styles.specColumnValue, { color: cardSpecValueColor }]}
               numberOfLines={1}
             >
-              ₹{price >= 1000 ? `${(price / 1000).toFixed(1)}k` : price}
+              {priceLabel}
             </Text>
           </View>
 
@@ -715,7 +728,10 @@ export function ServiceCard({
                     { color: theme.colors.textTertiary },
                   ]}
                 >
-                  ₹{originalPrice.toLocaleString('en-IN')}
+                  {formatBookingSnapshotMoney(
+                    originalPrice.minor,
+                    originalPrice.currency,
+                  )}
                 </Text>
                 <View
                   style={[
@@ -741,11 +757,8 @@ export function ServiceCard({
                 marginTop: 2,
               }}
             >
-              <Text style={[styles.currencySymbol, { color: mainPriceColor }]}>
-                ₹
-              </Text>
               <Text style={[styles.mainPrice, { color: mainPriceColor }]}>
-                {price.toLocaleString('en-IN')}
+                {priceLabel}
               </Text>
               <Text style={[styles.priceUnit, { color: cardSubtitleColor }]}>
                 {' '}

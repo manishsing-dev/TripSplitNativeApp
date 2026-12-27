@@ -30,6 +30,8 @@ export interface ServiceFormModalProps {
   serviceType: string;
   setServiceType: (v: string) => void;
   servicePrice: string;
+  serviceCurrency?: string;
+  setServiceCurrency?: (v: string) => void;
   setServicePrice: (v: string) => void;
   serviceUnit: string;
   setServiceUnit: (v: string) => void;
@@ -56,6 +58,8 @@ export const ServiceFormModal: React.FC<ServiceFormModalProps> = ({
   serviceType,
   setServiceType,
   servicePrice,
+  serviceCurrency,
+  setServiceCurrency,
   setServicePrice,
   serviceUnit,
   setServiceUnit,
@@ -191,6 +195,37 @@ export const ServiceFormModal: React.FC<ServiceFormModalProps> = ({
           </View>
         ) : null}
 
+        {!isEdit ? (
+          <View style={{ marginTop: 12 }}>
+            <Typography
+              variant="caption"
+              weight="bold"
+              style={styles.modalLabel}
+            >
+              CURRENCY (ISO CODE) *
+            </Typography>
+            <TextInput
+              style={[
+                styles.modalInput,
+                {
+                  color: theme.colors.textPrimary,
+                  borderColor: theme.colors.borderDefault,
+                },
+              ]}
+              value={serviceCurrency || ''}
+              onChangeText={v => setServiceCurrency?.(v.toUpperCase())}
+              autoCapitalize="characters"
+              maxLength={3}
+              placeholder="e.g. INR, JPY, KWD"
+              placeholderTextColor={theme.colors.textTertiary}
+            />
+          </View>
+        ) : !serviceCurrency ? (
+          <Typography variant="caption">
+            Saved price currency is unavailable. Only non-price details can be
+            edited.
+          </Typography>
+        ) : null}
         {/* Price and Unit Row */}
         <View style={{ flexDirection: 'row', gap: 12, marginTop: 12 }}>
           <View style={{ flex: 1 }}>
@@ -199,7 +234,7 @@ export const ServiceFormModal: React.FC<ServiceFormModalProps> = ({
               weight="bold"
               style={[styles.modalLabel, { color: theme.colors.textSecondary }]}
             >
-              PRICE (₹ INR) *
+              PRICE ({serviceCurrency || 'currency required'}) *
             </Typography>
             <TextInput
               style={[
@@ -214,7 +249,8 @@ export const ServiceFormModal: React.FC<ServiceFormModalProps> = ({
               placeholderTextColor={theme.colors.textTertiary}
               value={servicePrice}
               onChangeText={setServicePrice}
-              keyboardType="numeric"
+              editable={!isEdit || Boolean(serviceCurrency)}
+              keyboardType="decimal-pad"
             />
           </View>
 
@@ -335,6 +371,7 @@ export const ServiceFormModal: React.FC<ServiceFormModalProps> = ({
             serviceName={serviceName}
             serviceType={serviceType}
             basePriceMajor={servicePrice}
+            currency={serviceCurrency}
             priceUnit={serviceUnit}
             attributes={serviceAttributes}
           />
