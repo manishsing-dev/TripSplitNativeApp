@@ -3,7 +3,7 @@ name: Quality
 on:
   pull_request:
   push:
-    branches: [main, 'qa/**']
+    branches: [main, development, QA, 'qa/**']
   workflow_dispatch:
 
 permissions:
