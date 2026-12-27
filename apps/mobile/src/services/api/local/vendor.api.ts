@@ -732,6 +732,7 @@ export const localVendorApi = {
       priceOverrideMinor?: number | null;
       unitsAvailableOverride?: number | null;
       note?: string | null;
+      expectedUpdatedAt?: string;
     },
   ) =>
     apiClient.post<{ success: boolean; data: ServiceAvailabilityOverride }>(
@@ -739,8 +740,12 @@ export const localVendorApi = {
       data,
     ),
 
-  deleteAvailabilityOverride: (overrideId: string) =>
+  deleteAvailabilityOverride: (
+    overrideId: string,
+    expectedUpdatedAt?: string,
+  ) =>
     apiClient.delete<{ success: boolean }>(
       `/vendor/availability-overrides/${overrideId}`,
+      expectedUpdatedAt ? { params: { expectedUpdatedAt } } : undefined,
     ),
 };

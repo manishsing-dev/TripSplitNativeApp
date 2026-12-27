@@ -1,4 +1,11 @@
-import React, { useState, useMemo, useCallback, useEffect } from 'react';
+import React, {
+  useState,
+  useMemo,
+  useCallback,
+  useEffect,
+  useRef,
+  useSyncExternalStore,
+} from 'react';
 import {
   View,
   StyleSheet,
@@ -9,6 +16,20 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
+import { useAuthStore } from '../../../stores/auth.store';
+import { useRegionStore } from '../../../stores/region.store';
+import { isAdminUser } from '../../../utils/roleHelpers';
+import {
+  pendingAdminListing,
+  confirmedAdminListingReview,
+  confirmedAdminMediaReview,
+} from '../../../utils/adminReviewGuard';
+import {
+  getSessionEpoch,
+  getSyncAccountId,
+  onSyncAccountChange,
+} from '../../../db/sessionEpoch';
+import { localAdminApi } from '../../../services/api/local/admin.api';
 import { useTheme } from '../../../providers/ThemeProvider';
 import { Typography } from '../../../components/ui/Typography';
 import { Input } from '../../../components/ui/Input';
@@ -58,7 +79,61 @@ function normalizeStatus(status?: string): 'VERIFIED' | 'REJECTED' | 'PENDING' {
 
 export default function AdminPortalScreen() {
   const theme = useTheme();
+  const authAdmin = useAuthStore(
+    state => state.isAuthenticated && isAdminUser(state.user),
+  );
+  const epoch = useSyncExternalStore(
+    onSyncAccountChange,
+    getSessionEpoch,
+    getSessionEpoch,
+  );
+  const owner = getSyncAccountId();
+  const region = useRegionStore(state => state.regionCode);
+  if (!owner || !authAdmin)
+    return (
+      <View
+        style={{
+          flex: 1,
+          justifyContent: 'center',
+          padding: 24,
+          backgroundColor: theme.colors.background,
+          gap: 14,
+        }}
+      >
+        <Typography variant="h2">Administrator access required</Typography>
+        <Typography variant="body">
+          Sign in with your current authorized administrator account.
+        </Typography>
+        <Button title="Go back" onPress={() => router.back()} />
+      </View>
+    );
+  return (
+    <ScopedAdminPortal
+      key={`${owner}:${epoch}:${region}`}
+      owner={owner}
+      epoch={epoch}
+      region={region}
+    />
+  );
+}
+function ScopedAdminPortal({
+  owner,
+  epoch,
+  region,
+}: {
+  owner: string;
+  epoch: number;
+  region: string;
+}) {
+  const theme = useTheme();
   const insets = useSafeAreaInsets();
+  const actionInFlight = useRef(false);
+  const currentAdmin = () =>
+    owner === getSyncAccountId() &&
+    epoch === getSessionEpoch() &&
+    region === useRegionStore.getState().regionCode &&
+    useAuthStore.getState().isAuthenticated &&
+    isAdminUser(useAuthStore.getState().user);
 
   const [activeTab, setActiveTab] = useState<AdminTab>('VERIFY');
   const [searchQuery, setSearchQuery] = useState('');
@@ -74,6 +149,7 @@ export default function AdminPortalScreen() {
   const [rejectDialogVisible, setRejectDialogVisible] = useState(false);
   const [rejectBusinessId, setRejectBusinessId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState('');
+  const [rejectMediaId, setRejectMediaId] = useState<string | null>(null);
 
   const [processingBizId, setProcessingBizId] = useState<string | null>(null);
   const [processingMediaId, setProcessingMediaId] = useState<string | null>(
@@ -95,10 +171,12 @@ export default function AdminPortalScreen() {
 
   useEffect(() => {
     setBizPage(1);
+    setAccumulatedBiz([]);
   }, [bizFilter, debouncedSearch]);
 
   useEffect(() => {
     setVendorPage(1);
+    setAccumulatedVendors([]);
   }, [vendorFilter, debouncedSearch]);
 
   // Queries: single overview + lazy active-tab paginated lists
@@ -188,13 +266,26 @@ export default function AdminPortalScreen() {
     (vendor: VendorProfile) => {
       showConfirmDialog({
         title: 'Reinstate Merchant Account',
-        message: `Restore "${vendor.name}" (${vendor.email}) and reinstate their suspended business listings?`,
+        message: `Restore "${vendor.name}" (${vendor.email}) ? The server determines which associated listings can be restored.`,
         cancelLabel: 'Cancel',
         confirmLabel: 'Reinstate',
         onConfirm: async () => {
+          if (!currentAdmin() || actionInFlight.current) return;
+          actionInFlight.current = true;
           try {
             setProcessingVendorId(vendor.id);
-            await reinstateVendorMutation.mutateAsync({ id: vendor.id });
+            const result = await reinstateVendorMutation.mutateAsync({
+              id: vendor.id,
+            });
+            if (!currentAdmin()) return;
+            if (result?.success !== true) {
+              appAlert(
+                'Outcome unavailable',
+                'Refresh the merchant queue before retrying.',
+              );
+              refetchVendors();
+              return;
+            }
             refetchVendors();
             refetchBiz();
             appAlert(
@@ -204,7 +295,8 @@ export default function AdminPortalScreen() {
           } catch (err: any) {
             appAlert('Error', err.message || 'Vendor reinstatement failed.');
           } finally {
-            setProcessingVendorId(null);
+            actionInFlight.current = false;
+            if (currentAdmin()) setProcessingVendorId(null);
           }
         },
       });
@@ -285,110 +377,254 @@ export default function AdminPortalScreen() {
     });
   }, [vendors, vendorFilter, searchQuery]);
 
-  // Verification Handler
-  const handleVerify = useCallback(
-    async (businessId: string, status: 'VERIFIED' | 'REJECTED') => {
-      if (!businessId || businessId === 'undefined') {
-        appAlert('Verification Failed', 'Invalid business identifier.');
-        return;
-      }
-
-      if (status === 'REJECTED') {
-        setRejectBusinessId(businessId);
-        setRejectReason('');
-        setRejectDialogVisible(true);
-        return;
-      }
-
-      try {
-        setProcessingBizId(businessId);
-        await verifyMutation.mutateAsync({
-          id: businessId,
-          status: 'VERIFIED',
-        });
-        refetchBiz();
-        appAlert(
-          'Listing Verified',
-          'Business is now publicly active and bookable in the traveler Explorer.',
-        );
-      } catch (err: any) {
-        appAlert('Verification Failed', err.message || 'Unable to verify.');
-      } finally {
-        setProcessingBizId(null);
-      }
-    },
-    [verifyMutation, refetchBiz],
-  );
-
-  const handleConfirmReject = useCallback(async () => {
-    if (!rejectBusinessId || rejectBusinessId === 'undefined') {
-      appAlert('Rejection Failed', 'Invalid business identifier.');
-      return;
-    }
+  // Approve only a freshly read review target; approval alone is not publication.
+  const submitReview = async (
+    businessId: string,
+    status: 'VERIFIED' | 'REJECTED',
+    reason?: string,
+  ) => {
+    if (!currentAdmin() || actionInFlight.current) return;
+    actionInFlight.current = true;
+    setProcessingBizId(businessId);
     try {
-      setProcessingBizId(rejectBusinessId);
-      await verifyMutation.mutateAsync({
-        id: rejectBusinessId,
-        status: 'REJECTED',
-        rejectionReason:
-          rejectReason || 'Documentation does not meet audit standards.',
+      const preflight = await localAdminApi.getBusinessById(businessId, {
+        view: 'full',
       });
+      if (!currentAdmin()) return;
+      if (!pendingAdminListing(preflight, businessId)) {
+        appAlert(
+          'Review changed',
+          'The server no longer confirms an open review for this listing. Refresh the queue.',
+        );
+        await refetchBiz();
+        return;
+      }
+      const result = await verifyMutation.mutateAsync({
+        id: businessId,
+        status,
+        rejectionReason: reason,
+      });
+      if (!currentAdmin()) return;
+      const validAck = confirmedAdminListingReview(result, businessId, status);
+      const after = await localAdminApi.getBusinessById(businessId, {
+        view: 'full',
+      });
+      if (!currentAdmin()) return;
+      const valid =
+        validAck && confirmedAdminListingReview(after, businessId, status);
+      await refetchBiz();
+      if (!currentAdmin()) return;
+      if (!valid) {
+        appAlert(
+          'Review outcome unavailable',
+          'Refresh and inspect the listing before attempting any other action.',
+        );
+        return;
+      }
       setRejectDialogVisible(false);
       setRejectBusinessId(null);
       setRejectReason('');
-      refetchBiz();
       appAlert(
-        'Listing Rejected',
-        'Audit status updated. Merchant can revise and re-submit.',
+        status === 'VERIFIED' ? 'Review approved' : 'Review rejected',
+        'Server verification status was updated. Publication and booking eligibility are separate checks.',
       );
     } catch (err: any) {
-      appAlert('Rejection Failed', err.message || 'Unable to update status.');
-    } finally {
-      setProcessingBizId(null);
-    }
-  }, [rejectBusinessId, rejectReason, verifyMutation, refetchBiz]);
-
-  // Media Moderation Handler
-  const handleReviewMedia = useCallback(
-    async (mediaId: string, status: 'APPROVED' | 'REJECTED') => {
-      try {
-        setProcessingMediaId(mediaId);
-        await reviewMediaMutation.mutateAsync({
-          id: mediaId,
-          status,
-        });
-        refetchMedia();
-      } catch (err: any) {
+      if (currentAdmin()) {
+        await refetchBiz();
         appAlert(
-          'Media Review Failed',
-          err.message || 'Could not update photo.',
+          'Review outcome uncertain',
+          err.message || 'Refresh before taking another action.',
         );
-      } finally {
-        setProcessingMediaId(null);
       }
-    },
-    [reviewMediaMutation, refetchMedia],
-  );
+    } finally {
+      actionInFlight.current = false;
+      if (currentAdmin()) setProcessingBizId(null);
+    }
+  };
+  const handleVerify = (
+    businessId: string,
+    status: 'VERIFIED' | 'REJECTED',
+  ) => {
+    if (!currentAdmin() || !businessId || actionInFlight.current) return;
+    const selected = businesses.find(b => b.id === businessId);
+    if (!selected) {
+      appAlert(
+        'Review listing',
+        'Refresh the review queue before taking action.',
+      );
+      return;
+    }
+    if (status === 'REJECTED') {
+      setRejectBusinessId(businessId);
+      setRejectMediaId(null);
+      setRejectReason('');
+      setRejectDialogVisible(true);
+      return;
+    }
+    showConfirmDialog({
+      title: 'Approve this listing review?',
+      message: `Confirm you have inspected the evidence for ${selected.businessName}. Approval does not prove publication or booking eligibility.`,
+      confirmLabel: 'Approve review',
+      cancelLabel: 'Cancel',
+      onConfirm: () => submitReview(businessId, status),
+    });
+  };
+  const handleConfirmReject = async () => {
+    if (rejectMediaId && rejectReason.trim()) {
+      await submitMediaReview(rejectMediaId, 'REJECTED', rejectReason.trim());
+      return;
+    }
+    if (!rejectBusinessId || !rejectReason.trim()) {
+      appAlert(
+        'Reason required',
+        'Enter the real reason for this review decision.',
+      );
+      return;
+    }
+    await submitReview(rejectBusinessId, 'REJECTED', rejectReason.trim());
+  };
+
+  // Media requires an exact current queue item, then explicit moderation.
+  const readCurrentMedia = async (mediaId: string) => {
+    if (selectedInspectBusinessId) {
+      const res = await localAdminApi.getBusinessSection<BusinessMedia>(
+        selectedInspectBusinessId,
+        'media',
+        { page: 1, limit: 50 },
+      );
+      return res?.success === true && Array.isArray(res.data)
+        ? res.data.find(
+            row =>
+              row.id === mediaId &&
+              row.businessId === selectedInspectBusinessId,
+          )
+        : undefined;
+    }
+    const res = await localAdminApi.getMediaQueue({
+      page: mediaPage,
+      limit: 20,
+    });
+    return res?.success === true && Array.isArray(res.data)
+      ? res.data.find(row => row.id === mediaId)
+      : undefined;
+  };
+  const submitMediaReview = async (
+    mediaId: string,
+    status: 'APPROVED' | 'REJECTED',
+    reason?: string,
+  ) => {
+    if (!currentAdmin() || actionInFlight.current) return;
+    actionInFlight.current = true;
+    setProcessingMediaId(mediaId);
+    try {
+      const target = await readCurrentMedia(mediaId);
+      if (!currentAdmin()) return;
+      if (
+        !target ||
+        String(target.moderationStatus).toUpperCase() !== 'PENDING'
+      ) {
+        appAlert(
+          'Review changed',
+          'This photo is not confirmed as pending on the current page. Refresh and inspect again.',
+        );
+        await refetchMedia();
+        return;
+      }
+      const result = await reviewMediaMutation.mutateAsync({
+        id: mediaId,
+        status,
+        reason,
+        expectedStatus: 'PENDING',
+      });
+      if (!currentAdmin()) return;
+      const after = await readCurrentMedia(mediaId);
+      if (!currentAdmin()) return;
+      const valid =
+        result?.success === true &&
+        (confirmedAdminMediaReview(result.data, mediaId, status) ||
+          confirmedAdminMediaReview(after, mediaId, status));
+      await refetchMedia();
+      if (!currentAdmin()) return;
+      if (!valid) {
+        appAlert(
+          'Review outcome unavailable',
+          'Refresh and inspect this photo before another action.',
+        );
+        return;
+      }
+      setRejectDialogVisible(false);
+      setRejectMediaId(null);
+      setRejectReason('');
+      appAlert(
+        'Media review saved',
+        'The server confirmed the moderation decision.',
+      );
+    } catch (err: any) {
+      if (currentAdmin()) {
+        await refetchMedia();
+        appAlert(
+          'Review outcome unavailable',
+          err.message || 'Refresh before retrying.',
+        );
+      }
+    } finally {
+      actionInFlight.current = false;
+      if (currentAdmin()) setProcessingMediaId(null);
+    }
+  };
+  const handleReviewMedia = (
+    mediaId: string,
+    status: 'APPROVED' | 'REJECTED',
+  ) => {
+    if (!currentAdmin() || !mediaId || actionInFlight.current) return;
+    if (status === 'REJECTED') {
+      setRejectMediaId(mediaId);
+      setRejectBusinessId(null);
+      setRejectReason('');
+      setRejectDialogVisible(true);
+      return;
+    }
+    showConfirmDialog({
+      title: 'Approve selected media?',
+      message:
+        'Confirm you have inspected this specific photo for marketplace policy.',
+      cancelLabel: 'Cancel',
+      confirmLabel: 'Approve photo',
+      onConfirm: () => submitMediaReview(mediaId, status),
+    });
+  };
 
   // Vendor Suspension Handler
   const handleSuspendVendor = useCallback(
     (vendor: VendorProfile) => {
       showConfirmDialog({
         title: 'Suspend Merchant Account',
-        message: `Are you sure you want to suspend "${vendor.name}" (${vendor.email})? All associated listings and bookings will be frozen.`,
+        message: `Are you sure you want to suspend "${vendor.name}" (${vendor.email})? The server determines the effect on listings and reservations.`,
         cancelLabel: 'Cancel',
         confirmLabel: 'Suspend Account',
         destructive: true,
         onConfirm: async () => {
+          if (!currentAdmin() || actionInFlight.current) return;
+          actionInFlight.current = true;
           try {
             setProcessingVendorId(vendor.id);
-            await suspendVendorMutation.mutateAsync(vendor.id);
+            const result = await suspendVendorMutation.mutateAsync(vendor.id);
+            if (!currentAdmin()) return;
+            if (result?.success !== true) {
+              appAlert(
+                'Outcome unavailable',
+                'Refresh the merchant queue before retrying.',
+              );
+              refetchVendors();
+              return;
+            }
             refetchVendors();
             appAlert('Account Suspended', `${vendor.name} has been suspended.`);
           } catch (err: any) {
             appAlert('Error', err.message || 'Vendor suspension failed.');
           } finally {
-            setProcessingVendorId(null);
+            actionInFlight.current = false;
+            if (currentAdmin()) setProcessingVendorId(null);
           }
         },
       });
@@ -754,7 +990,8 @@ export default function AdminPortalScreen() {
           reason={rejectReason}
           onReasonChange={setRejectReason}
           onConfirm={handleConfirmReject}
-          isLoading={verifyMutation.isPending}
+          isLoading={verifyMutation.isPending || reviewMediaMutation.isPending}
+          media={Boolean(rejectMediaId)}
         />
       </View>
     </GlobalBackground>

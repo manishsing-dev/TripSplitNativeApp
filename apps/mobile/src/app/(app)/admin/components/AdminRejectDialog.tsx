@@ -20,6 +20,7 @@ interface AdminRejectDialogProps {
   onReasonChange: (text: string) => void;
   onConfirm: () => void;
   isLoading: boolean;
+  media?: boolean;
 }
 
 export function AdminRejectDialog({
@@ -29,6 +30,7 @@ export function AdminRejectDialog({
   onReasonChange,
   onConfirm,
   isLoading,
+  media = false,
 }: AdminRejectDialogProps) {
   const theme = useTheme();
 
@@ -36,8 +38,12 @@ export function AdminRejectDialog({
     <Dialog
       visible={visible}
       onClose={onClose}
-      title="Reject / Revoke Listing"
-      description="Select a quick reason or provide feedback for the merchant so they can correct their listing."
+      title={media ? 'Reject selected media' : 'Reject / Revoke Listing'}
+      description={
+        media
+          ? 'Describe the actual issue with this media.'
+          : 'Select a quick reason or provide feedback for the merchant so they can correct their listing.'
+      }
       primaryAction={{
         label: 'Confirm Rejection',
         variant: 'danger',
@@ -59,7 +65,7 @@ export function AdminRejectDialog({
         </Typography>
 
         <View style={styles.presetChipsWrap}>
-          {REJECTION_PRESETS.map(preset => {
+          {(media ? [] : REJECTION_PRESETS).map(preset => {
             const isSelected = reason === preset;
             return (
               <TouchableOpacity

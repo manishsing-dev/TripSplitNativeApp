@@ -285,7 +285,6 @@ function VendorBusinessManageInner() {
               <AvailabilityTab
                 businessId={c.business.id}
                 services={c.services}
-                currency={c.business.currency || 'INR'}
               />
             )}
 

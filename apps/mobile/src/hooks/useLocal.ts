@@ -44,6 +44,7 @@ import {
   onSyncAccountChange,
 } from '../db/sessionEpoch';
 import { useAuthStore } from '../stores/auth.store';
+import { isAdminUser } from '../utils/roleHelpers';
 import { useRegionStore } from '../stores/region.store';
 import { storage } from '../core/storage';
 import {
@@ -1964,14 +1965,37 @@ export function useDeleteVendorOffer() {
 // Admin Operations Hooks
 // ============================================================
 
+function useAdminScope() {
+  const scope = useVendorFinancialScope();
+  const admin = useAuthStore(
+    state => isAdminUser(state.user) && state.isAuthenticated,
+  );
+  return { ...scope, admin };
+}
+function assertAdminScope(scope: ReturnType<typeof useAdminScope>) {
+  assertVendorFinancialScope(scope);
+  const auth = useAuthStore.getState();
+  if (!scope.admin || !auth.isAuthenticated || !isAdminUser(auth.user))
+    throw new Error('Current administrator access required.');
+}
 export function useAdminOverview(enabled: boolean = true) {
+  const scope = useAdminScope();
   return useQuery({
-    queryKey: queryKeys.local.adminOverview,
+    queryKey: [
+      ...queryKeys.local.adminOverview,
+      scope.owner,
+      scope.epoch,
+      scope.region,
+    ],
     queryFn: async () => {
+      assertAdminScope(scope);
       const res = await localAdminApi.getOverview();
+      assertAdminScope(scope);
+      if (res?.success !== true || !res.data)
+        throw new Error('Administrator overview unavailable');
       return res.data;
     },
-    enabled,
+    enabled: enabled && scope.admin && Boolean(scope.owner),
     staleTime: 20 * 1000,
   });
 }
@@ -2016,14 +2040,24 @@ export function useAdminBusinessesPaged(options?: {
     status: options?.status,
     search: options?.search,
   };
+  const scope = useAdminScope();
   return useQuery({
-    queryKey: queryKeys.local.adminBusinesses(queryParams),
+    queryKey: [
+      ...queryKeys.local.adminBusinesses(queryParams),
+      scope.owner,
+      scope.epoch,
+      scope.region,
+    ],
     queryFn: async () => {
+      assertAdminScope(scope);
       const res = await localAdminApi.getBusinesses({
         ...queryParams,
         view: 'summary',
       });
-      const items = res.data || [];
+      assertAdminScope(scope);
+      if (res?.success !== true || !Array.isArray(res.data))
+        throw new Error('Administrator queue unavailable');
+      const items = res.data;
       return {
         items,
         pagination: res.pagination || {
@@ -2035,7 +2069,7 @@ export function useAdminBusinessesPaged(options?: {
         },
       };
     },
-    enabled: options?.enabled !== false,
+    enabled: options?.enabled !== false && scope.admin && Boolean(scope.owner),
   });
 }
 
@@ -2044,23 +2078,29 @@ export function useAdminBusinessDetail(
   options?: { view?: 'summary' | 'full'; enabled?: boolean },
 ) {
   const view = options?.view ?? 'full';
+  const scope = useAdminScope();
   return useQuery({
-    queryKey:
-      view === 'summary'
-        ? ([...queryKeys.local.adminBusiness(id || ''), 'summary'] as const)
-        : queryKeys.local.adminBusiness(id || ''),
+    queryKey: [
+      ...queryKeys.local.adminBusiness(id || ''),
+      view,
+      scope.owner,
+      scope.epoch,
+      scope.region,
+    ],
     queryFn: async () => {
-      if (!id) return null;
-      try {
-        const res = await localAdminApi.getBusinessById(id, { view });
-        if (res?.data) return res.data;
-      } catch {
-        // Fallback to discover endpoint if needed
-      }
-      const disc = await localDiscoverApi.getBusinessDetail(id);
-      return disc?.data || null;
+      assertAdminScope(scope);
+      if (!id) throw new Error('Choose listing');
+      const res = await localAdminApi.getBusinessById(id, { view });
+      assertAdminScope(scope);
+      if (res?.success !== true || res.data?.id !== id)
+        throw new Error('Listing review unavailable');
+      return res.data;
     },
-    enabled: Boolean(id) && options?.enabled !== false,
+    enabled:
+      Boolean(id) &&
+      options?.enabled !== false &&
+      scope.admin &&
+      Boolean(scope.owner),
     staleTime: 60 * 1000,
   });
 }
@@ -2073,9 +2113,16 @@ export function useAdminBusinessSection<T = Record<string, unknown>>(
 ) {
   const page = options?.page ?? 1;
   const limit = Math.min(50, Math.max(1, options?.limit ?? 20));
+  const scope = useAdminScope();
   return useQuery({
-    queryKey: queryKeys.local.adminBusinessSection(id || '', section, page),
+    queryKey: [
+      ...queryKeys.local.adminBusinessSection(id || '', section, page),
+      scope.owner,
+      scope.epoch,
+      scope.region,
+    ],
     queryFn: async () => {
+      assertAdminScope(scope);
       if (!id) {
         return {
           items: [] as T[],
@@ -2086,7 +2133,10 @@ export function useAdminBusinessSection<T = Record<string, unknown>>(
         page,
         limit,
       });
-      const items = Array.isArray(res?.data) ? res.data : [];
+      assertAdminScope(scope);
+      if (res?.success !== true || !Array.isArray(res.data))
+        throw new Error('Listing review section unavailable');
+      const items = res.data;
       return {
         items,
         pagination: res?.pagination || {
@@ -2098,7 +2148,11 @@ export function useAdminBusinessSection<T = Record<string, unknown>>(
         },
       };
     },
-    enabled: Boolean(id) && options?.enabled !== false,
+    enabled:
+      Boolean(id) &&
+      options?.enabled !== false &&
+      scope.admin &&
+      Boolean(scope.owner),
     staleTime: 30 * 1000,
   });
 }
@@ -2137,14 +2191,24 @@ export function useAdminMediaQueuePaged(options?: {
   const page = options?.page ?? 1;
   const limit = Math.min(50, Math.max(1, options?.limit ?? 20));
   const queryParams = { page, limit, status: options?.status };
+  const scope = useAdminScope();
   return useQuery({
-    queryKey: queryKeys.local.adminMediaQueue({ paged: true, ...queryParams }),
+    queryKey: [
+      ...queryKeys.local.adminMediaQueue({ paged: true, ...queryParams }),
+      scope.owner,
+      scope.epoch,
+      scope.region,
+    ],
     queryFn: async () => {
+      assertAdminScope(scope);
       const res = await localAdminApi.getMediaQueue({
         ...queryParams,
         view: 'summary',
       });
-      const items = res.data || [];
+      assertAdminScope(scope);
+      if (res?.success !== true || !Array.isArray(res.data))
+        throw new Error('Administrator queue unavailable');
+      const items = res.data;
       return {
         items,
         pagination: res.pagination || {
@@ -2156,7 +2220,7 @@ export function useAdminMediaQueuePaged(options?: {
         },
       };
     },
-    enabled: options?.enabled !== false,
+    enabled: options?.enabled !== false && scope.admin && Boolean(scope.owner),
   });
 }
 
@@ -2199,11 +2263,21 @@ export function useAdminVendorsPaged(options?: {
     search: options?.search,
     status: options?.status,
   };
+  const scope = useAdminScope();
   return useQuery({
-    queryKey: queryKeys.local.adminVendors({ paged: true, ...queryParams }),
+    queryKey: [
+      ...queryKeys.local.adminVendors({ paged: true, ...queryParams }),
+      scope.owner,
+      scope.epoch,
+      scope.region,
+    ],
     queryFn: async () => {
+      assertAdminScope(scope);
       const res = await localAdminApi.getVendors(queryParams);
-      const items = res.data || [];
+      assertAdminScope(scope);
+      if (res?.success !== true || !Array.isArray(res.data))
+        throw new Error('Administrator queue unavailable');
+      const items = res.data;
       return {
         items,
         pagination: res.pagination || {
@@ -2215,7 +2289,7 @@ export function useAdminVendorsPaged(options?: {
         },
       };
     },
-    enabled: options?.enabled !== false,
+    enabled: options?.enabled !== false && scope.admin && Boolean(scope.owner),
   });
 }
 
@@ -2307,10 +2381,14 @@ export function useReviewMedia() {
     mutationFn: ({
       id,
       status,
+      reason,
+      expectedStatus,
     }: {
       id: string;
       status: 'APPROVED' | 'REJECTED' | 'HIDDEN';
-    }) => localAdminApi.reviewMedia(id, status),
+      reason?: string;
+      expectedStatus?: string;
+    }) => localAdminApi.reviewMedia(id, status, reason, expectedStatus),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['local', 'admin'] });
     },
@@ -2625,6 +2703,7 @@ export function useVendorAvailabilityOverrides(
   businessId?: string,
   serviceId?: string,
 ) {
+  const scope = useVendorFinancialScope();
   return useQuery({
     queryKey: [
       'local',
@@ -2632,17 +2711,27 @@ export function useVendorAvailabilityOverrides(
       'availability',
       businessId || '',
       serviceId || 'all',
+      scope.owner,
+      scope.epoch,
+      scope.region,
     ],
     queryFn: async () => {
-      if (!businessId) return [];
+      assertVendorFinancialScope(scope);
+      if (!businessId) throw new Error('Availability listing unavailable');
       const res = await localVendorApi.getAvailabilityOverrides(
         businessId,
         serviceId ? { serviceId } : undefined,
       );
-      const raw = res as any;
-      return Array.isArray(raw?.data) ? raw.data : [];
+      assertVendorFinancialScope(scope);
+      if (
+        res?.success !== true ||
+        !Array.isArray(res.data) ||
+        res.data.some(row => row.businessId !== businessId)
+      )
+        throw new Error('Availability rules could not be verified.');
+      return res.data;
     },
-    enabled: !!businessId,
+    enabled: !!businessId && Boolean(scope.owner),
     staleTime: 20 * 1000,
   });
 }
@@ -2664,6 +2753,7 @@ export function useUpsertAvailabilityOverride() {
         priceOverrideMinor?: number | null;
         unitsAvailableOverride?: number | null;
         note?: string | null;
+        expectedUpdatedAt?: string;
       };
     }) => localVendorApi.upsertAvailabilityOverride(businessId, data),
     onSuccess: (_, variables) => {
@@ -2680,8 +2770,15 @@ export function useUpsertAvailabilityOverride() {
 export function useDeleteAvailabilityOverride() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ overrideId }: { overrideId: string; businessId: string }) =>
-      localVendorApi.deleteAvailabilityOverride(overrideId),
+    mutationFn: ({
+      overrideId,
+      expectedUpdatedAt,
+    }: {
+      overrideId: string;
+      businessId: string;
+      expectedUpdatedAt?: string;
+    }) =>
+      localVendorApi.deleteAvailabilityOverride(overrideId, expectedUpdatedAt),
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({
         queryKey: ['local', 'vendor', 'availability', variables.businessId],

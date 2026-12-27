@@ -91,14 +91,8 @@ export const localAdminApi = {
     apiClient.patch<{ success: boolean; data: Business }>(
       `/admin/businesses/${id}/verify`,
       {
-        verificationStatus,
-        status: verificationStatus === 'VERIFIED' ? 'approved' : 'rejected',
         action: verificationStatus === 'VERIFIED' ? 'approve' : 'reject',
-        rejectionReason:
-          rejectionReason ||
-          (verificationStatus === 'REJECTED' || verificationStatus === 'REVOKED'
-            ? 'Listing details do not meet marketplace verification requirements.'
-            : undefined),
+        ...(rejectionReason?.trim() ? { reason: rejectionReason.trim() } : {}),
       },
     ),
 
@@ -125,6 +119,7 @@ export const localAdminApi = {
     id: string,
     moderationStatus: 'APPROVED' | 'REJECTED' | 'HIDDEN',
     reason?: string,
+    expectedStatus?: string,
   ) => {
     const action =
       moderationStatus === 'APPROVED'
@@ -132,16 +127,14 @@ export const localAdminApi = {
         : moderationStatus === 'HIDDEN'
           ? 'hide'
           : 'reject';
-    return apiClient.post<{ success: boolean }>(`/admin/media/${id}/review`, {
-      action,
-      moderationStatus,
-      status: moderationStatus,
-      reason:
-        reason ||
-        (action !== 'approve'
-          ? 'Media violates content guidelines.'
-          : undefined),
-    });
+    return apiClient.post<{ success: boolean; data?: BusinessMedia }>(
+      `/admin/media/${id}/review`,
+      {
+        action,
+        ...(reason?.trim() ? { reason: reason.trim() } : {}),
+        ...(expectedStatus ? { expectedStatus } : {}),
+      },
+    );
   },
 
   getReviewReports: (

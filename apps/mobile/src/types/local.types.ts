@@ -1049,6 +1049,7 @@ export interface ServiceAvailabilityOverride {
     serviceName: string;
     serviceType?: string;
     basePriceMinor?: number;
+    currency?: string;
   } | null;
   createdAt?: string;
   updatedAt?: string;

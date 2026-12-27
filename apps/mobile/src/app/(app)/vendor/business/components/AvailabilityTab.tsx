@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useRef } from 'react';
 import {
   View,
   Text,
@@ -23,8 +23,19 @@ import {
   StatusChip,
 } from '../../../../../components/ui';
 import AppIcon from '../../../../../components/common/AppIcon';
-import { formatAmount, formatDate } from '../../../../../utils/formatters';
 import { appAlert, showConfirmDialog } from '../../../../../utils/dialog';
+import {
+  availabilityOverrideInput,
+  availabilityRulePrice,
+  savedRulesOnDay,
+  serviceAvailabilityCurrency,
+  inclusiveRuleEnd,
+} from '../../../../../utils/vendorAvailability';
+import {
+  getSessionEpoch,
+  getSyncAccountId,
+} from '../../../../../db/sessionEpoch';
+import { useRegionStore } from '../../../../../stores/region.store';
 import { TimeSlotManagerSection } from './TimeSlotManagerSection';
 import { normalizeApiError } from '../../../../../utils/error';
 import { haptics } from '../../../../../utils/haptics';
@@ -37,7 +48,6 @@ import type {
 interface AvailabilityTabProps {
   businessId: string;
   services: BusinessService[];
-  currency?: string;
 }
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -51,7 +61,6 @@ function toYmd(year: number, monthZeroIdx: number, day: number): string {
 export function AvailabilityTab({
   businessId,
   services,
-  currency = 'INR',
 }: AvailabilityTabProps) {
   const theme = useTheme();
   const today = useMemo(() => new Date(), []);
@@ -66,13 +75,30 @@ export function AvailabilityTab({
   const [customPrice, setCustomPrice] = useState('');
   const [customUnits, setCustomUnits] = useState('');
   const [note, setNote] = useState('');
+  const writeInFlight = useRef(false);
+  const activeRegion = useRegionStore(s => s.regionCode);
+  const [scope] = useState(() => ({
+    owner: getSyncAccountId(),
+    epoch: getSessionEpoch(),
+    region: useRegionStore.getState().regionCode,
+  }));
+  const currentScope = () =>
+    Boolean(
+      scope.owner &&
+      scope.owner === getSyncAccountId() &&
+      scope.epoch === getSessionEpoch() &&
+      scope.region === activeRegion &&
+      scope.region === useRegionStore.getState().regionCode,
+    );
 
   const activeServices = useMemo(
     () =>
       Array.isArray(services)
-        ? services.filter(s => s?.status !== 'archived')
+        ? services.filter(
+            s => s?.businessId === businessId && s?.status !== 'archived',
+          )
         : [],
-    [services],
+    [services, businessId],
   );
 
   const {
@@ -81,14 +107,23 @@ export function AvailabilityTab({
     isRefetching,
     error,
     refetch,
-  } = useVendorAvailabilityOverrides(businessId, selectedServiceId);
+  } = useVendorAvailabilityOverrides(currentScope() ? businessId : undefined);
 
   const upsertMutation = useUpsertAvailabilityOverride();
   const deleteMutation = useDeleteAvailabilityOverride();
 
   const overrides: ServiceAvailabilityOverride[] = useMemo(
-    () => (Array.isArray(rawOverrides) ? rawOverrides : []),
-    [rawOverrides],
+    () =>
+      Array.isArray(rawOverrides)
+        ? rawOverrides.filter(
+            ov =>
+              ov.businessId === businessId &&
+              (!selectedServiceId ||
+                !ov.serviceId ||
+                ov.serviceId === selectedServiceId),
+          )
+        : [],
+    [rawOverrides, businessId, selectedServiceId],
   );
 
   const monthLabel = useMemo(() => {
@@ -123,17 +158,8 @@ export function AvailabilityTab({
     return cells;
   }, [viewYear, viewMonth]);
 
-  const findDayOverride = (
-    ymd?: string,
-  ): ServiceAvailabilityOverride | undefined => {
-    if (!ymd) return undefined;
-    const dayMs = new Date(`${ymd}T00:00:00.000Z`).getTime();
-    return overrides.find(ov => {
-      const sMs = new Date(ov.startDate).getTime();
-      const eMs = new Date(ov.endDate).getTime();
-      return !isNaN(sMs) && !isNaN(eMs) && dayMs >= sMs && dayMs < eMs;
-    });
-  };
+  const selectedService = activeServices.find(s => s.id === selectedServiceId);
+  const currency = serviceAvailabilityCurrency(selectedService);
 
   const handlePrevMonth = () => {
     haptics.light();
@@ -177,74 +203,141 @@ export function AvailabilityTab({
   };
 
   const handleApplyRule = async () => {
-    if (!rangeStart) {
+    if (writeInFlight.current || !currentScope()) return;
+    if (isLoading || isRefetching || error || !rangeStart) {
       appAlert(
-        'Select Dates',
-        'Tap a start date (and optional end date) on the calendar first.',
+        'Review availability',
+        'Load current calendar rules and select dates first.',
       );
       return;
     }
-
-    let priceOverrideMinor: number | null = null;
-    let unitsAvailableOverride: number | null = null;
-
-    if (ruleMode === 'price') {
-      const parsedPrice = parseFloat(customPrice);
-      if (customPrice.trim() && (isNaN(parsedPrice) || parsedPrice < 0)) {
-        appAlert('Invalid Price', 'Enter a valid custom rate.');
-        return;
-      }
-      if (customPrice.trim()) {
-        priceOverrideMinor = Math.round(parsedPrice * 100);
-      }
-
-      if (customUnits.trim()) {
-        const parsedUnits = parseInt(customUnits, 10);
-        if (isNaN(parsedUnits) || parsedUnits < 0) {
-          appAlert('Invalid Units', 'Enter a valid non-negative unit limit.');
+    if (selectedServiceId && !selectedService) {
+      appAlert(
+        'Review service',
+        'The selected service is no longer available. Choose another.',
+      );
+      return;
+    }
+    const override =
+      ruleMode === 'price'
+        ? availabilityOverrideInput(customPrice, customUnits, selectedService)
+        : { priceOverrideMinor: null, unitsAvailableOverride: null };
+    if (!override) {
+      appAlert(
+        'Invalid override',
+        'Choose a service with its saved currency. Enter an exact rate or whole unit count within its configured inventory.',
+      );
+      return;
+    }
+    const { priceOverrideMinor, unitsAvailableOverride } = override;
+    const matching = overrides.filter(
+      row =>
+        (row.serviceId ?? null) === (selectedServiceId ?? null) &&
+        row.startDate.slice(0, 10) === rangeStart &&
+        inclusiveRuleEnd(row.endDate) === (rangeEnd || rangeStart),
+    );
+    if (
+      matching.length > 1 ||
+      (matching.length === 1 && !matching[0].updatedAt)
+    ) {
+      appAlert(
+        'Review saved rules',
+        'The current exact date window is ambiguous or has no revision. Refresh before editing.',
+      );
+      return;
+    }
+    const commit = async () => {
+      if (!currentScope() || writeInFlight.current) return;
+      writeInFlight.current = true;
+      haptics.medium();
+      try {
+        const response = await upsertMutation.mutateAsync({
+          businessId,
+          data: {
+            serviceId: selectedServiceId ?? null,
+            startDate: rangeStart,
+            endDate: rangeEnd || rangeStart,
+            inclusiveEnd: true,
+            isBlocked: ruleMode === 'block',
+            priceOverrideMinor,
+            unitsAvailableOverride,
+            note: note.trim() || undefined,
+            ...(matching[0]?.updatedAt
+              ? { expectedUpdatedAt: matching[0].updatedAt }
+              : {}),
+          },
+        });
+        if (!currentScope()) return;
+        if (
+          response?.success !== true ||
+          !response.data?.id ||
+          response.data.businessId !== businessId ||
+          (response.data.serviceId ?? null) !== (selectedServiceId ?? null) ||
+          response.data.startDate.slice(0, 10) !== rangeStart ||
+          inclusiveRuleEnd(response.data.endDate) !==
+            (rangeEnd || rangeStart) ||
+          response.data.isBlocked !== (ruleMode === 'block') ||
+          (response.data.priceOverrideMinor ?? null) !== priceOverrideMinor ||
+          (response.data.unitsAvailableOverride ?? null) !==
+            unitsAvailableOverride
+        ) {
+          await refetch();
+          appAlert(
+            'Review saved rules',
+            'Update outcome could not be verified. Check current availability before resubmitting.',
+          );
           return;
         }
-        unitsAvailableOverride = parsedUnits;
-      }
-
-      if (priceOverrideMinor == null && unitsAvailableOverride == null) {
-        appAlert(
-          'Missing Override Value',
-          'Enter a custom price or unit inventory limit, or switch to Block Dates.',
+        const latest = await refetch();
+        if (!currentScope()) return;
+        const row = latest.data?.find(item => item.id === response.data.id);
+        if (
+          latest.isError ||
+          !row ||
+          row.businessId !== businessId ||
+          (row.serviceId ?? null) !== (selectedServiceId ?? null) ||
+          row.isBlocked !== (ruleMode === 'block') ||
+          (row.priceOverrideMinor ?? null) !== priceOverrideMinor ||
+          (row.unitsAvailableOverride ?? null) !== unitsAvailableOverride
+        ) {
+          appAlert(
+            'Review saved rules',
+            'The current server read does not confirm this change. Refresh before editing.',
+          );
+          return;
+        }
+        haptics.success();
+        showToast.success(
+          ruleMode === 'block'
+            ? 'Dates blocked on availability calendar'
+            : 'Custom pricing/inventory rule saved',
         );
-        return;
+        setRangeStart(null);
+        setRangeEnd(null);
+        setCustomPrice('');
+        setCustomUnits('');
+        setNote('');
+      } catch (err: any) {
+        if (currentScope()) {
+          await refetch();
+          appAlert(
+            'Review saved rules',
+            normalizeApiError(err).message + ' Refresh before resubmitting.',
+          );
+        }
+      } finally {
+        writeInFlight.current = false;
       }
-    }
-
-    haptics.medium();
-    try {
-      await upsertMutation.mutateAsync({
-        businessId,
-        data: {
-          serviceId: selectedServiceId ?? null,
-          startDate: rangeStart,
-          endDate: rangeEnd || rangeStart,
-          inclusiveEnd: true,
-          isBlocked: ruleMode === 'block',
-          priceOverrideMinor,
-          unitsAvailableOverride,
-          note: note.trim() || undefined,
-        },
+    };
+    if (matching.length === 1)
+      showConfirmDialog({
+        title: 'Replace this saved date rule?',
+        message: `Existing rule: ${matching[0].isBlocked ? 'Blocked' : availabilityRulePrice(matching[0], activeServices)}. Confirm the new values for this exact date range.`,
+        cancelLabel: 'Cancel',
+        confirmLabel: 'Replace rule',
+        onConfirm: commit,
       });
-      haptics.success();
-      showToast.success(
-        ruleMode === 'block'
-          ? 'Dates blocked on availability calendar'
-          : 'Custom pricing/inventory rule saved',
-      );
-      setRangeStart(null);
-      setRangeEnd(null);
-      setCustomPrice('');
-      setCustomUnits('');
-      setNote('');
-    } catch (err: any) {
-      appAlert('Update Failed', normalizeApiError(err).message);
-    }
+    else await commit();
   };
 
   const handleDeleteRule = (ov: ServiceAvailabilityOverride) => {
@@ -255,14 +348,38 @@ export function AvailabilityTab({
       confirmLabel: 'Remove',
       destructive: true,
       onConfirm: async () => {
+        if (
+          !currentScope() ||
+          writeInFlight.current ||
+          ov.businessId !== businessId ||
+          !ov.updatedAt
+        )
+          return;
+        writeInFlight.current = true;
         try {
-          await deleteMutation.mutateAsync({
+          const response = await deleteMutation.mutateAsync({
             overrideId: ov.id,
             businessId,
+            expectedUpdatedAt: ov.updatedAt,
           });
-          showToast.info('Availability override removed');
+          if (!currentScope()) return;
+          const latest = await refetch();
+          if (!currentScope()) return;
+          if (
+            response?.success !== true ||
+            latest.isError ||
+            !Array.isArray(latest.data) ||
+            latest.data.some(row => row.id === ov.id)
+          )
+            appAlert('Review saved rules', 'Removal could not be confirmed.');
+          else showToast.info('Availability override removed');
         } catch (err: any) {
-          appAlert('Error', normalizeApiError(err).message);
+          if (currentScope()) {
+            await refetch();
+            appAlert('Review saved rules', normalizeApiError(err).message);
+          }
+        } finally {
+          writeInFlight.current = false;
         }
       },
     });
@@ -277,6 +394,15 @@ export function AvailabilityTab({
     },
   ];
 
+  if (!currentScope())
+    return (
+      <RetryErrorState
+        title="Session changed"
+        message="Reopen this listing in your current region and account."
+        onRetry={() => refetch()}
+        isRetrying={false}
+      />
+    );
   return (
     <View style={styles.container}>
       {/* Scope Picker: Whole Business vs Single Service */}
@@ -290,6 +416,9 @@ export function AvailabilityTab({
             onPress={() => {
               haptics.selection();
               setSelectedServiceId(undefined);
+              setRuleMode('block');
+              setCustomPrice('');
+              setCustomUnits('');
             }}
             style={[
               styles.serviceChip,
@@ -324,7 +453,11 @@ export function AvailabilityTab({
                 key={svc.id}
                 onPress={() => {
                   haptics.selection();
-                  setSelectedServiceId(svc.id);
+                  if (selectedServiceId !== svc.id) {
+                    setSelectedServiceId(svc.id);
+                    setCustomPrice('');
+                    setCustomUnits('');
+                  }
                 }}
                 style={[
                   styles.serviceChip,
@@ -417,7 +550,13 @@ export function AvailabilityTab({
             if (!cell.day || !cell.ymd) {
               return <View key={cell.key} style={styles.cell} />;
             }
-            const ov = findDayOverride(cell.ymd);
+            const matching = savedRulesOnDay(
+              overrides,
+              cell.ymd,
+              businessId,
+              selectedServiceId,
+            );
+            const ov = matching.length === 1 ? matching[0] : undefined;
             const selected = isInSelectedRange(cell.ymd);
             const isBlocked = Boolean(ov?.isBlocked);
             const hasPrice = ov?.priceOverrideMinor != null;
@@ -461,7 +600,16 @@ export function AvailabilityTab({
                 >
                   {cell.day}
                 </Text>
-                {hasPrice && ov?.priceOverrideMinor != null ? (
+                {matching.length > 1 ? (
+                  <Text
+                    style={[
+                      styles.priceTag,
+                      { color: theme.colors.textSecondary },
+                    ]}
+                  >
+                    {matching.length} rules
+                  </Text>
+                ) : hasPrice && ov?.priceOverrideMinor != null && ov ? (
                   <Text
                     style={[
                       styles.priceTag,
@@ -473,7 +621,7 @@ export function AvailabilityTab({
                     ]}
                     numberOfLines={1}
                   >
-                    {Math.round(ov.priceOverrideMinor / 100)}
+                    {availabilityRulePrice(ov, activeServices)}
                   </Text>
                 ) : isBlocked ? (
                   <Text
@@ -568,6 +716,13 @@ export function AvailabilityTab({
             <Pressable
               onPress={() => {
                 haptics.selection();
+                if (!selectedService) {
+                  appAlert(
+                    'Choose a service',
+                    'Price and inventory overrides require a specific service.',
+                  );
+                  return;
+                }
                 setRuleMode('price');
               }}
               style={[
@@ -606,13 +761,15 @@ export function AvailabilityTab({
                 <Text
                   style={[styles.label, { color: theme.colors.textSecondary }]}
                 >
-                  CUSTOM RATE (INR)
+                  CUSTOM RATE ({currency || 'select service'})
                 </Text>
                 <TextInput
                   style={inputStyle}
                   value={customPrice}
                   onChangeText={setCustomPrice}
-                  keyboardType="numeric"
+                  editable={Boolean(currency)}
+                  accessibilityLabel={`Custom rate in ${currency || 'unverified currency'}`}
+                  keyboardType="decimal-pad"
                   placeholder="e.g. 4999"
                   placeholderTextColor={theme.colors.textTertiary}
                 />
@@ -654,7 +811,13 @@ export function AvailabilityTab({
 
           <Pressable
             onPress={handleApplyRule}
-            disabled={upsertMutation.isPending}
+            disabled={
+              upsertMutation.isPending ||
+              deleteMutation.isPending ||
+              isLoading ||
+              isRefetching ||
+              Boolean(error)
+            }
             style={[
               styles.applyBtn,
               {
@@ -692,7 +855,7 @@ export function AvailabilityTab({
       <Card variant="outlined" padding={16}>
         <SectionHeader
           title={`Active Calendar Rules (${overrides.length})`}
-          subtitle="Blocked dates prevent instant & manual bookings"
+          subtitle="Saved rules only. Overlap and effective rates are resolved by the server at booking time."
         />
 
         {isLoading && overrides.length === 0 ? (
@@ -711,7 +874,7 @@ export function AvailabilityTab({
           <EmptyState
             icon="calendar"
             title="No custom blocks or rate overrides"
-            description="Your services follow base pricing and open inventory unless you add rules above."
+            description="No saved overrides for this scope. Actual availability remains subject to inventory and reservations."
           />
         ) : (
           overrides.map((ov, idx) => (
@@ -733,8 +896,10 @@ export function AvailabilityTab({
                       ov.isBlocked
                         ? 'Blocked'
                         : ov.priceOverrideMinor != null
-                          ? formatAmount(ov.priceOverrideMinor, currency)
-                          : `${ov.unitsAvailableOverride ?? 0} units`
+                          ? availabilityRulePrice(ov, activeServices)
+                          : ov.unitsAvailableOverride == null
+                            ? 'Review rule'
+                            : `${ov.unitsAvailableOverride} units`
                     }
                   />
                   <Text
@@ -744,7 +909,11 @@ export function AvailabilityTab({
                     ]}
                     numberOfLines={1}
                   >
-                    {ov.service?.serviceName || 'All Services'}
+                    {ov.service?.serviceName ||
+                      (ov.serviceId
+                        ? activeServices.find(s => s.id === ov.serviceId)
+                            ?.serviceName || 'Service unavailable'
+                        : 'All Services')}
                   </Text>
                 </View>
 
@@ -754,7 +923,8 @@ export function AvailabilityTab({
                     { color: theme.colors.textPrimary },
                   ]}
                 >
-                  {formatDate(ov.startDate)} — {formatDate(ov.endDate)}
+                  {ov.startDate.slice(0, 10)} —{' '}
+                  {inclusiveRuleEnd(ov.endDate) || 'Unknown end'}
                 </Text>
                 {ov.note ? (
                   <Text
