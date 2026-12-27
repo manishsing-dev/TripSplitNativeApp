@@ -8,6 +8,8 @@ import {
   Image,
   DimensionValue,
   Platform,
+  ScrollView,
+  Pressable,
 } from 'react-native';
 import { useLocalSearchParams, router } from 'expo-router';
 import Animated, {
@@ -20,7 +22,11 @@ import Animated, {
   SharedValue,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useTripStory } from '../../../../hooks/useTrips';
+import {
+  usePrivateTripPassport,
+  useTripStory,
+} from '../../../../hooks/useTrips';
+import { TravelPassport } from '../../../../components/trips/detail/TravelPassport';
 import { useTheme } from '../../../../providers/ThemeProvider';
 import AppIcon from '../../../../components/common/AppIcon';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -30,8 +36,114 @@ const STORY_DURATION = 5000; // 5 seconds per story
 
 export default function TripStoryScreen() {
   const { id } = useLocalSearchParams();
-  const tripId = Array.isArray(id) ? id[0] : id;
-  const { data: storyData, isLoading, error } = useTripStory(tripId);
+  const tripId = typeof id === 'string' && id ? id : '';
+  const theme = useTheme();
+  const insets = useSafeAreaInsets();
+  const { passport, isChecking, isUnavailable, identityKey, refetch } =
+    usePrivateTripPassport(tripId);
+  const [classicKey, setClassicKey] = useState<string | null>(null);
+  const back = () => router.back();
+  // Private content requires a fresh, current-account authorization check.
+  if (!passport || isChecking || isUnavailable) {
+    return (
+      <GlobalBackground intensity="subtle">
+        <View
+          style={{
+            flex: 1,
+            padding: 24,
+            paddingTop: insets.top + 24,
+            justifyContent: 'center',
+            gap: 14,
+          }}
+        >
+          <Text
+            accessibilityRole="alert"
+            style={{ color: theme.colors.textPrimary }}
+          >
+            {isChecking
+              ? 'Checking private trip story…'
+              : 'This private trip story is unavailable.'}
+          </Text>
+          {!isChecking && tripId ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => void refetch()}
+            >
+              <Text style={{ color: theme.colors.primary }}>Retry</Text>
+            </Pressable>
+          ) : null}
+          <Pressable accessibilityRole="button" onPress={back}>
+            <Text style={{ color: theme.colors.primary }}>Go back</Text>
+          </Pressable>
+        </View>
+      </GlobalBackground>
+    );
+  }
+  if (classicKey === identityKey) {
+    return (
+      <ClassicStoryScreen
+        key={identityKey}
+        tripId={tripId}
+        onBack={() => setClassicKey(null)}
+      />
+    );
+  }
+  return (
+    <GlobalBackground intensity="subtle">
+      <ScrollView
+        contentContainerStyle={{
+          padding: 16,
+          paddingTop: insets.top + 16,
+          paddingBottom: insets.bottom + 24,
+          gap: 14,
+        }}
+      >
+        <View
+          style={{
+            flexDirection: 'row',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 12,
+            flexWrap: 'wrap',
+          }}
+        >
+          <Pressable accessibilityRole="button" onPress={back}>
+            <Text style={{ color: theme.colors.primary, fontWeight: '700' }}>
+              Back to trip
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => setClassicKey(identityKey)}
+          >
+            <Text style={{ color: theme.colors.primary, fontWeight: '700' }}>
+              View classic slides
+            </Text>
+          </Pressable>
+        </View>
+        <TravelPassport
+          key={identityKey}
+          trip={passport}
+          isDark={theme.isDark}
+        />
+      </ScrollView>
+    </GlobalBackground>
+  );
+}
+
+function ClassicStoryScreen({
+  tripId,
+  onBack,
+}: {
+  tripId: string;
+  onBack: () => void;
+}) {
+  const {
+    data: storyData,
+    isLoading,
+    isFetching,
+    error,
+  } = useTripStory(tripId);
   const theme = useTheme();
   const insets = useSafeAreaInsets();
 
@@ -43,7 +155,21 @@ export default function TripStoryScreen() {
     const storyObj = data.story || data;
 
     // If it's an array (old mock format), return it directly
-    if (Array.isArray(storyObj)) return storyObj;
+    if (Array.isArray(storyObj))
+      return storyObj.flatMap((slide, index) =>
+        typeof slide?.title === 'string'
+          ? [
+              {
+                id: index,
+                title: slide.title,
+                content: typeof slide.content === 'string' ? slide.content : '',
+                type: 'info',
+                image: null,
+              },
+            ]
+          : [],
+      );
+    if (typeof storyObj !== 'object' || storyObj === null) return [];
 
     const slides = [];
 
@@ -53,9 +179,7 @@ export default function TripStoryScreen() {
       title: storyObj.title || 'Your Trip Story',
       content: `Duration: ${storyObj.duration || 'N/A'}`,
       type: 'intro',
-      image:
-        storyObj.coverImage ||
-        'https://images.unsplash.com/photo-1436491865332-7a61a109cc05',
+      image: storyObj.coverImage || null,
     });
 
     // 2. Stats Slide
@@ -63,29 +187,55 @@ export default function TripStoryScreen() {
       slides.push({
         id: 'stats',
         title: 'By the Numbers',
-        content: `Total Spent: ₹${storyObj.stats.totalSpent}\nExpenses: ${storyObj.stats.totalExpenses}\nCountries: ${storyObj.stats.countriesVisited} | Cities: ${storyObj.stats.citiesVisited}\nDistance: ${storyObj.stats.distanceTraveled}km`,
+        content: [
+          typeof storyObj.stats.totalSpent === 'number' &&
+          Number.isFinite(storyObj.stats.totalSpent) &&
+          /^[A-Z]{3}$/.test(
+            storyObj.stats.currency ?? storyObj.baseCurrency ?? '',
+          )
+            ? `Recorded spend: ${storyObj.stats.currency ?? storyObj.baseCurrency} ${storyObj.stats.totalSpent}`
+            : 'Recorded spend unavailable',
+          ...(
+            [
+              'totalExpenses',
+              'countriesVisited',
+              'citiesVisited',
+              'distanceTraveled',
+            ] as const
+          )
+            .filter(
+              field =>
+                typeof storyObj.stats[field] === 'number' &&
+                Number.isFinite(storyObj.stats[field]),
+            )
+            .map(
+              field =>
+                `${{ totalExpenses: 'Expenses', countriesVisited: 'Countries recorded', citiesVisited: 'Cities recorded', distanceTraveled: 'Reported distance (km)' }[field]}: ${storyObj.stats[field]}`,
+            ),
+        ].join('\n'),
         type: 'stats',
-        image: 'https://images.unsplash.com/photo-1554224155-6726b3ff858f',
+        image: null,
       });
     }
 
     // 3. Member Highlights
-    if (storyObj.memberHighlights && storyObj.memberHighlights.length > 0) {
+    if (
+      Array.isArray(storyObj.memberHighlights) &&
+      storyObj.memberHighlights.length > 0
+    ) {
       storyObj.memberHighlights.forEach((member: any, idx: number) => {
         slides.push({
           id: `member-${idx}`,
           title: member.displayName || 'Trip Member',
           content: `Role: ${member.role}\nFun Fact: ${member.funFact}\nFavorite: ${member.favoriteCategory}`,
           type: 'member',
-          image:
-            member.photoURL ||
-            'https://images.unsplash.com/photo-1511895426328-dc8714191300',
+          image: member.photoURL || null,
         });
       });
     }
 
     // 4. Playlist
-    if (storyObj.playlist && storyObj.playlist.length > 0) {
+    if (Array.isArray(storyObj.playlist) && storyObj.playlist.length > 0) {
       slides.push({
         id: 'playlist',
         title: 'Trip Soundtrack',
@@ -93,22 +243,11 @@ export default function TripStoryScreen() {
           .map((p: any) => `🎵 ${p.song} - ${p.artist}`)
           .join('\n'),
         type: 'playlist',
-        image: 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4',
+        image: null,
       });
     }
 
-    return slides.length > 0
-      ? slides
-      : [
-          {
-            id: 1,
-            title: 'Trip Started',
-            content: 'You started your journey!',
-            type: 'info',
-            image:
-              'https://images.unsplash.com/photo-1436491865332-7a61a109cc05',
-          },
-        ];
+    return slides;
   };
 
   const stories = useMemo(() => formatStories(storyData), [storyData]);
@@ -119,7 +258,7 @@ export default function TripStoryScreen() {
     if (currentIndex < stories.length - 1) {
       setCurrentIndex(prev => prev + 1);
     } else {
-      router.back();
+      onBack();
     }
   };
 
@@ -143,13 +282,19 @@ export default function TripStoryScreen() {
   };
 
   useEffect(() => {
-    if (!isLoading && stories.length > 0 && !isPaused) {
+    if (
+      !isLoading &&
+      !isFetching &&
+      !error &&
+      stories.length > 0 &&
+      !isPaused
+    ) {
       startAnimation();
     }
     return () => {
       cancelAnimation(progress);
     };
-  }, [currentIndex, isLoading, isPaused]);
+  }, [currentIndex, isLoading, isFetching, error, isPaused, stories.length]);
 
   const handlePressIn = () => {
     setIsPaused(true);
@@ -180,7 +325,7 @@ export default function TripStoryScreen() {
     }
   };
 
-  if (isLoading) {
+  if (isLoading || isFetching) {
     return (
       <View
         style={[
@@ -214,7 +359,7 @@ export default function TripStoryScreen() {
         <Text style={{ color: theme.colors.textPrimary }}>
           No stories available.
         </Text>
-        <TouchableWithoutFeedback onPress={() => router.back()}>
+        <TouchableWithoutFeedback onPress={onBack}>
           <View
             style={{
               marginTop: 20,
@@ -276,7 +421,7 @@ export default function TripStoryScreen() {
 
         {/* Header */}
         <View style={[styles.header, { top: insets.top + 30 }]}>
-          <TouchableWithoutFeedback onPress={() => router.back()}>
+          <TouchableWithoutFeedback onPress={onBack}>
             <View style={styles.closeButton}>
               <AppIcon name="x" size={24} color="#fff" />
             </View>
