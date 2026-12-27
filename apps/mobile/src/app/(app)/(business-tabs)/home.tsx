@@ -368,7 +368,7 @@ export default function BusinessHomeTabScreen() {
               <Card variant="outlined" padding={14}>
                 <ChecklistRow
                   label="Payouts, Escrow & GST Wallet"
-                  subtitle="Configure Razorpay Route / Stripe Connect & withdraw available funds"
+                  subtitle="Review recorded balances and payout history"
                   actionLabel="Open"
                   onPress={() => router.push('/(app)/vendor/payouts' as any)}
                   showDivider
