@@ -300,7 +300,18 @@ function VendorBusinessManageInner() {
               />
             )}
 
-            {c.activeTab === 'LEADS' && <LeadsTab leads={c.leads} />}
+            {c.activeTab === 'LEADS' && (
+              <LeadsTab
+                page={c.leadPage}
+                data={c.leadPageData}
+                loading={c.leadsFetching}
+                unavailable={c.leadsError}
+                onPageChange={c.setLeadPage}
+                onRetry={() => {
+                  c.refetchLeads();
+                }}
+              />
+            )}
 
             {c.activeTab === 'TEAM' && <TeamTab businessId={c.business.id} />}
 

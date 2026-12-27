@@ -67,6 +67,7 @@ function isNotificationActionable(item: any): boolean {
 import { useTheme } from '../../../providers/ThemeProvider';
 import { useQueryClient } from '@tanstack/react-query';
 import { showToast } from '../../../utils/toast';
+import { trustedUpdateLink } from '../../../utils/trustedUpdateLink';
 import { showConfirmDialog } from '../../../utils/dialog';
 
 // UI Components
@@ -869,6 +870,22 @@ export default function NotificationsScreen() {
             ]}
             onPress={() => {
               if (!item.isRead) markAsRead(item._id);
+
+              // App updates are high-trust actions; refuse legacy arbitrary URLs.
+              if (
+                ['SYSTEM_UPDATE', 'APP_UPDATE'].includes(
+                  String(item.type || '').toUpperCase(),
+                )
+              ) {
+                const link = trustedUpdateLink(item.actionUrl);
+                if (link) void Linking.openURL(link).catch(() => {});
+                else if (item.actionUrl && item.actionUrl !== '/notifications')
+                  showToast.warning(
+                    'Unverified Update Link',
+                    'Open the official Wakeru download page instead.',
+                  );
+                return;
+              }
 
               // 1. If explicit internal actionUrl or deepLink is provided
               if (item.actionUrl) {

@@ -1,4 +1,9 @@
-import React, { useState } from 'react';
+import React, {
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -6,7 +11,6 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -16,20 +20,25 @@ import { useTheme } from '../../../../../providers/ThemeProvider';
 import { BottomSheet } from '../../../../../components/ui/BottomSheet';
 import { Button } from '../../../../../components/ui/Button';
 import AppIcon from '../../../../../components/common/AppIcon';
-import { usersApi } from '../../../../../services/api/users.api';
+import {
+  getSessionEpoch,
+  getSyncAccountId,
+  onSyncAccountChange,
+} from '../../../../../db/sessionEpoch';
+import { useRegionStore } from '../../../../../stores/region.store';
+import {
+  verifyPrivateKycUpload,
+  type KycDocumentDraft,
+  type KycSubmissionResult,
+} from '../../../../../utils/vendorKycReceipt';
 import { localVendorApi } from '../../../../../services/api/local/vendor.api';
 import { appAlert } from '../../../../../utils/dialog';
 import { formatDate } from '../../../../../utils/formatters';
-import { normalizeApiError } from '../../../../../utils/error';
 import { haptics } from '../../../../../utils/haptics';
 import { showToast } from '../../../../../utils/toast';
 import { useMasterBootstrap } from '../../../../../hooks/useLocal';
 
-export interface KycDocumentDraft {
-  documentType: string;
-  documentUrl: string;
-  expiresAt?: string;
-}
+export type { KycDocumentDraft } from '../../../../../utils/vendorKycReceipt';
 
 interface KycVerificationModalProps {
   visible: boolean;
@@ -37,11 +46,33 @@ interface KycVerificationModalProps {
   businessName?: string;
   category?: string;
   onClose: () => void;
-  onSubmit: (documents: KycDocumentDraft[]) => Promise<void> | void;
+  onSubmit: (
+    documents: KycDocumentDraft[],
+  ) => Promise<KycSubmissionResult> | KycSubmissionResult | void;
   isSubmitting?: boolean;
 }
 
-export function KycVerificationModal({
+export function KycVerificationModal(props: KycVerificationModalProps) {
+  const epoch = useSyncExternalStore(
+    onSyncAccountChange,
+    getSessionEpoch,
+    getSessionEpoch,
+  );
+  const owner = getSyncAccountId();
+  const region = useRegionStore(s => s.regionCode);
+  if (!props.visible) return null;
+  return (
+    <ScopedKycModal
+      key={`${props.businessId || 'no-business'}:${epoch}:${region}`}
+      {...props}
+      epoch={epoch}
+      owner={owner}
+      region={region}
+    />
+  );
+}
+
+function ScopedKycModal({
   visible,
   businessId,
   businessName,
@@ -49,13 +80,24 @@ export function KycVerificationModal({
   onClose,
   onSubmit,
   isSubmitting = false,
-}: KycVerificationModalProps) {
+  epoch,
+  owner,
+  region,
+}: KycVerificationModalProps & {
+  epoch: number;
+  owner: string | null;
+  region: ReturnType<typeof useRegionStore.getState>['regionCode'];
+}) {
   const theme = useTheme();
   const {
     kycDocTypesForRegion,
     blueprintsBySlug,
     getOptionById,
     resolveLabel,
+    regionCode: catalogRegion,
+    version: catalogVersion,
+    isPlaceholderData: catalogPlaceholder,
+    refetch: refetchCatalog,
   } = useMasterBootstrap();
 
   const docTypeOptions = React.useMemo(() => {
@@ -79,118 +121,158 @@ export function KycVerificationModal({
     });
   }, [kycDocTypesForRegion, blueprintsBySlug, category, resolveLabel]);
 
-  const [documentType, setDocumentType] = useState(
-    () => docTypeOptions[0]?.key || 'trade_license',
-  );
-  const [documentUrl, setDocumentUrl] = useState('');
-  const [hasExpiry, setHasExpiry] = useState(true);
-  const [expiryDate, setExpiryDate] = useState<Date>(
-    () => new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
-  );
+  const [documentType, setDocumentType] = useState('');
+  const [receipt, setReceipt] = useState<KycDocumentDraft | null>(null);
+  const [hasExpiry, setHasExpiry] = useState(false);
+  const [expiryDate, setExpiryDate] = useState<Date | null>(null);
   const [showExpiryPicker, setShowExpiryPicker] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [uncertain, setUncertain] = useState(false);
   const [attachedDocs, setAttachedDocs] = useState<KycDocumentDraft[]>([]);
+  const live = useRef(true);
+  const pending = useRef(false);
+  useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+    };
+  }, []);
+  const scopeValid = () =>
+    live.current &&
+    !!businessId &&
+    !!owner &&
+    owner === getSyncAccountId() &&
+    epoch === getSessionEpoch() &&
+    region === useRegionStore.getState().regionCode;
+  const busy = isUploading || submitting || isSubmitting;
+  const catalogVerified =
+    !catalogPlaceholder &&
+    catalogRegion === region &&
+    !!catalogVersion &&
+    !String(catalogVersion).startsWith('offline-fallback');
+  const validType =
+    catalogVerified &&
+    docTypeOptions.some(option => option.key === documentType);
+  const close = () => {
+    if (!pending.current && !busy) onClose();
+  };
 
   const handlePickDocument = async () => {
+    if (
+      !scopeValid() ||
+      !businessId ||
+      !validType ||
+      receipt ||
+      pending.current ||
+      uncertain
+    )
+      return;
+    pending.current = true;
+    setIsUploading(true);
     try {
+      if (hasExpiry && !expiryDate) {
+        appAlert(
+          'Select expiry',
+          'Enter the actual expiry date from the document.',
+        );
+        return;
+      }
+      const expiryIso =
+        hasExpiry && expiryDate ? expiryDate.toISOString() : undefined;
+      if (expiryIso && Date.parse(expiryIso) <= Date.now()) {
+        appAlert('Invalid expiry', 'Select the actual future document expiry.');
+        return;
+      }
+      setShowExpiryPicker(false);
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ImagePicker.MediaTypeOptions.Images,
         allowsEditing: false,
         quality: 0.85,
       });
-      if (!result.canceled && result.assets?.[0]?.uri) {
-        setIsUploading(true);
-        const expiryIso = hasExpiry ? expiryDate.toISOString() : undefined;
-        let uploadedUrl: string | undefined;
-        if (businessId) {
-          const res = await localVendorApi.uploadKycDocumentFile(
-            businessId,
-            result.assets[0].uri,
-            { documentType, expiresAt: expiryIso },
-          );
-          uploadedUrl = res.data?.documentUrl;
-        } else {
-          const res = await usersApi.uploadProfilePicture(result.assets[0].uri);
-          uploadedUrl = res.data?.photoURL || res.data?.url;
-        }
-        if (!uploadedUrl) {
-          throw new Error('Upload succeeded without a document URL.');
-        }
-        setDocumentUrl(uploadedUrl);
-        haptics.success();
-        showToast.success('Document uploaded');
-      }
-    } catch (err: any) {
-      appAlert('Upload Failed', normalizeApiError(err).message);
-    } finally {
-      setIsUploading(false);
-    }
-  };
-
-  const buildCurrentDoc = (): KycDocumentDraft | null => {
-    const url = documentUrl.trim();
-    if (!url) return null;
-    if (hasExpiry && expiryDate.getTime() <= Date.now()) {
-      appAlert(
-        'Invalid Expiry Date',
-        'Document expiry date must be in the future.',
+      if (!scopeValid() || result.canceled || !result.assets?.[0]?.uri) return;
+      const uploaded = await localVendorApi.uploadKycDocumentFile(
+        businessId,
+        result.assets[0].uri,
+        { documentType, expiresAt: expiryIso },
       );
-      return null;
+      if (!scopeValid()) return;
+      const verified = verifyPrivateKycUpload(
+        uploaded,
+        businessId,
+        documentType,
+        expiryIso,
+      );
+      if (!verified) {
+        appAlert(
+          'Upload not verified',
+          'The private document receipt could not be confirmed. No document is attached.',
+        );
+        return;
+      }
+      setReceipt(verified);
+      haptics.success();
+      showToast.success('Private document attached');
+    } catch {
+      if (scopeValid())
+        appAlert(
+          'Upload Failed',
+          'The private upload could not be verified. Check the document and retry.',
+        );
+    } finally {
+      pending.current = false;
+      if (live.current) setIsUploading(false);
     }
-    return {
-      documentType,
-      documentUrl: url,
-      ...(hasExpiry ? { expiresAt: expiryDate.toISOString() } : {}),
-    };
   };
 
   const handleAddDoc = () => {
-    if (!documentUrl.trim()) {
-      appAlert(
-        'Document Required',
-        'Upload a document image or enter an HTTPS document URL first.',
-      );
+    if (!scopeValid() || !receipt || busy || uncertain) return;
+    if (attachedDocs.some(doc => doc.documentUrl === receipt.documentUrl))
       return;
-    }
-    const doc = buildCurrentDoc();
-    if (!doc) return;
     haptics.selection();
-    setAttachedDocs(prev => [...prev, doc]);
-    setDocumentUrl('');
+    setAttachedDocs(prev => [...prev, receipt]);
+    setReceipt(null);
+    setDocumentType('');
+    setHasExpiry(false);
+    setExpiryDate(null);
   };
 
   const handleFinalSubmit = async () => {
-    let payload = [...attachedDocs];
-    if (documentUrl.trim()) {
-      const current = buildCurrentDoc();
-      if (!current) return;
-      payload.push(current);
-    }
-    if (payload.length === 0) {
-      appAlert(
-        'Attach KYC Document',
-        'Attach at least one verification document with its expiry date before submitting.',
-      );
+    if (
+      !scopeValid() ||
+      !catalogVerified ||
+      pending.current ||
+      busy ||
+      uncertain
+    )
       return;
+    const payload = receipt ? [...attachedDocs, receipt] : [...attachedDocs];
+    if (
+      !payload.length ||
+      new Set(payload.map(doc => doc.documentUrl)).size !== payload.length
+    )
+      return;
+    pending.current = true;
+    setSubmitting(true);
+    try {
+      const result = await onSubmit(payload);
+      if (!scopeValid()) return;
+      if (result === 'confirmed') {
+        setAttachedDocs([]);
+        setReceipt(null);
+      } else if (result !== 'rejected') setUncertain(true);
+    } catch {
+      if (scopeValid()) setUncertain(true);
+    } finally {
+      pending.current = false;
+      if (live.current) setSubmitting(false);
     }
-    await onSubmit(payload);
-    setAttachedDocs([]);
-    setDocumentUrl('');
   };
-
-  const inputStyle = [
-    styles.input,
-    {
-      backgroundColor: theme.colors.surface,
-      borderColor: theme.colors.border,
-      color: theme.colors.textPrimary,
-    },
-  ];
 
   return (
     <BottomSheet
       visible={visible}
-      onClose={onClose}
+      onClose={close}
       title="KYC & Verification Documents"
       subtitle={
         businessName
@@ -206,14 +288,22 @@ export function KycVerificationModal({
             title="Cancel"
             variant="outline"
             size="lg"
-            onPress={onClose}
+            onPress={close}
+            disabled={busy}
             style={{ minWidth: 96 }}
           />
           <Button
             title="Submit for Review"
             variant="primary"
             size="lg"
-            loading={isSubmitting}
+            loading={submitting || isSubmitting}
+            disabled={
+              !scopeValid() ||
+              !catalogVerified ||
+              busy ||
+              uncertain ||
+              (!receipt && attachedDocs.length === 0)
+            }
             onPress={handleFinalSubmit}
             style={{ flex: 1 }}
           />
@@ -228,12 +318,33 @@ export function KycVerificationModal({
         <Text style={[styles.label, { color: theme.colors.textSecondary }]}>
           DOCUMENT TYPE
         </Text>
+        {!catalogVerified && (
+          <View>
+            <Text style={{ color: theme.colors.warning }}>
+              Document catalog is not verified for this region.
+            </Text>
+            <Button
+              title="Retry catalog"
+              variant="secondary"
+              size="sm"
+              onPress={() => {
+                refetchCatalog();
+              }}
+            />
+          </View>
+        )}
         <View style={styles.typeWrap}>
           {docTypeOptions.map(opt => {
             const active = documentType === opt.key;
             return (
               <Pressable
                 key={opt.key}
+                accessibilityRole="button"
+                accessibilityState={{
+                  selected: active,
+                  disabled: busy || !!receipt || uncertain || !catalogVerified,
+                }}
+                disabled={busy || !!receipt || uncertain || !catalogVerified}
                 onPress={() => {
                   haptics.selection();
                   setDocumentType(opt.key);
@@ -270,11 +381,15 @@ export function KycVerificationModal({
         <View style={styles.fieldGroup}>
           <View style={styles.urlHeader}>
             <Text style={[styles.label, { color: theme.colors.textSecondary }]}>
-              DOCUMENT FILE / URL *
+              PRIVATE DOCUMENT FILE *
             </Text>
             <Pressable
               onPress={handlePickDocument}
-              disabled={isUploading}
+              accessibilityRole="button"
+              accessibilityLabel="Upload private document"
+              disabled={
+                !scopeValid() || !validType || busy || !!receipt || uncertain
+              }
               style={styles.uploadBtn}
             >
               {isUploading ? (
@@ -299,22 +414,51 @@ export function KycVerificationModal({
               </Text>
             </Pressable>
           </View>
-          <TextInput
-            style={inputStyle}
-            value={documentUrl}
-            onChangeText={setDocumentUrl}
-            autoCapitalize="none"
-            placeholder="https://... or tap Upload Photo"
-            placeholderTextColor={theme.colors.textTertiary}
-          />
+          <Text
+            style={[styles.noExpiryNote, { color: theme.colors.textSecondary }]}
+          >
+            {receipt
+              ? 'Private document attached. Its storage reference is hidden.'
+              : 'Choose the document type, confirm any actual expiry date, then use private upload. External links are not accepted.'}
+          </Text>
+          {!!receipt && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Remove current attachment"
+              disabled={busy}
+              onPress={() => setReceipt(null)}
+            >
+              <Text style={{ color: theme.colors.negative }}>
+                Remove current attachment
+              </Text>
+            </Pressable>
+          )}
+          {!scopeValid() && (
+            <Text style={{ color: theme.colors.danger }}>
+              A verified signed-in listing is required for upload.
+            </Text>
+          )}
+          {uncertain && (
+            <Text style={{ color: theme.colors.warning }}>
+              Submission could not be verified. Close and refresh the listing
+              before taking further action.
+            </Text>
+          )}
         </View>
 
         <View style={styles.fieldGroup}>
           <View style={styles.urlHeader}>
             <Text style={[styles.label, { color: theme.colors.textSecondary }]}>
-              DOCUMENT EXPIRY DATE (expiresAt)
+              DOCUMENT EXPIRY DATE (if applicable)
             </Text>
-            <Pressable onPress={() => setHasExpiry(prev => !prev)}>
+            <Pressable
+              accessibilityRole="button"
+              disabled={busy || !!receipt || uncertain}
+              onPress={() => {
+                setHasExpiry(prev => !prev);
+                setExpiryDate(null);
+              }}
+            >
               <Text
                 style={[
                   styles.uploadBtnText,
@@ -330,6 +474,7 @@ export function KycVerificationModal({
             <>
               <TouchableOpacity
                 activeOpacity={0.8}
+                disabled={busy || !!receipt || uncertain}
                 onPress={() => setShowExpiryPicker(true)}
                 style={[
                   styles.dateTrigger,
@@ -347,7 +492,9 @@ export function KycVerificationModal({
                 <Text
                   style={[styles.dateText, { color: theme.colors.textPrimary }]}
                 >
-                  Expires on {formatDate(expiryDate)}
+                  {expiryDate
+                    ? `Expires on ${formatDate(expiryDate)}`
+                    : 'Choose actual expiry date'}
                 </Text>
                 <AppIcon
                   name="chevron-down"
@@ -358,7 +505,9 @@ export function KycVerificationModal({
 
               {showExpiryPicker && (
                 <DateTimePicker
-                  value={expiryDate}
+                  value={
+                    expiryDate ?? new Date(Date.now() + 24 * 60 * 60 * 1000)
+                  }
                   mode="date"
                   display={Platform.OS === 'ios' ? 'spinner' : 'default'}
                   minimumDate={new Date(Date.now() + 24 * 60 * 60 * 1000)}
@@ -376,13 +525,15 @@ export function KycVerificationModal({
                 { color: theme.colors.textSecondary },
               ]}
             >
-              Lifetime / non-expiring government credential
+              No expiry entered. Use the actual date if the document expires.
             </Text>
           )}
         </View>
 
         <TouchableOpacity
           activeOpacity={0.85}
+          accessibilityRole="button"
+          disabled={!receipt || busy || uncertain}
           onPress={handleAddDoc}
           style={[
             styles.addDocBtn,
@@ -441,11 +592,14 @@ export function KycVerificationModal({
                   >
                     {doc.expiresAt
                       ? `Expires ${formatDate(doc.expiresAt)}`
-                      : 'No expiry'}{' '}
-                    · {doc.documentUrl}
+                      : 'No expiry entered'}{' '}
+                    · Private attachment
                   </Text>
                 </View>
                 <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Remove attached document"
+                  disabled={busy || uncertain}
                   onPress={() =>
                     setAttachedDocs(prev => prev.filter((_, i) => i !== idx))
                   }

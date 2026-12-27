@@ -14,6 +14,11 @@ jest.mock('../utils/dialog', () => ({
   appAlert: (...args: any[]) => mockAlert(...args),
   showConfirmDialog: jest.fn(),
 }));
+jest.mock('../stores/region.store', () => {
+  const useRegionStore = (selector: any) => selector({ regionCode: 'IN' });
+  useRegionStore.getState = () => ({ regionCode: 'IN' });
+  return { useRegionStore };
+});
 jest.mock('../services/api/users.api', () => ({ usersApi: {} }));
 jest.mock('../services/api/local/vendor.api', () => ({ localVendorApi: {} }));
 jest.mock('expo-image-picker', () => ({}));

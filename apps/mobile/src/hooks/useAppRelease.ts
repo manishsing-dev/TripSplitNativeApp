@@ -1,20 +1,13 @@
 import { useQuery } from '@tanstack/react-query';
-import { appReleaseApi, IAppReleaseData } from '../services/api/appRelease.api';
+import {
+  trustedUpdateLink,
+  trustedReleaseLink,
+} from '../utils/trustedUpdateLink';
+import { appReleaseApi } from '../services/api/appRelease.api';
 
 export const LATEST_RELEASE_QUERY_KEY = ['appRelease', 'latest'];
 
-const FALLBACK_RELEASE: IAppReleaseData = {
-  platform: 'android',
-  version: '2.1.0',
-  buildNumber: 21,
-  downloadUrl:
-    'https://github.com/wakeru-app/releases/releases/latest/download/TripSplit.apk',
-  displayLabel: 'TripSplit Android APK (v2.1.0)',
-  releaseNotes:
-    'Performance enhancements, multi-currency live FX engine, and instant 1-tap settlement.',
-  isActive: true,
-  releasedAt: new Date().toISOString(),
-};
+const FALLBACK_RELEASE_PAGE = 'https://github.com/wakeru-app/releases/releases';
 
 /**
  * Hook to retrieve the active app download configuration.
@@ -26,23 +19,41 @@ export function useAppRelease(platform: string = 'android') {
     queryFn: async () => {
       try {
         const res = await appReleaseApi.getLatestRelease(platform);
-        return res?.data || FALLBACK_RELEASE;
+        const release = res?.data;
+        if (
+          res.success !== true ||
+          release?.platform !== platform ||
+          release.isActive !== true ||
+          !trustedReleaseLink(release.downloadUrl, platform)
+        )
+          return null;
+        return release;
       } catch {
-        return FALLBACK_RELEASE;
+        return null;
       }
     },
     staleTime: 10 * 60 * 1000, // 10 minutes cache
     gcTime: 30 * 60 * 1000,
   });
 
-  const release = query.data || FALLBACK_RELEASE;
+  const release = query.data || null;
 
   return {
     release,
-    downloadUrl: release.downloadUrl,
-    version: release.version,
-    displayLabel: release.displayLabel || `TripSplit (${release.version})`,
-    releaseNotes: release.releaseNotes,
+    downloadUrl:
+      trustedReleaseLink(release?.downloadUrl, platform) ||
+      (platform === 'android'
+        ? trustedUpdateLink(FALLBACK_RELEASE_PAGE)
+        : null),
+    version: release?.version,
+    displayLabel:
+      release?.displayLabel ||
+      (release
+        ? `TripSplit (${release.version})`
+        : platform === 'android'
+          ? 'Browse Android releases (version unverified)'
+          : 'Release unavailable'),
+    releaseNotes: release?.releaseNotes,
     isLoading: query.isLoading,
     isError: query.isError,
     refetch: query.refetch,

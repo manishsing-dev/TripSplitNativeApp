@@ -8,6 +8,7 @@ import { useAuthStore } from '../stores/auth.store';
 import { useThemeStore } from '../stores/theme.store';
 import { queryKeys } from './queryKeys';
 import { storage } from '../utils/storage';
+import { trustedUpdateLink } from '../utils/trustedUpdateLink';
 import { appLogger } from '../services/logger/appLogger';
 import {
   getSessionEpoch,
@@ -646,8 +647,9 @@ export function useSocket() {
     });
 
     on('app:update_broadcast', (data: { link: string }) => {
-      logSocket('📩 app:update_broadcast', data.link);
-      storage.setString('latest_app_update_link', data.link);
+      const link = trustedUpdateLink(data?.link);
+      // Broadcasts may be notice-only; untrusted links must never reach storage or Linking.
+      if (link) storage.setString('latest_app_update_link', link);
 
       // Invalidate notifications query so the new persistent notification shows up
       queryClient.invalidateQueries({
@@ -657,6 +659,8 @@ export function useSocket() {
         queryKey: queryKeys.notifications.unreadCount,
       });
 
+      if (!link) return;
+      const broadcastCycle = connectionCycle.current;
       showConfirmDialog({
         title: 'New Update Available!',
         message:
@@ -664,9 +668,13 @@ export function useSocket() {
         confirmLabel: 'Download',
         cancelLabel: 'Later',
         onConfirm: () => {
-          Linking.openURL(data.link).catch(err =>
-            console.error("Couldn't load page", err),
-          );
+          if (
+            !current() ||
+            !socket.connected ||
+            broadcastCycle !== connectionCycle.current
+          )
+            return;
+          void Linking.openURL(link).catch(() => {});
         },
       });
     });

@@ -250,6 +250,7 @@ export const localVendorApi = {
       data: {
         documentType: string;
         documentUrl: string;
+        uploadReceipt?: string;
         issuedAt?: string;
         expiresAt?: string;
         metadataJson?: Record<string, unknown>;
@@ -385,10 +386,18 @@ export const localVendorApi = {
       `/vendor/services/${serviceId}/duplicate`,
     ),
 
-  getLeads: (businessId: string) =>
-    apiClient.get<{ success: boolean; data: BusinessLead[] }>(
-      `/vendor/businesses/${businessId}/leads`,
-    ),
+  getLeads: (businessId: string, page: number, limit: number) =>
+    apiClient.get<{
+      success: boolean;
+      data: BusinessLead[];
+      leads: BusinessLead[];
+      pagination: {
+        page: number;
+        limit: number;
+        total: number;
+        totalPages: number;
+      };
+    }>(`/vendor/businesses/${businessId}/leads`, { params: { page, limit } }),
 
   updateLeadStatus: (leadId: string, status: string) =>
     apiClient.patch<{ success: boolean }>(`/vendor/leads/${leadId}/status`, {

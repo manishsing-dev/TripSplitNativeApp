@@ -17,6 +17,7 @@ import { showToast } from '../../utils/toast';
 import { haptics } from '../../utils/haptics';
 import { storage } from '../../utils/storage';
 import { SITE_URL } from '../../config/branding';
+import { trustedUpdateLink } from '../../utils/trustedUpdateLink';
 
 interface AdminBroadcastModalProps {
   visible: boolean;
@@ -78,10 +79,12 @@ export function AdminBroadcastModal({
   }, [visible]);
 
   const handleBroadcast = async () => {
-    if (!link.trim()) {
+    const safeLink = trustedUpdateLink(link);
+    if (!isOwnerAuthorized || isCheckingPermission || isBroadcasting) return;
+    if (!safeLink) {
       showToast.warning(
-        'Missing Link',
-        'Please enter an app download or update URL',
+        'Unverified Update Link',
+        'Use the official Wakeru download page, Play Store listing, or approved release repository.',
       );
       return;
     }
@@ -94,12 +97,12 @@ export function AdminBroadcastModal({
         version: version.trim(),
         title: title.trim(),
         message: message.trim(),
-        link: link.trim(),
+        link: safeLink,
         forceUpdate,
       });
 
-      if (res.success) {
-        storage.setString('latest_app_update_link', link.trim());
+      if (res.success && trustedUpdateLink(res.data?.link) === safeLink) {
+        storage.setString('latest_app_update_link', safeLink);
         showToast.success(
           'Broadcast Successful',
           'Update notice sent to all active users',
@@ -151,10 +154,18 @@ export function AdminBroadcastModal({
             style={[
               styles.broadcastBtn,
               { backgroundColor: theme.colors.accent },
-              (!isOwnerAuthorized || isBroadcasting) && { opacity: 0.5 },
+              (!isOwnerAuthorized ||
+                isCheckingPermission ||
+                isBroadcasting ||
+                !trustedUpdateLink(link)) && { opacity: 0.5 },
             ]}
             onPress={handleBroadcast}
-            disabled={!isOwnerAuthorized || isBroadcasting}
+            disabled={
+              !isOwnerAuthorized ||
+              isCheckingPermission ||
+              isBroadcasting ||
+              !trustedUpdateLink(link)
+            }
           >
             {isBroadcasting ? (
               <GlobalLoader

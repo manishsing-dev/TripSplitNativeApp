@@ -1,5 +1,13 @@
 import { useRef, useState } from 'react';
 import {
+  verifyKycSubmission,
+  verifyPrivateKycUpload,
+  type KycDocumentDraft,
+  type KycSubmissionResult,
+} from '../../../../../utils/vendorKycReceipt';
+import { useRegionStore } from '../../../../../stores/region.store';
+import { normalizeApiError } from '../../../../../utils/error';
+import {
   validateOfferForm,
   offerDisplayState,
 } from '../../../../../utils/vendorOffer';
@@ -94,10 +102,26 @@ export function useVendorBusinessController(id?: string) {
     useVendorBookingRequests(id, needBookings);
   const { data: rawReservations = [], refetch: refetchReservations } =
     useVendorReservations(id, needBookings);
-  const { data: rawLeads = [], refetch: refetchLeads } = useVendorLeads(
-    id,
-    needLeads,
-  );
+  const [leadCursor, setLeadCursor] = useState<{
+    id?: string;
+    epoch: number;
+    page: number;
+  }>({ id, epoch: getSessionEpoch(), page: 1 });
+  const leadEpoch = getSessionEpoch();
+  const leadPage =
+    leadCursor.id === id && leadCursor.epoch === leadEpoch
+      ? leadCursor.page
+      : 1;
+  const {
+    data: leadPageData,
+    refetch: refetchLeads,
+    isFetching: leadsFetching,
+    isError: leadsError,
+  } = useVendorLeads(id, needLeads, leadPage);
+  const setLeadPage = (next: number) => {
+    if (id && Number.isSafeInteger(next) && next > 0)
+      setLeadCursor({ id, epoch: leadEpoch, page: next });
+  };
   const { data: rawServices = [], refetch: refetchServices } =
     useVendorServices(id, needServices);
   const { data: rawMedia = [], refetch: refetchMedia } = useVendorMedia(
@@ -167,14 +191,6 @@ export function useVendorBusinessController(id?: string) {
         ? (rawReservations as any).data
         : [];
 
-  const leads: any[] = Array.isArray(rawLeads)
-    ? rawLeads
-    : Array.isArray((rawLeads as any)?.leads)
-      ? (rawLeads as any).leads
-      : Array.isArray((rawLeads as any)?.data)
-        ? (rawLeads as any).data
-        : [];
-
   // ── Mutations ──
   const updateBookingMutation = useUpdateBookingRequestStatus();
   const completeReservationMutation = useCompleteReservation();
@@ -222,7 +238,9 @@ export function useVendorBusinessController(id?: string) {
           reservations: activeReservationsCount,
         }
       : {}),
-    ...(needLeads ? { leads: leads.length } : {}),
+    ...(needLeads && leadPageData && !leadsError && !leadsFetching
+      ? { leads: leadPageData.pagination.total }
+      : {}),
   });
   const counts = {
     ...unifiedCounts,
@@ -1100,32 +1118,120 @@ export function useVendorBusinessController(id?: string) {
   };
 
   // ── Verification Request ──
-  const [isKycModalOpen, setIsKycModalOpen] = useState(false);
-
+  const [isKycModalOpen, setKycModalOpen] = useState(false);
+  const kycPending = useRef(false);
+  const kycScope = useRef<{
+    id?: string;
+    epoch: number;
+    owner: string | null;
+    region: ReturnType<typeof useRegionStore.getState>['regionCode'];
+  } | null>(null);
+  const uncertainKycScope = useRef<string | null>(null);
+  const kycScopeKey = () =>
+    `${id}:${getSyncAccountId()}:${getSessionEpoch()}:${useRegionStore.getState().regionCode}`;
+  const setIsKycModalOpen = (open: boolean) => {
+    if (kycPending.current) return;
+    if (open) {
+      if (!id || !getSyncAccountId()) return;
+      if (uncertainKycScope.current === kycScopeKey()) {
+        appAlert(
+          'Review status not verified',
+          'Refresh your listing or contact support before sending another verification request.',
+        );
+        return;
+      }
+      kycScope.current = {
+        id,
+        epoch: getSessionEpoch(),
+        owner: getSyncAccountId(),
+        region: useRegionStore.getState().regionCode,
+      };
+    }
+    setKycModalOpen(open);
+  };
   const handleRequestVerification = async (
-    documents: Array<{
-      documentType: string;
-      documentUrl: string;
-      expiresAt?: string;
-    }> = [],
-  ) => {
-    if (!id) return;
+    documents: KycDocumentDraft[],
+  ): Promise<KycSubmissionResult> => {
+    const scope = kycScope.current;
+    const valid = () =>
+      !!scope &&
+      !!id &&
+      scope.id === id &&
+      !!scope.owner &&
+      scope.owner === getSyncAccountId() &&
+      scope.epoch === getSessionEpoch() &&
+      scope.region === useRegionStore.getState().regionCode;
+    if (
+      !id ||
+      !valid() ||
+      kycPending.current ||
+      uncertainKycScope.current === kycScopeKey() ||
+      !documents.length
+    )
+      return 'rejected';
+    const verified = documents.map(doc =>
+      verifyPrivateKycUpload(
+        { success: true, data: doc },
+        id,
+        doc.documentType,
+        doc.expiresAt,
+      ),
+    );
+    if (
+      verified.some(doc => doc === null) ||
+      new Set(documents.map(doc => doc.documentUrl)).size !== documents.length
+    ) {
+      appAlert(
+        'Attachment not verified',
+        'Attach private documents from this listing only.',
+      );
+      return 'rejected';
+    }
+    const key = kycScopeKey();
+    kycPending.current = true;
     try {
-      await requestVerificationMutation.mutateAsync({
+      const result = await requestVerificationMutation.mutateAsync({
         businessId: id,
-        documents,
+        documents: verified.filter(
+          (doc): doc is KycDocumentDraft => doc !== null,
+        ),
       });
-      setIsKycModalOpen(false);
+      if (!valid()) return 'uncertain';
+      if (!verifyKycSubmission(result, id, documents.length)) {
+        uncertainKycScope.current = key;
+        refetchBusiness();
+        refetchChecklist();
+        appAlert(
+          'Review not verified',
+          'The request may have been received. Refresh the listing before sending another request.',
+        );
+        return 'uncertain';
+      }
+      setKycModalOpen(false);
       refetchBusiness();
+      refetchChecklist();
       appAlert(
-        'Verification Submitted',
-        'Your KYC documents and verification request have been submitted for admin review.',
+        'Verification submitted',
+        'The server confirmed your request is under review.',
       );
-    } catch (err: any) {
+      return 'confirmed';
+    } catch (err) {
+      if (!valid()) return 'uncertain';
+      const e = normalizeApiError(err);
+      if ([400, 401, 403, 404, 422].includes(e.status) && !e.isNetworkError) {
+        appAlert('Verification refused', e.message);
+        return 'rejected';
+      }
+      uncertainKycScope.current = key;
+      refetchBusiness();
+      refetchChecklist();
       appAlert(
-        'Error',
-        err.message || 'Failed to submit verification request.',
+        'Review not verified',
+        'Refresh the listing before sending another request.',
       );
+      return 'uncertain';
+    } finally {
+      kycPending.current = false;
     }
   };
 
@@ -1151,7 +1257,12 @@ export function useVendorBusinessController(id?: string) {
     reviews,
     bookingRequests,
     reservations,
-    leads,
+    leadPageData,
+    leadPage,
+    setLeadPage,
+    leadsFetching,
+    leadsError,
+    refetchLeads,
     counts,
     // Mutations pending states
     isRequestingVerification: requestVerificationMutation.isPending,

@@ -1,4 +1,7 @@
 import React from 'react';
+import { Linking } from 'react-native';
+import { storage } from '../utils/storage';
+import { showConfirmDialog } from '../utils/dialog';
 import { act, renderHook, waitFor } from '@testing-library/react-native';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createTestQueryClient } from '../../test-utils/queryClient';
@@ -310,4 +313,45 @@ it('drops a deferred trip-event check from an earlier connection cycle even if t
     finish(null);
   });
   expect(mockAlert).not.toHaveBeenCalled();
+});
+
+it('rejects unsafe update broadcasts and invalidates an old download prompt after reconnect', async () => {
+  harness();
+  const socket = sockets[0];
+  const dialog = showConfirmDialog as jest.Mock;
+  const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+  try {
+    act(() => socket.trigger('connect'));
+    act(() =>
+      socket.trigger('app:update_broadcast', { link: 'intent://evil' }),
+    );
+    expect(storage.setString).not.toHaveBeenCalled();
+    expect(dialog).not.toHaveBeenCalled();
+    act(() =>
+      socket.trigger('app:update_broadcast', {
+        link: 'https://wakeru.net/download',
+      }),
+    );
+    expect(storage.setString).toHaveBeenCalledWith(
+      'latest_app_update_link',
+      'https://wakeru.net/download',
+    );
+    expect(dialog).toHaveBeenCalledTimes(1);
+    const confirm = dialog.mock.calls[0][0].onConfirm;
+    act(() => {
+      socket.trigger('disconnect');
+      socket.trigger('connect');
+    });
+    act(() => confirm());
+    expect(open).not.toHaveBeenCalled();
+    act(() =>
+      socket.trigger('app:update_broadcast', {
+        link: 'https://wakeru.net/download',
+      }),
+    );
+    act(() => dialog.mock.calls[1][0].onConfirm());
+    expect(open).toHaveBeenCalledWith('https://wakeru.net/download');
+  } finally {
+    open.mockRestore();
+  }
 });

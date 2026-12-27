@@ -37,6 +37,7 @@ import { SITE_URL } from '../../../config/branding';
 import { achievements } from '../../../utils/achievements';
 import { useTheme } from '../../../providers/ThemeProvider';
 import { storage } from '../../../utils/storage';
+import { trustedUpdateLink } from '../../../utils/trustedUpdateLink';
 import {
   appAlert,
   showActionSheetDialog,
@@ -193,7 +194,9 @@ export default function ProfileScreen() {
   const unlockedAchievements = achievements.getUnlockedCount();
   const totalAchievements = Object.keys(achievements.getAll()).length;
 
-  const appUpdateLink = storage.getString('latest_app_update_link');
+  const appUpdateLink = trustedUpdateLink(
+    storage.getString('latest_app_update_link'),
+  );
   const [showBroadcastModal, setShowBroadcastModal] = useState(false);
   const [showAboutModal, setShowAboutModal] = useState(false);
   const [showRegionModal, setShowRegionModal] = useState(false);
@@ -830,7 +833,7 @@ export default function ProfileScreen() {
                 sub={
                   appUpdateLink
                     ? 'A new update is ready'
-                    : `You are on the latest version (v1.0.0)`
+                    : `No verified update notice`
                 }
                 onPress={() => {
                   if (isAdmin) {
@@ -851,8 +854,8 @@ export default function ProfileScreen() {
                             if (appUpdateLink) Linking.openURL(appUpdateLink);
                             else
                               appAlert(
-                                'Up to Date',
-                                `You are running the latest version of ${APP_NAME}.`,
+                                'Update Status',
+                                `No verified update notice is available for ${APP_NAME}.`,
                               );
                           },
                         },
@@ -862,8 +865,8 @@ export default function ProfileScreen() {
                     Linking.openURL(appUpdateLink);
                   } else {
                     appAlert(
-                      'Up to Date',
-                      `You are running the latest version of ${APP_NAME}.`,
+                      'Update Status',
+                      `No verified update notice is available for ${APP_NAME}.`,
                     );
                   }
                 }}

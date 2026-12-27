@@ -1,4 +1,21 @@
-import React, { useState } from 'react';
+import React, {
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
+import {
+  getSessionEpoch,
+  getSyncAccountId,
+  onSyncAccountChange,
+} from '../../../../../db/sessionEpoch';
+import { useRegionStore } from '../../../../../stores/region.store';
+import {
+  normalizeReviewedPhone,
+  reviewContactChallenge,
+  confirmedContactChallenge,
+  type ContactChallenge,
+} from '../../../../../utils/vendorContactChallenge';
 import {
   View,
   StyleSheet,
@@ -30,7 +47,6 @@ import {
   useVerifyVendorPhoneOtp,
 } from '../../../../../hooks/useLocal';
 import { appAlert } from '../../../../../utils/dialog';
-import { normalizeApiError } from '../../../../../utils/error';
 import { showToast } from '../../../../../utils/toast';
 import { haptics } from '../../../../../utils/haptics';
 import { resolveUnifiedBusinessLifecycle } from '../../../../../utils/statusModel';
@@ -89,7 +105,51 @@ export function OverviewTab({
     setupChecklist?.vendorPhone || business.phone || '',
   );
   const [otpCode, setOtpCode] = useState('');
-  const [otpSent, setOtpSent] = useState(false);
+  const otpEpoch = useSyncExternalStore(
+    onSyncAccountChange,
+    getSessionEpoch,
+    getSessionEpoch,
+  );
+  const otpRegion = useRegionStore(s => s.regionCode);
+  const otpOwner = getSyncAccountId();
+  const otpScope = `${business.id}:${otpEpoch}:${otpRegion}:${otpOwner}`;
+  const scopeRef = useRef(otpScope);
+  const otpLive = useRef(true);
+  scopeRef.current = otpScope;
+  useEffect(() => {
+    otpLive.current = true;
+    return () => {
+      otpLive.current = false;
+    };
+  }, []);
+  const scopeCurrent = () =>
+    otpLive.current &&
+    scopeRef.current === otpScope &&
+    !!otpOwner &&
+    otpOwner === getSyncAccountId() &&
+    otpEpoch === getSessionEpoch() &&
+    otpRegion === useRegionStore.getState().regionCode;
+  const [challenge, setChallenge] = useState<
+    (ContactChallenge & { scope: string }) | null
+  >(null);
+  const otpSent = challenge?.scope === otpScope;
+  const otpPending = useRef(false);
+  const expectedChannel =
+    setupChecklist?.businessId === business.id
+      ? setupChecklist.contactVerification?.channel
+      : undefined;
+  const resetOtp = () => {
+    setChallenge(null);
+    setOtpCode('');
+  };
+  const previousOtpScope = useRef(otpScope);
+  useEffect(() => {
+    if (previousOtpScope.current === otpScope) return;
+    previousOtpScope.current = otpScope;
+    setChallenge(null);
+    setOtpCode('');
+    setOtpPhone('');
+  }, [otpScope]);
 
   const counts = getBusinessCounts(business, {
     services,
@@ -104,43 +164,97 @@ export function OverviewTab({
   const coverUri = resolveBusinessCoverUrl({ ...business, media });
 
   const handleSendOtp = async () => {
-    const cleanPhone = (otpPhone || business.phone || '').trim();
+    if (!scopeCurrent() || otpPending.current || !expectedChannel) return;
+    const phone =
+      expectedChannel === 'sms'
+        ? normalizeReviewedPhone(otpPhone || business.phone || '')
+        : null;
+    if (expectedChannel === 'sms' && !phone) {
+      appAlert(
+        'Invalid phone',
+        'Enter the full phone number including country code.',
+      );
+      return;
+    }
+    resetOtp();
+    otpPending.current = true;
     try {
-      const res = await sendOtpMutation.mutateAsync(cleanPhone);
-      setOtpSent(true);
-      const devOtp = res?.data?.devOtp ?? res?.data?.devOtpCode;
+      const res = await sendOtpMutation.mutateAsync(phone || '');
+      if (!scopeCurrent()) return;
+      const reviewed = reviewContactChallenge(
+        res,
+        expectedChannel,
+        phone,
+        Date.now(),
+      );
+      if (!reviewed) {
+        appAlert(
+          'Code delivery not verified',
+          'Refresh the listing and retry if needed.',
+        );
+        return;
+      }
+      setChallenge({ ...reviewed, scope: otpScope });
       onRefreshChecklist?.();
       showToast.success(
-        devOtp
-          ? `Verification code sent (Dev OTP: ${devOtp})`
-          : res?.data?.channel === 'sms'
-            ? 'Check your texts for the verification code.'
-            : 'Check your partner email for the verification code.',
+        reviewed.channel === 'sms'
+          ? 'Check your texts for the verification code.'
+          : 'Check your partner email for the verification code.',
       );
-    } catch (err) {
-      onRefreshChecklist?.();
-      appAlert('OTP Error', normalizeApiError(err).message);
+    } catch {
+      if (scopeCurrent()) {
+        onRefreshChecklist?.();
+        appAlert(
+          'Could not verify code delivery',
+          'Check your contact details and try again.',
+        );
+      }
+    } finally {
+      otpPending.current = false;
     }
   };
 
   const handleVerifyOtp = async () => {
-    const code = otpCode.trim();
-    if (!/^\d{6}$/.test(code)) {
-      appAlert('Invalid Code', 'Enter the 6-digit verification code.');
+    if (
+      !scopeCurrent() ||
+      otpPending.current ||
+      !challenge ||
+      challenge.scope !== otpScope
+    )
+      return;
+    if (challenge.expiresAt <= Date.now()) {
+      resetOtp();
+      appAlert('Code expired', 'Request a new verification code.');
       return;
     }
+    const code = otpCode.trim();
+    if (!/^\d{6}$/.test(code)) {
+      appAlert('Invalid code', 'Enter the 6-digit verification code.');
+      return;
+    }
+    otpPending.current = true;
     try {
-      await verifyOtpMutation.mutateAsync({
+      const res = await verifyOtpMutation.mutateAsync({
         code,
-        phone: (otpPhone || business.phone || '').trim() || undefined,
+        phone: challenge.phone,
       });
-      setOtpCode('');
-      setOtpSent(false);
+      if (!scopeCurrent()) return;
+      if (!confirmedContactChallenge(res, challenge)) {
+        setOtpCode('');
+        appAlert('Verification not confirmed', 'Check the code and retry.');
+        return;
+      }
+      resetOtp();
       onRefreshChecklist?.();
       showToast.success('Contact verification complete');
-    } catch (err) {
-      onRefreshChecklist?.();
-      appAlert('Verification Failed', normalizeApiError(err).message);
+    } catch {
+      if (scopeCurrent()) {
+        setOtpCode('');
+        onRefreshChecklist?.();
+        appAlert('Verification failed', 'Check the code and try again.');
+      }
+    } finally {
+      otpPending.current = false;
     }
   };
 
@@ -364,7 +478,10 @@ export function OverviewTab({
                       fontSize: 13,
                     }}
                     value={otpPhone}
-                    onChangeText={setOtpPhone}
+                    onChangeText={value => {
+                      setOtpPhone(value);
+                      resetOtp();
+                    }}
                     placeholder="+91 98XXXXXXXX"
                     placeholderTextColor={theme.colors.textTertiary}
                     keyboardType="phone-pad"
@@ -372,7 +489,13 @@ export function OverviewTab({
                 ) : null}
                 <TouchableOpacity
                   onPress={handleSendOtp}
-                  disabled={sendOtpMutation.isPending}
+                  accessibilityRole="button"
+                  disabled={
+                    !expectedChannel ||
+                    !otpOwner ||
+                    sendOtpMutation.isPending ||
+                    verifyOtpMutation.isPending
+                  }
                   style={[
                     styles.verifyBtn,
                     {
@@ -417,7 +540,12 @@ export function OverviewTab({
                   />
                   <TouchableOpacity
                     onPress={handleVerifyOtp}
-                    disabled={verifyOtpMutation.isPending}
+                    accessibilityRole="button"
+                    disabled={
+                      verifyOtpMutation.isPending ||
+                      sendOtpMutation.isPending ||
+                      !otpSent
+                    }
                     style={[
                       styles.verifyBtn,
                       {

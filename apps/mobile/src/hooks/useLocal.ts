@@ -1,4 +1,8 @@
 import {
+  verifyVendorLeadsPage,
+  VENDOR_LEAD_PAGE_SIZE,
+} from '../utils/vendorLeadsPage';
+import {
   reviewCancellationPreflight,
   ownedCancellationBooking,
   isCancelledBookingStatus,
@@ -1374,18 +1378,41 @@ export function useVendorServices(businessId?: string, enabled = true) {
   });
 }
 
-export function useVendorLeads(businessId?: string, enabled = true) {
+export function useVendorLeads(businessId?: string, enabled = true, page = 1) {
+  const epoch = useSyncExternalStore(
+    onSyncAccountChange,
+    getSessionEpoch,
+    getSessionEpoch,
+  );
+  const owner = getSyncAccountId();
+  const region = useRegionStore(s => s.regionCode);
+  const assertLeadScope = () => {
+    if (
+      !owner ||
+      owner !== getSyncAccountId() ||
+      epoch !== getSessionEpoch() ||
+      region !== useRegionStore.getState().regionCode
+    )
+      throw new Error('Activity scope changed.');
+  };
   return useQuery({
-    queryKey: queryKeys.local.vendorLeads(businessId || ''),
+    queryKey: [
+      ...queryKeys.local.vendorLeads(businessId || ''),
+      owner,
+      epoch,
+      region,
+      page,
+    ],
     queryFn: async () => {
-      if (!businessId) return [];
-      const res = await localVendorApi.getLeads(businessId);
-      const raw = res as any;
-      if (Array.isArray(raw)) return raw;
-      if (Array.isArray(raw?.leads)) return raw.leads;
-      if (Array.isArray(raw?.data)) return raw.data;
-      if (Array.isArray(raw?.data?.leads)) return raw.data.leads;
-      return [];
+      if (!businessId) throw new Error('Activity list unavailable.');
+      assertLeadScope();
+      const res = await localVendorApi.getLeads(
+        businessId,
+        page,
+        VENDOR_LEAD_PAGE_SIZE,
+      );
+      assertLeadScope();
+      return verifyVendorLeadsPage(res, businessId, page);
     },
     enabled: Boolean(businessId) && enabled,
   });

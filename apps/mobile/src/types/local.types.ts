@@ -1111,6 +1111,7 @@ export interface VendorSetupChecklistSummary {
 }
 
 export interface PhoneOtpSendResponse {
+  sent: boolean;
   phone: string;
   channel?: 'email' | 'sms';
   expiresInSeconds?: number;
