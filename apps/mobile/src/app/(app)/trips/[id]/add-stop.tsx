@@ -1,3 +1,7 @@
+import {
+  nextStopRateDraft,
+  parseStopRate,
+} from '../../../../utils/stopExchangeRate';
 import GlobalLoader from '../../../../components/common/GlobalLoader';
 import AppIcon from '../../../../components/common/AppIcon';
 // app/(app)/trips/[id]/add-stop.tsx
@@ -130,7 +134,7 @@ export default function AddStopScreen() {
   const [coverImage, setCoverImage] = useState('');
   const [currency, setCurrency] = useState(baseTripCurrency);
   const [hasInitializedCurrency, setHasInitializedCurrency] = useState(false);
-  const [exchangeRate, setExchangeRate] = useState('1.0');
+  const [exchangeRate, setExchangeRate] = useState('');
   const [budget, setBudget] = useState('');
   const [startDate, setStartDate] = useState(new Date());
   const [endDate, setEndDate] = useState(
@@ -218,8 +222,15 @@ export default function AddStopScreen() {
       const mapped = COUNTRY_CURRENCY_MAP[result.countryCode];
       if (mapped) {
         setCountry(result.countryCode);
+        setExchangeRate(previous =>
+          nextStopRateDraft(
+            currency,
+            mapped.currency,
+            baseTripCurrency,
+            previous,
+          ),
+        );
         setCurrency(mapped.currency);
-        if (mapped.currency === baseTripCurrency) setExchangeRate('1.0');
       }
     }
     if (result.lat && result.lng) {
@@ -235,10 +246,15 @@ export default function AddStopScreen() {
     setCountry(code);
     const countryData = COUNTRY_CURRENCY_MAP[code];
     if (countryData) {
+      setExchangeRate(previous =>
+        nextStopRateDraft(
+          currency,
+          countryData.currency,
+          baseTripCurrency,
+          previous,
+        ),
+      );
       setCurrency(countryData.currency);
-      if (countryData.currency === baseTripCurrency) {
-        setExchangeRate('1.0');
-      }
     }
     setShowCountries(false);
   };
@@ -294,11 +310,11 @@ export default function AddStopScreen() {
       );
       return;
     }
-    const parsedRate = parseFloat(exchangeRate);
-    if (!Number.isFinite(parsedRate) || parsedRate <= 0) {
+    const parsedRate = parseStopRate(currency, baseTripCurrency, exchangeRate);
+    if (parsedRate === null) {
       showToast.warning(
         'Invalid Exchange Rate',
-        'Exchange rate must be a positive number.',
+        'Enter an explicit positive exchange rate for this currency.',
       );
       return;
     }
@@ -1145,7 +1161,9 @@ export default function AddStopScreen() {
                         isSameCurrency && styles.inputDisabled,
                         isRateFocused && !isSameCurrency && styles.inputFocused,
                       ]}
-                      placeholder="1.0"
+                      placeholder={
+                        isSameCurrency ? '1.0' : 'Enter exchange rate'
+                      }
                       placeholderTextColor={theme.colors.textTertiary}
                       value={isSameCurrency ? '1.0' : exchangeRate}
                       onChangeText={setExchangeRate}
@@ -1541,8 +1559,15 @@ export default function AddStopScreen() {
                       if (place.countryCode) {
                         setCountry(place.countryCode);
                         if (place.currency) {
+                          setExchangeRate(previous =>
+                            nextStopRateDraft(
+                              currency,
+                              place.currency,
+                              baseTripCurrency,
+                              previous,
+                            ),
+                          );
                           setCurrency(place.currency);
-                          if (place.currency === 'INR') setExchangeRate('1.0');
                         }
                       }
                     }

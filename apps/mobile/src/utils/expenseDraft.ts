@@ -1,7 +1,11 @@
 import { calculateSplits } from '@tripsplit/domain';
 import { getCurrencyConfig as getMoneyCurrencyConfig } from './money/money';
 import type { IExpenseLocation } from '../types/expense.types';
-import type { SplitMemberDraft, SplitMethod } from './expenseFormValidation';
+import {
+  isValidShareWeight,
+  type SplitMemberDraft,
+  type SplitMethod,
+} from './expenseFormValidation';
 
 export interface ExpenseDraft {
   stopId: string;
@@ -59,6 +63,14 @@ export function previewExpense(
 ) {
   const amount = Number(formData.amountLocal);
   if (!Number.isFinite(amount) || amount <= 0 || amount > 1e12) return [];
+  if (
+    formData.splitMethod === 'shares' &&
+    (!formData.splitData.members?.length ||
+      formData.splitData.members.some(
+        member => !isValidShareWeight(member.shares),
+      ))
+  )
+    return [];
   return calculateSplits({
     amountLocal: amount,
     exchangeRate,

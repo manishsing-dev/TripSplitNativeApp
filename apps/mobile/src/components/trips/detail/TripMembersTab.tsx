@@ -16,6 +16,7 @@ export const TripMembersTab = ({
   members,
   cs,
   settlementData,
+  settlementBalancesAvailable,
   isTripAdmin,
   pendingRequests,
   approveRequest,
@@ -40,6 +41,7 @@ export const TripMembersTab = ({
   | 'members'
   | 'cs'
   | 'settlementData'
+  | 'settlementBalancesAvailable'
   | 'isTripAdmin'
   | 'pendingRequests'
   | 'approveRequest'
@@ -78,6 +80,7 @@ export const TripMembersTab = ({
               member={member}
               currencySymbol={cs}
               settlementTransactions={settlementData?.settlement?.transactions}
+              settlementBalancesAvailable={settlementBalancesAvailable}
             />
           </View>
         ))}

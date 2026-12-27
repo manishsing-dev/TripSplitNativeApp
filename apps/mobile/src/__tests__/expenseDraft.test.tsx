@@ -3,9 +3,13 @@ import { fireEvent, render } from '@testing-library/react-native';
 import { previewExpense, type ExpenseDraft } from '../utils/expenseDraft';
 import {
   validateExpenseAmount,
+  parseShareWeight,
   validateAndBuildSplitPayload,
 } from '../utils/expenseFormValidation';
-import { ExactAmountInput } from '../components/expenses/ExpenseDraftControls';
+import {
+  ExactAmountInput,
+  ShareWeightInput,
+} from '../components/expenses/ExpenseDraftControls';
 
 jest.mock('expo-location', () => ({}));
 jest.mock('../components/common/AppIcon', () => () => null);
@@ -93,3 +97,63 @@ it('retains intermediate zeroes when entering an exact split', () => {
   fireEvent.changeText(screen.getByLabelText('Amount'), '0.0059');
   expect(change).toHaveBeenCalledTimes(4);
 }, 30000);
+
+it('WAK-EXP-SHARES-001 retains fractional weight and blocks invalid previews and submit', () => {
+  const sharesDraft: ExpenseDraft = {
+    ...draft,
+    amountLocal: '100.01',
+    splitMethod: 'shares',
+    splitData: {
+      members: [
+        { userId: 'one', shares: 1.5 },
+        { userId: 'two', shares: 1 },
+      ],
+    },
+  };
+  expect(
+    previewExpense(sharesDraft, people, 1, 'INR', 'INR').map(
+      split => split.amountLocal,
+    ),
+  ).toEqual([60.01, 40]);
+  expect(
+    validateAndBuildSplitPayload({
+      splitMethod: 'shares',
+      amountLocal: 100.01,
+      ...sharesDraft.splitData,
+    }).valid,
+  ).toBe(true);
+  for (const value of ['', '0', '1.5abc', '1.1234', '-1', '10000000'])
+    expect(parseShareWeight(value)).toBeNull();
+  const invalid = {
+    ...sharesDraft,
+    splitData: {
+      members: [
+        { userId: 'one', shares: Number.NaN },
+        { userId: 'two', shares: 1 },
+      ],
+    },
+  };
+  expect(previewExpense(invalid, people, 1, 'INR', 'INR')).toEqual([]);
+  expect(
+    validateAndBuildSplitPayload({
+      splitMethod: 'shares',
+      amountLocal: 100.01,
+      ...invalid.splitData,
+    }).valid,
+  ).toBe(false);
+  const change = jest.fn();
+  const view = render(
+    <ShareWeightInput
+      accessibilityLabel="Share weight"
+      weight={1}
+      onWeight={change}
+    />,
+  );
+  fireEvent.changeText(view.getByLabelText('Share weight'), '1.5');
+  expect(view.getByDisplayValue('1.5')).toBeTruthy();
+  expect(change).toHaveBeenLastCalledWith(1.5);
+  fireEvent.changeText(view.getByLabelText('Share weight'), '0');
+  expect(view.getByDisplayValue('0')).toBeTruthy();
+  expect(change).toHaveBeenLastCalledWith(Number.NaN);
+  expect(view.getByRole('alert')).toBeTruthy();
+});

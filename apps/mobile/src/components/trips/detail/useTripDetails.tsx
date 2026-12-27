@@ -111,7 +111,11 @@ export function useTripDetails() {
 
   const { data: trip, isLoading, refetch: refetchTrip } = useTrip(id);
 
-  const { data: settlementData } = useSettlement(id as string);
+  const { data: settlementData, isError: settlementError } = useSettlement(
+    id as string,
+  );
+  const settlementBalancesAvailable =
+    !settlementError && Array.isArray(settlementData?.settlement?.transactions);
 
   const { user } = useAuthStore();
 
@@ -682,6 +686,7 @@ export function useTripDetails() {
     recentExpenses,
     members,
     settlementData,
+    settlementBalancesAvailable,
     isTripAdmin,
     pendingRequests,
     approveRequest,

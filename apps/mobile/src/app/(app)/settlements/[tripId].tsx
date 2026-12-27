@@ -31,7 +31,7 @@ import { useSocket } from '../../../hooks/useSocket';
 import {
   useSettlement,
   useCalculateSettlement,
-  useInitiatePayment,
+  usePaymentLink,
   useConfirmTransaction,
   useDisputePayment,
   useSettleSingle,
@@ -88,6 +88,8 @@ export default function SettlementScreen() {
   const {
     data: settlementData,
     isLoading,
+    isError: settlementError,
+    isFetching: settlementFetching,
     refetch: refetchSettlement,
   } = useSettlement(tripId);
   const {
@@ -99,7 +101,7 @@ export default function SettlementScreen() {
 
   const { mutate: calculateSettlement, isPending: isCalculating } =
     useCalculateSettlement();
-  const { mutate: initiatePayment } = useInitiatePayment();
+  const { mutate: getPaymentLink } = usePaymentLink();
   const { mutate: confirmTransaction } = useConfirmTransaction();
   const { mutate: disputePayment } = useDisputePayment();
   const { mutate: settleAll, isPending: isSettlingAll } = useSettleAll();
@@ -350,7 +352,7 @@ export default function SettlementScreen() {
     setActiveTxnId(txnId);
     setActiveAction('pay');
     haptics.selection();
-    initiatePayment(
+    getPaymentLink(
       { tripId, transactionId: txnId },
       {
         onSettled: () => {
@@ -358,46 +360,38 @@ export default function SettlementScreen() {
           setActiveAction(null);
         },
         onSuccess: (data: any) => {
-          refreshData();
           if (data?.upiDeepLink) {
             setNoticeModal({
               visible: true,
               type: 'upi',
               title: 'Open UPI App',
               message:
-                'Proceed to complete payment with your preferred UPI app?',
+                'Open your UPI app. This does not record or confirm a payment. Return here to report it only after paying.',
               primaryActionText: 'Pay via UPI',
               secondaryActionText: 'Cancel',
               onPrimary: () => {
                 setNoticeModal(null);
-                openUPIApp(data.upiDeepLink);
+                void openUPIApp(data.upiDeepLink).then(opened => {
+                  if (!opened)
+                    showToast.info(
+                      'UPI unavailable',
+                      'Pay outside Wakeru, then return to report it.',
+                    );
+                });
               },
               onSecondary: () => setNoticeModal(null),
             });
           }
         },
-        onError: (error: any) => {
-          const errMsg = error?.message || 'Could not launch payment gateway.';
-          const isUpiMissing = errMsg.toLowerCase().includes('upi');
+        onError: () => {
           setNoticeModal({
             visible: true,
             type: 'warning',
-            title: isUpiMissing ? 'UPI Not Configured' : 'Payment Notice',
-            message: errMsg,
-            subMessage: isUpiMissing
-              ? 'The recipient has not set up their UPI ID yet. You can remind them to add it in Profile Settings, or pay via Cash / Bank and record it as paid.'
-              : undefined,
-            primaryActionText: isUpiMissing
-              ? 'Mark as Paid in Cash'
-              : 'Understood',
-            secondaryActionText: isUpiMissing ? 'Dismiss' : undefined,
-            onPrimary: () => {
-              setNoticeModal(null);
-              if (isUpiMissing) {
-                handleMarkPaid(txnId);
-              }
-            },
-            onSecondary: isUpiMissing ? () => setNoticeModal(null) : undefined,
+            title: 'UPI unavailable',
+            message:
+              'The payment link could not be opened. Pay outside Wakeru, then return and report the payment only after you have paid.',
+            primaryActionText: 'Understood',
+            onPrimary: () => setNoticeModal(null),
           });
         },
       },
@@ -664,6 +658,47 @@ export default function SettlementScreen() {
           </Text>
         </View>
       </GlobalBackground>
+    );
+  }
+
+  if (settlementError || !settlementData || !settlementData.settlement) {
+    const notCalculated =
+      !settlementError && settlementData?.settlement === null;
+    return (
+      <View style={{ padding: 24, alignItems: 'center', gap: 12 }}>
+        <Text
+          accessibilityRole="alert"
+          style={{ color: theme.colors.textPrimary }}
+        >
+          {notCalculated
+            ? 'Settlement balances have not been calculated.'
+            : 'Settlement balances are unavailable. They are not confirmed as zero.'}
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          disabled={settlementFetching || isCalculating}
+          hitSlop={12}
+          onPress={() => {
+            if (notCalculated)
+              calculateSettlement(tripId, {
+                onError: () =>
+                  showToast.error(
+                    'Settlement unavailable',
+                    'Please try again.',
+                  ),
+              });
+            else void refetchSettlement();
+          }}
+        >
+          <Text style={{ color: theme.colors.accent }}>
+            {settlementFetching || isCalculating
+              ? 'Loading…'
+              : notCalculated
+                ? 'Calculate settlements'
+                : 'Retry'}
+          </Text>
+        </Pressable>
+      </View>
     );
   }
 
@@ -1569,7 +1604,7 @@ export default function SettlementScreen() {
         title="Send payment claim"
         description={
           paymentClaim
-            ? `Record a payment to ${paymentClaim.recipient}. The outstanding balance is ${formatCurrency(paymentClaim.balance, baseCurrency)}. The recipient must confirm receipt.`
+            ? `Only report a payment you have already made to ${paymentClaim.recipient}. The outstanding balance is ${formatCurrency(paymentClaim.balance, baseCurrency)}. The recipient must confirm receipt.`
             : undefined
         }
         primaryAction={{
@@ -1912,7 +1947,7 @@ function BentoPaymentCard({
                       { color: theme.colors.textPrimary },
                     ]}
                   >
-                    Mark as Paid
+                    Report Payment
                   </Text>
                 )}
               </Pressable>

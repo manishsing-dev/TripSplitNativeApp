@@ -75,6 +75,7 @@ export {
   useSettlement,
   useCalculateSettlement,
   useInitiatePayment,
+  usePaymentLink,
   useConfirmPayment,
   useConfirmTransaction,
   useDisputePayment,

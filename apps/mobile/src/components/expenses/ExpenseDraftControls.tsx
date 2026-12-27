@@ -12,6 +12,7 @@ import AppIcon from '../common/AppIcon';
 import { GlassCard } from '../ui/GlassCard';
 import { useTheme } from '../../providers/ThemeProvider';
 import { getCurrencyConfig } from '../../utils/money/money';
+import { parseShareWeight } from '../../utils/expenseFormValidation';
 
 const styles = StyleSheet.create({
   // Step Indicator
@@ -128,6 +129,41 @@ export function ExactAmountInput({
         onAmount(Number(text || 0) || 0);
       }}
     />
+  );
+}
+
+export function ShareWeightInput({
+  weight,
+  onWeight,
+  ...props
+}: Omit<TextInputProps, 'value' | 'onChangeText'> & {
+  weight: number;
+  onWeight: (value: number) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const text = draft ?? (Number.isFinite(weight) ? String(weight) : '');
+  const valid = parseShareWeight(text) !== null;
+  const theme = useTheme();
+  return (
+    <View>
+      <TextInput
+        {...props}
+        value={text}
+        keyboardType="decimal-pad"
+        onChangeText={raw => {
+          setDraft(raw);
+          onWeight(parseShareWeight(raw) ?? Number.NaN);
+        }}
+      />
+      {!valid && (
+        <Text
+          accessibilityRole="alert"
+          style={{ color: theme.colors.danger, maxWidth: 120 }}
+        >
+          Positive weight, up to 3 decimals
+        </Text>
+      )}
+    </View>
   );
 }
 

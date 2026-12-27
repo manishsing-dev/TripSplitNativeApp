@@ -6,6 +6,7 @@ import {
 } from '../../../../utils/expenseDraft';
 import {
   ExactAmountInput,
+  ShareWeightInput,
   StepIndicator,
   SplitPreview,
 } from '../../../../components/expenses/ExpenseDraftControls';
@@ -1849,23 +1850,19 @@ export default function AddExpenseScreen({
                                 },
                               ]}
                             >
-                              <TextInput
+                              <ShareWeightInput
+                                accessibilityLabel={`Share weight for ${m.displayName || 'member'}`}
                                 style={[
                                   styles.numericInput,
                                   {
                                     color: theme.colors.textPrimary,
-                                    width: 50,
+                                    width: 84,
                                   },
                                 ]}
-                                value={m.shares?.toString() || '1'}
-                                onChangeText={text =>
-                                  handleSharesChange(
-                                    m.userId,
-                                    parseInt(text) || 1,
-                                  )
+                                weight={m.shares}
+                                onWeight={value =>
+                                  handleSharesChange(m.userId, value)
                                 }
-                                keyboardType="numeric"
-                                maxLength={2}
                               />
                               <Text
                                 style={[
