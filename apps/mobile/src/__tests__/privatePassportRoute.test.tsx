@@ -36,6 +36,14 @@ jest.mock('../providers/ThemeProvider', () => ({
 jest.mock('../components/ui/GlobalBackground', () => ({
   GlobalBackground: ({ children }: any) => children,
 }));
+jest.mock('../hooks/useSeasonalPassport', () => ({
+  useSeasonalPassport: () => ({
+    edition: 'explorer',
+    optedOut: true,
+    canToggle: false,
+    toggleOptOut: jest.fn(),
+  }),
+}));
 jest.mock('../components/common/AppIcon', () => () => null);
 jest.mock('expo-linear-gradient', () => ({ LinearGradient: 'View' }));
 jest.mock('../hooks/useTrips', () => ({

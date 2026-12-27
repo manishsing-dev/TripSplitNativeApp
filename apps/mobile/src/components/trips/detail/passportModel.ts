@@ -100,8 +100,22 @@ export function getPassportTrip(
   };
 }
 
-/** No native seasonal config resolver exists yet; always use safe evergreen palettes. */
-export function resolvePassportPreset(isDark: boolean) {
+/** Local, contrast-safe art; no remote artwork, script or untrusted styling. */
+export function resolvePassportPreset(
+  isDark: boolean,
+  edition: PassportEdition = 'explorer',
+) {
+  if (edition === 'christmas')
+    return {
+      stage: isDark ? '#302426' : '#E9DED6',
+      stageInk: isDark ? '#FFF1D7' : '#48252C',
+      cover: '#682C38',
+      foil: '#F6D998',
+      paper: isDark ? '#382B2B' : '#FFF8E9',
+      ink: isDark ? '#FFF1D7' : '#48252C',
+      accent: isDark ? '#F6D998' : '#862E3F',
+      line: isDark ? '#896B69' : '#BEA39B',
+    };
   return {
     stage: isDark ? '#132D29' : '#E4EDE3',
     stageInk: isDark ? '#F5F2DB' : '#233E34',
@@ -116,4 +130,57 @@ export function resolvePassportPreset(isDark: boolean) {
 
 export function passportPageAfter(page: number, delta: number): number {
   return Math.max(0, Math.min(2, page + delta));
+}
+
+export type PassportEdition = 'explorer' | 'christmas';
+type RecordValue = Record<string, unknown>;
+const record = (value: unknown): RecordValue | null =>
+  value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as RecordValue)
+    : null;
+
+/** The account setting and the user's selected wallpaper win over seasonal art. */
+export function allowsSeasonalPassport(response: unknown): boolean {
+  const body = record(response);
+  const data = record(body?.data);
+  if (body?.success !== true || !data) return false;
+  const prefs = record(data.preferences) ?? data;
+  const appearance = record(prefs.appearance);
+  if (!appearance) return false;
+  if (appearance.seasonalThemesEnabled === false) return false;
+  const type = appearance.backgroundType;
+  return !(
+    (type === 'color' && Boolean(appearance.backgroundColor)) ||
+    (type === 'image' && Boolean(appearance.backgroundImage)) ||
+    (type === 'video' && Boolean(appearance.backgroundVideo))
+  );
+}
+/** Only a recognized server-approved, currently eligible dashboard preset may decorate a passport. */
+export function seasonalPassportEdition(
+  response: unknown,
+  now = Date.now(),
+): PassportEdition {
+  const body = record(response);
+  const theme = record(record(body?.data)?.theme);
+  if (
+    body?.success !== true ||
+    theme?.presetKey !== 'christmas' ||
+    (theme.targetSurface !== 'dashboard' && theme.targetSurface !== 'both') ||
+    (typeof theme.status === 'string' && theme.status !== 'active')
+  )
+    return 'explorer';
+  const start = theme.startsAt;
+  const end = theme.endsAt;
+  if (
+    (start !== null &&
+      (typeof start !== 'string' ||
+        !Number.isFinite(Date.parse(start)) ||
+        Date.parse(start) > now)) ||
+    (end !== null &&
+      (typeof end !== 'string' ||
+        !Number.isFinite(Date.parse(end)) ||
+        Date.parse(end) <= now))
+  )
+    return 'explorer';
+  return 'christmas';
 }

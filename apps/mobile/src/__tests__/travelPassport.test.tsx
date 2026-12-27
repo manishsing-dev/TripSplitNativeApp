@@ -8,6 +8,14 @@ import {
   resolvePassportPreset,
 } from '../components/trips/detail/passportModel';
 
+jest.mock('../hooks/useSeasonalPassport', () => ({
+  useSeasonalPassport: () => ({
+    edition: 'explorer',
+    optedOut: true,
+    canToggle: false,
+    toggleOptOut: jest.fn(),
+  }),
+}));
 jest.mock('../components/common/AppIcon', () => () => null);
 jest.mock('../components/trips/detail/TripControls', () => ({}));
 jest.mock('expo-linear-gradient', () => ({ LinearGradient: 'View' }));

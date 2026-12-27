@@ -26,7 +26,7 @@ import {
   usePrivateTripPassport,
   useTripStory,
 } from '../../../../hooks/useTrips';
-import { TravelPassport } from '../../../../components/trips/detail/TravelPassport';
+import { SeasonalTravelPassport } from '../../../../components/trips/detail/SeasonalTravelPassport';
 import { useTheme } from '../../../../providers/ThemeProvider';
 import AppIcon from '../../../../components/common/AppIcon';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -121,7 +121,7 @@ export default function TripStoryScreen() {
             </Text>
           </Pressable>
         </View>
-        <TravelPassport
+        <SeasonalTravelPassport
           key={identityKey}
           trip={passport}
           isDark={theme.isDark}

@@ -5,6 +5,7 @@ import {
   passportPageAfter,
   resolvePassportPreset,
   type PassportTrip,
+  type PassportEdition,
 } from './passportModel';
 
 const pages = ['Cover', 'Journey', 'Postcard'];
@@ -13,12 +14,17 @@ const pages = ['Cover', 'Journey', 'Postcard'];
 export function TravelPassport({
   trip,
   isDark,
+  edition = 'explorer',
+  seasonalControl,
 }: {
   trip: PassportTrip;
   isDark: boolean;
+  edition?: PassportEdition;
+  seasonalControl?: { optedOut: boolean; toggle: () => void };
 }) {
   const [page, setPage] = useState(0);
-  const palette = resolvePassportPreset(isDark);
+  const palette = resolvePassportPreset(isDark, edition);
+  const winter = edition === 'christmas';
   const turn = (delta: number) =>
     setPage(previous => passportPageAfter(previous, delta));
   const text = { color: palette.ink };
@@ -36,6 +42,22 @@ export function TravelPassport({
           {trip.completed ? 'Private keepsake' : 'Private trip preview'}
         </Text>
       </View>
+      {seasonalControl && (
+        <Pressable
+          accessibilityRole="button"
+          onPress={seasonalControl.toggle}
+          style={[
+            styles.control,
+            { alignSelf: 'flex-end', borderColor: palette.stageInk },
+          ]}
+        >
+          <Text style={[styles.controlText, { color: palette.stageInk }]}>
+            {seasonalControl.optedOut
+              ? 'Allow seasonal editions on this device'
+              : 'Use explorer edition on this device'}
+          </Text>
+        </Pressable>
+      )}
       {page === 0 ? (
         <View
           style={[
@@ -51,10 +73,14 @@ export function TravelPassport({
               accessible={false}
               style={[styles.seal, { borderColor: palette.foil }]}
             >
-              <AppIcon name="compass" size={40} color={palette.foil} />
+              <AppIcon
+                name={winter ? 'snowflake' : 'compass'}
+                size={40}
+                color={palette.foil}
+              />
             </View>
             <Text style={[styles.stageLabel, { color: palette.foil }]}>
-              EXPLORER EDITION
+              {winter ? 'WINTER EDITION' : 'EXPLORER EDITION'}
             </Text>
             <Text
               accessibilityRole="header"
@@ -84,8 +110,14 @@ export function TravelPassport({
               accessible={false}
               style={[styles.stamp, { borderColor: palette.accent }]}
             >
-              <AppIcon name="compass" size={28} color={palette.accent} />
-              <Text style={[styles.stageLabel, eyebrow]}>EXPLORER</Text>
+              <AppIcon
+                name={winter ? 'snowflake' : 'compass'}
+                size={28}
+                color={palette.accent}
+              />
+              <Text style={[styles.stageLabel, eyebrow]}>
+                {winter ? 'WINTER' : 'EXPLORER'}
+              </Text>
             </View>
             <Text style={[styles.body, text]}>
               {page === 1
@@ -139,8 +171,14 @@ export function TravelPassport({
                   accessible={false}
                   style={[styles.postcard, { borderColor: palette.accent }]}
                 >
-                  <AppIcon name="compass" size={52} color={palette.accent} />
-                  <Text style={[styles.wordmark, eyebrow]}>WAKERU</Text>
+                  <AppIcon
+                    name={winter ? 'snowflake' : 'compass'}
+                    size={52}
+                    color={palette.accent}
+                  />
+                  <Text style={[styles.wordmark, eyebrow]}>
+                    {winter ? 'WINTER POSTCARD' : 'WAKERU'}
+                  </Text>
                 </View>
                 <Text
                   accessibilityRole="header"
