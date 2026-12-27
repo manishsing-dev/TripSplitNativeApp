@@ -29,6 +29,9 @@ let mockUser = 'owner';
 let mockTab = 'Members';
 let mockLoading = false;
 
+jest.mock('../core/storage/MMKVStorage', () => ({
+  MMKVStorage: { getString: jest.fn(), setItem: jest.fn() },
+}));
 jest.mock('../components/common/GlobalLoader', () => () => null);
 jest.mock('../components/common/AppIcon', () => () => null);
 jest.mock('../components/ui/GlassCard', () => ({}));
@@ -122,6 +125,8 @@ jest.mock('../hooks/useLocal', () => ({
   }),
 }));
 jest.mock('../hooks/useTravelPlan', () => ({
+  usePlannerReadScope: () => ({ scope: null, token: null }),
+  usePlannerAuxQuery: () => ({ data: undefined, isError: false }),
   useTravelPlan: () => ({
     isLoading: mockLoading,
     data: mockLoading

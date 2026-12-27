@@ -1,3 +1,4 @@
+import { assertPlannerReadScope } from '../../../../services/plannerReadPrivacy';
 import { generateUUID } from '../../../../utils/uuid';
 import {
   captureItineraryDayReview,
@@ -24,7 +25,6 @@ import React, {
   useSyncExternalStore,
 } from 'react';
 import { View, Text } from 'react-native';
-import { useQuery } from '@tanstack/react-query';
 import { showToast } from '../../../../utils/toast';
 import { getTransportMeta, type QrPassTarget } from '../BookingCards';
 import { FieldConfig } from '../WizardForms';
@@ -36,6 +36,8 @@ import { useTrip } from '../../../../hooks/useTrips';
 import { useResponsive } from '../../../../hooks/useResponsive';
 import {
   useTravelPlan,
+  usePlannerAuxQuery,
+  usePlannerReadScope,
   usePlanMutations,
   useUrgentChecklistItems,
   useUpcomingFlights,
@@ -119,7 +121,14 @@ export function usePlannerWorkspace({
   });
 
   const plan = useMemo(() => {
-    const base = overviewQuery.data;
+    const base =
+      overviewQuery.data ??
+      itineraryQuery.data ??
+      bookingsQuery.data ??
+      packingQuery.data ??
+      checklistQuery.data ??
+      documentsQuery.data ??
+      contactsQuery.data;
     if (
       !base &&
       !itineraryQuery.data &&
@@ -178,6 +187,30 @@ export function usePlannerWorkspace({
     (activeTab === 'Documents' && documentsQuery.isLoading) ||
     (activeTab === 'Contacts' && contactsQuery.isLoading);
 
+  const plannerScope = usePlannerReadScope(tripId);
+  const overviewAvailable = Boolean(overviewQuery.data);
+  const checklistAvailable = Boolean(checklistQuery.data);
+  const packingAvailable = Boolean(packingQuery.data);
+  const readinessAvailable =
+    checklistAvailable &&
+    packingAvailable &&
+    Boolean(bookingsQuery.data) &&
+    typeof overviewQuery.data?.planningProgress?.overall === 'number';
+  const activeSectionUnavailable =
+    activeTab === 'Overview'
+      ? !overviewQuery.data
+      : activeTab === 'Itinerary'
+        ? !itineraryQuery.data
+        : activeTab === 'Bookings'
+          ? !bookingsQuery.data
+          : activeTab === 'Packing'
+            ? !packingQuery.data && !checklistQuery.data
+            : activeTab === 'Documents'
+              ? !documentsQuery.data
+              : activeTab === 'Contacts'
+                ? !contactsQuery.data
+                : false;
+
   const refetchOverview = overviewQuery.refetch;
   const refetchItinerary = itineraryQuery.refetch;
   const refetchBookings = bookingsQuery.refetch;
@@ -207,28 +240,26 @@ export function usePlannerWorkspace({
     refetchContacts,
   ]);
 
-  const budgetCurrency = plan?.budgetOverview?.currency;
-
-  const analysis = useQuery({
-    queryKey: [
+  const budgetCurrency = plannerCurrency({
+    currency: overviewQuery.data?.budgetOverview?.currency,
+  });
+  const analysis = usePlannerAuxQuery(
+    tripId,
+    [
       ...queryKeys.trips.detail(tripId),
       'plan',
       'budget-analysis',
       budgetCurrency,
     ],
-    enabled: Boolean(tripId && budgetCurrency),
-    queryFn: async () =>
-      readBudget(
-        (await tripsApi.getBudgetAnalysis(tripId)).data,
-        budgetCurrency!,
-      ),
-    retry: false,
-  });
+    () => tripsApi.getBudgetAnalysis(tripId),
+    data => readBudget(data, budgetCurrency!),
+    Boolean(budgetCurrency),
+  );
 
   const liveBudget =
     analysis.isError || analysis.isPlaceholderData ? undefined : analysis.data;
 
-  const { data: tripReminders = [], isLoading: isLoadingReminders } =
+  const { data: tripReminders, isLoading: isLoadingReminders } =
     useTripReminders(tripId);
 
   const {
@@ -343,8 +374,14 @@ export function usePlannerWorkspace({
     setEventModalState({ visible: false, dayIndex: 0, initialEvent: null });
     setWizardConfig(null);
     setPartnerBookingTarget(null);
+    setNotesText('');
+    setQrPassTarget(null);
+    setEditingContact(null);
+    setBookingChooserVisible(false);
+    setShowActivationModal(false);
+    setShowCompleteModal(false);
     attemptedEventWrites.current.clear();
-  }, [plannerEpoch, tripId]);
+  }, [plannerEpoch, tripId, plannerScope.scope?.revision, plannerScope.token]);
 
   const { data: partnerBusinessRaw } = useBusinessDetail(
     partnerBookingTarget?.businessId,
@@ -373,8 +410,35 @@ export function usePlannerWorkspace({
   }, [partnerBookingTarget, partnerBusinessRaw]);
 
   useEffect(() => {
-    if (plan?.notes !== undefined) setNotesText(plan.notes);
-  }, [plan?.notes]);
+    setNotesText(
+      typeof overviewQuery.data?.notes === 'string'
+        ? overviewQuery.data.notes
+        : '',
+    );
+  }, [overviewQuery.data?.notes, plannerEpoch, plannerScope.token]);
+  const notesEditable = Boolean(
+    overviewQuery.data &&
+    !overviewQuery.isOfflineCached &&
+    plannerScope.scope &&
+    plannerScope.token,
+  );
+  const saveCurrentNotes = () => {
+    const { scope, token } = plannerScope;
+    if (
+      !notesEditable ||
+      !scope ||
+      !token ||
+      notesText === overviewQuery.data?.notes
+    )
+      return;
+    try {
+      assertPlannerReadScope(scope, token);
+    } catch {
+      return;
+    }
+    if (scope.tripId !== currentTripRef.current) return;
+    updatePlan({ notes: notesText });
+  };
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -406,18 +470,14 @@ export function usePlannerWorkspace({
   const packProgress =
     packTotal > 0 ? Math.round((packDone / packTotal) * 100) : 0;
 
-  const budget = plan?.budgetOverview || {
-    total: 0,
-    spent: 0,
-    currency: 'INR',
-    flights: 0,
-    accommodation: 0,
-    transport: 0,
-    food: 0,
-    activities: 0,
-    shopping: 0,
-    miscellaneous: 0,
-  };
+  const rawBudget = overviewQuery.data?.budgetOverview;
+  const budget =
+    rawBudget &&
+    plannerCurrency({ currency: rawBudget.currency }) &&
+    typeof rawBudget.total === 'number' &&
+    Number.isFinite(rawBudget.total)
+      ? rawBudget
+      : null;
 
   const contacts = plan?.importantContacts || [];
 
@@ -1535,6 +1595,20 @@ export function usePlannerWorkspace({
 
       // ─── Budget ──────────────────────────────────────────────
       if (type === 'budget') {
+        if (
+          !budget ||
+          !plannerScope.scope ||
+          !plannerScope.token ||
+          overviewQuery.isOfflineCached
+        ) {
+          showToast.warning(
+            'Budget unavailable',
+            'Refresh the current verified trip budget before editing.',
+          );
+          return;
+        }
+        const reviewedScope = plannerScope.scope,
+          reviewedToken = plannerScope.token;
         setWizardConfig({
           title: 'Set Budget & Allocations',
           icon: 'banknote',
@@ -1597,10 +1671,19 @@ export function usePlannerWorkspace({
             },
           ],
           onSave: v => {
+            try {
+              assertPlannerReadScope(reviewedScope, reviewedToken);
+            } catch {
+              return;
+            }
+            if (reviewedScope.tripId !== currentTripRef.current) return;
             updateBudget({
               total: parseFloat(v.total) || 0,
-              spent: budget.spent || 0,
-              currency: budget.currency || 'INR',
+              ...(typeof budget.spent === 'number' &&
+              Number.isFinite(budget.spent)
+                ? { spent: budget.spent }
+                : {}),
+              currency: budget.currency,
               flights: parseFloat(v.flights) || 0,
               accommodation: parseFloat(v.accommodation) || 0,
               transport: parseFloat(v.transport) || 0,
@@ -1630,6 +1713,11 @@ export function usePlannerWorkspace({
       plan,
       budget,
       tripId,
+      plannerScope.scope?.owner,
+      plannerScope.scope?.epoch,
+      plannerScope.scope?.revision,
+      plannerScope.token,
+      overviewQuery.isOfflineCached,
       handleAddContact,
       handleUpdateContact,
       getContactFields,
@@ -1713,6 +1801,11 @@ export function usePlannerWorkspace({
   };
   return {
     plan,
+    overviewAvailable,
+    checklistAvailable,
+    packingAvailable,
+    readinessAvailable,
+    activeSectionUnavailable,
     theme,
     setShowActivationModal,
     setShowCompleteModal,
@@ -1730,9 +1823,11 @@ export function usePlannerWorkspace({
     createBudgetReminder,
     notesText,
     setNotesText,
-    updatePlan,
+    notesEditable,
+    saveCurrentNotes,
     isLoadingReminders,
-    tripReminders,
+    tripReminders: tripReminders ?? [],
+    remindersUnavailable: tripReminders === undefined,
     itinerary,
     generateItinerary,
     tripVendorBookings,

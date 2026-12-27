@@ -2,6 +2,25 @@ import { successfulPlannerResponse } from '../utils/plannerItineraryReview';
 // hooks/useTravelPlan.ts
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useSyncExternalStore } from 'react';
+import {
+  getSessionEpoch,
+  getSyncAccountId,
+  onSyncAccountChange,
+} from '../db/sessionEpoch';
+import {
+  getTripRevocationRevision,
+  onTripRevocation,
+} from '../db/tripRevocation';
+import {
+  plannerSectionScope,
+  plannerAccessToken,
+  onPlannerAccessChange,
+  getPlannerAccessRevision,
+  readScopedPlanner,
+  readScopedPlannerAux,
+  type PlannerReadScope,
+} from '../services/plannerReadPrivacy';
 import { tripsApi } from '../services/api/trips.api';
 import { queryKeys } from './queryKeys';
 import { ITravelPlan, IContact } from '../types/travelPlan.types';
@@ -10,70 +29,113 @@ import { ITravelPlan, IContact } from '../types/travelPlan.types';
 // PLAN & BUDGET HOOKS
 // ───────────────────────────────────────────────────────────────────────────
 
+export function usePlannerReadScope(tripId: string) {
+  const epoch = useSyncExternalStore(
+    onSyncAccountChange,
+    getSessionEpoch,
+    getSessionEpoch,
+  );
+  const revision = useSyncExternalStore(
+    onTripRevocation,
+    getTripRevocationRevision,
+    getTripRevocationRevision,
+  );
+  useSyncExternalStore(
+    onPlannerAccessChange,
+    getPlannerAccessRevision,
+    getPlannerAccessRevision,
+  );
+  const owner = getSyncAccountId();
+  const scope: PlannerReadScope | null =
+    owner && tripId ? { owner, epoch, tripId, revision } : null;
+  return { scope, token: scope ? plannerAccessToken(scope) : null };
+}
+export function usePlannerAuxQuery<T>(
+  tripId: string,
+  key: readonly unknown[],
+  read: () => Promise<unknown>,
+  parse: (data: unknown) => T,
+  enabled = true,
+) {
+  const { scope, token } = usePlannerReadScope(tripId);
+  const query = useQuery({
+    queryKey: [
+      ...key,
+      'planner-scope',
+      scope?.owner ?? null,
+      scope?.epoch ?? null,
+      scope?.revision ?? null,
+    ],
+    queryFn: () => {
+      if (!scope) throw new Error('Planner information unavailable.');
+      return readScopedPlannerAux(scope, read, parse);
+    },
+    enabled: Boolean(scope && enabled),
+    retry: false,
+  });
+  return {
+    ...query,
+    data:
+      scope && token && !query.isError && query.data?.token === token
+        ? query.data.data
+        : undefined,
+  };
+}
+const requirePlannerArray = (value: unknown): any[] => {
+  if (!Array.isArray(value))
+    throw new Error('Planner information unavailable.');
+  return value;
+};
+function useScopedTravelPlan(
+  tripId: string,
+  sections?: string,
+  enabled = true,
+  directSection?: string,
+) {
+  const { scope, token } = usePlannerReadScope(tripId);
+  const selection = plannerSectionScope(sections);
+  const query = useQuery({
+    queryKey: [
+      ...queryKeys.trips.detail(tripId),
+      'plan',
+      selection?.key ?? 'invalid',
+      directSection ? 'section' : 'query',
+      scope?.owner ?? null,
+      scope?.epoch ?? null,
+      scope?.revision ?? null,
+    ],
+    queryFn: async () => {
+      if (!scope || !selection)
+        throw new Error('Planner information unavailable.');
+      return readScopedPlanner(scope, selection, () =>
+        directSection
+          ? tripsApi.getTravelPlanSection(tripId, directSection)
+          : tripsApi.getTravelPlan(tripId, sections ? { sections } : undefined),
+      );
+    },
+    enabled: Boolean(scope && selection && enabled),
+    retry: false,
+  });
+  const verified =
+    scope && token && !query.isError && query.data?.token === token
+      ? query.data
+      : undefined;
+  return {
+    ...query,
+    data: verified?.data,
+    isOfflineCached: verified?.offline === true,
+  };
+}
 export function useTravelPlan(
   tripId: string,
   options?: { enabled?: boolean; sections?: string },
 ) {
-  const sections = options?.sections;
-  return useQuery({
-    queryKey: sections
-      ? [...queryKeys.trips.detail(tripId), 'plan', sections]
-      : [...queryKeys.trips.detail(tripId), 'plan'],
-    queryFn: async () => {
-      try {
-        const response = await tripsApi.getTravelPlan(
-          tripId,
-          sections ? { sections } : undefined,
-        );
-        const plan = response.data as unknown as ITravelPlan;
-        if (plan && !sections) {
-          const { getLocalDatabase } = require('../db');
-          await getLocalDatabase()
-            .setSyncMetadata(`plan_${tripId}`, JSON.stringify(plan))
-            .catch(() => {});
-        }
-        return plan;
-      } catch {
-        try {
-          const { getLocalDatabase } = require('../db');
-          const cached = await getLocalDatabase().getSyncMetadata(
-            `plan_${tripId}`,
-          );
-          if (cached) {
-            return JSON.parse(cached) as ITravelPlan;
-          }
-        } catch {}
-
-        return {
-          tripId,
-          budgetOverview: {
-            total: 0,
-            spent: 0,
-            currency: 'INR',
-            flights: 0,
-            accommodation: 0,
-            transport: 0,
-            food: 0,
-            activities: 0,
-            shopping: 0,
-            miscellaneous: 0,
-          },
-          checklist: [],
-          packingList: [],
-          flightDetails: [],
-          accommodationDetails: [],
-          transportDetails: [],
-          itinerary: [],
-          importantContacts: [],
-          documents: [],
-          notes: '',
-        } as unknown as ITravelPlan;
-      }
-    },
-    enabled: !!tripId && (options?.enabled ?? true),
-  });
+  return useScopedTravelPlan(
+    tripId,
+    options?.sections,
+    options?.enabled ?? true,
+  );
 }
-
 export function useTravelPlanOverview(
   tripId: string,
   options?: { enabled?: boolean },
@@ -83,20 +145,17 @@ export function useTravelPlanOverview(
     sections: 'overview,budget',
   });
 }
-
 export function useTravelPlanSection(
   tripId: string,
   section: string,
   options?: { enabled?: boolean },
 ) {
-  return useQuery({
-    queryKey: [...queryKeys.trips.detail(tripId), 'plan', 'section', section],
-    queryFn: async () => {
-      const response = await tripsApi.getTravelPlanSection(tripId, section);
-      return response.data as unknown as ITravelPlan;
-    },
-    enabled: !!tripId && !!section && (options?.enabled ?? true),
-  });
+  return useScopedTravelPlan(
+    tripId,
+    section,
+    options?.enabled ?? true,
+    section,
+  );
 }
 
 export function useUpdateTravelPlan(tripId: string) {
@@ -104,11 +163,10 @@ export function useUpdateTravelPlan(tripId: string) {
   return useMutation({
     mutationFn: (data: Partial<ITravelPlan>) =>
       tripsApi.updateTravelPlan(tripId, data),
-    onSuccess: response => {
-      queryClient.setQueryData(
-        [...queryKeys.trips.detail(tripId), 'plan'],
-        response.data,
-      );
+    onSuccess: () => {
+      queryClient.invalidateQueries({
+        queryKey: [...queryKeys.trips.detail(tripId), 'plan'],
+      });
     },
   });
 }
@@ -148,28 +206,6 @@ export function useToggleChecklistItem(tripId: string) {
   return useMutation({
     mutationFn: (itemId: string) =>
       tripsApi.toggleChecklistItem(tripId, itemId),
-    onMutate: async (itemId: string) => {
-      await queryClient.cancelQueries({ queryKey });
-      const previousPlan = queryClient.getQueryData<ITravelPlan>(queryKey);
-
-      if (previousPlan?.checklist) {
-        queryClient.setQueryData<ITravelPlan>(queryKey, {
-          ...previousPlan,
-          checklist: previousPlan.checklist.map((item: any) => {
-            const isMatch =
-              item._id === itemId || item.id === itemId || item.item === itemId;
-            return isMatch ? { ...item, checked: !item.checked } : item;
-          }),
-        });
-      }
-
-      return { previousPlan };
-    },
-    onError: (_err, _itemId, context) => {
-      if (context?.previousPlan) {
-        queryClient.setQueryData(queryKey, context.previousPlan);
-      }
-    },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey });
     },
@@ -432,40 +468,6 @@ export function useTogglePackingItem(tripId: string) {
       categoryId: string;
       itemId: string;
     }) => tripsApi.togglePackingItem(tripId, categoryId, itemId),
-    onMutate: async ({ categoryId, itemId }) => {
-      await queryClient.cancelQueries({ queryKey });
-      const previousPlan = queryClient.getQueryData<ITravelPlan>(queryKey);
-
-      if (previousPlan?.packingList) {
-        queryClient.setQueryData<ITravelPlan>(queryKey, {
-          ...previousPlan,
-          packingList: previousPlan.packingList.map((cat: any) => {
-            const isCatMatch =
-              cat._id === categoryId ||
-              cat.id === categoryId ||
-              cat.category === categoryId;
-            if (!isCatMatch) return cat;
-            return {
-              ...cat,
-              items: (cat.items || []).map((item: any) => {
-                const isItemMatch =
-                  item._id === itemId ||
-                  item.id === itemId ||
-                  item.name === itemId;
-                return isItemMatch ? { ...item, checked: !item.checked } : item;
-              }),
-            };
-          }),
-        });
-      }
-
-      return { previousPlan };
-    },
-    onError: (_err, _vars, context) => {
-      if (context?.previousPlan) {
-        queryClient.setQueryData(queryKey, context.previousPlan);
-      }
-    },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey });
     },
@@ -604,12 +606,8 @@ export function useActivateTrip(tripId: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: () => tripsApi.activateTravelPlan(tripId),
-    onSuccess: response => {
+    onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.trips.all });
-      queryClient.setQueryData(
-        queryKeys.trips.detail(tripId),
-        response.data?.trip,
-      );
     },
   });
 }
@@ -646,64 +644,69 @@ export function useUrgentChecklistItems(
   tripId: string,
   options?: { enabled?: boolean },
 ) {
-  return useQuery({
-    queryKey: [...queryKeys.trips.detail(tripId), 'urgentChecklist'],
-    queryFn: async () => {
-      const response = await tripsApi.getUrgentChecklistItems(tripId);
-      const raw = (response as any)?.data ?? response;
-      return Array.isArray(raw) ? raw : [];
-    },
-    enabled: !!tripId && (options?.enabled ?? true),
-  });
+  return usePlannerAuxQuery(
+    tripId,
+    [...queryKeys.trips.detail(tripId), 'urgentChecklist'],
+    () => tripsApi.getUrgentChecklistItems(tripId),
+    requirePlannerArray,
+    options?.enabled ?? true,
+  );
 }
-
 export function useUpcomingFlights(
   tripId: string,
   options?: { enabled?: boolean },
 ) {
-  return useQuery({
-    queryKey: [...queryKeys.trips.detail(tripId), 'upcomingFlights'],
-    queryFn: async () => {
-      const response = await tripsApi.getUpcomingFlights(tripId);
-      const raw = (response as any)?.data ?? response;
-      return Array.isArray(raw) ? raw : [];
-    },
-    enabled: !!tripId && (options?.enabled ?? true),
-  });
+  return usePlannerAuxQuery(
+    tripId,
+    [...queryKeys.trips.detail(tripId), 'upcomingFlights'],
+    () => tripsApi.getUpcomingFlights(tripId),
+    requirePlannerArray,
+    options?.enabled ?? true,
+  );
 }
-
 export function useExpiringDocuments(
   tripId: string,
   options?: { enabled?: boolean },
 ) {
-  return useQuery({
-    queryKey: [...queryKeys.trips.detail(tripId), 'expiringDocuments'],
-    queryFn: async () => {
-      const response = await tripsApi.getExpiringDocuments(tripId);
-      const raw = (response as any)?.data ?? response;
-      return Array.isArray(raw) ? raw : [];
-    },
-    enabled: !!tripId && (options?.enabled ?? true),
-  });
+  return usePlannerAuxQuery(
+    tripId,
+    [...queryKeys.trips.detail(tripId), 'expiringDocuments'],
+    () => tripsApi.getExpiringDocuments(tripId),
+    requirePlannerArray,
+    options?.enabled ?? true,
+  );
 }
-
 export function useValidateTripActivation(
   tripId: string,
   options?: { enabled?: boolean },
 ) {
-  return useQuery({
-    queryKey: [...queryKeys.trips.detail(tripId), 'validateActivation'],
-    queryFn: async () => {
-      const response = await tripsApi.validateTripActivation(tripId);
-      const raw = (response as any)?.data ?? response;
-      return (raw || { ready: true, issues: [], warnings: [] }) as {
-        ready: boolean;
-        issues: string[];
-        warnings: string[];
+  return usePlannerAuxQuery(
+    tripId,
+    [...queryKeys.trips.detail(tripId), 'validateActivation'],
+    () => tripsApi.validateTripActivation(tripId),
+    value => {
+      const row = value as {
+        ready?: unknown;
+        issues?: unknown;
+        warnings?: unknown;
+      } | null;
+      if (
+        !row ||
+        typeof row.ready !== 'boolean' ||
+        !Array.isArray(row.issues) ||
+        !Array.isArray(row.warnings) ||
+        !row.issues.every(v => typeof v === 'string') ||
+        !row.warnings.every(v => typeof v === 'string')
+      )
+        throw new Error('Trip activation review unavailable.');
+      return {
+        ready: row.ready,
+        issues: row.issues as string[],
+        warnings: row.warnings as string[],
       };
     },
-    enabled: (options?.enabled ?? true) && !!tripId,
-  });
+    options?.enabled ?? true,
+  );
 }
 
 export function useTripSummary(tripId: string) {

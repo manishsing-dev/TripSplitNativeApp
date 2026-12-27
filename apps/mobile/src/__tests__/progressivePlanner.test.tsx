@@ -5,6 +5,8 @@ import { createTestQueryClient } from '../../test-utils/queryClient';
 import { bindSyncAccount } from '../db/sessionEpoch';
 
 const mockGetTravelPlan = jest.fn();
+const mockPlanCache = new Map<string, string>();
+const mockMMKV = new Map<string, string>();
 const mockGetUrgentChecklistItems = jest.fn();
 const mockGetUpcomingFlights = jest.fn();
 const mockGetExpiringDocuments = jest.fn();
@@ -73,10 +75,19 @@ jest.mock('react-native-reanimated', () => ({
 jest.mock('../components/common/AppIcon', () => () => null);
 jest.mock('../components/common/GlobalLoader', () => () => null);
 jest.mock('../components/ui/EmptyState', () => ({ EmptyState: () => null }));
+jest.mock('../core/storage/MMKVStorage', () => ({
+  MMKVStorage: {
+    getString: (k: string) => mockMMKV.get(k),
+    setItem: (k: string, v: string) => mockMMKV.set(k, v),
+  },
+}));
 jest.mock('../db', () => ({
   getLocalDatabase: () => ({
-    getSyncMetadata: jest.fn(async () => null),
-    setSyncMetadata: jest.fn(async () => undefined),
+    getCanonicalTripId: async () => null,
+    getSyncMetadata: async (k: string) => mockPlanCache.get(k) ?? null,
+    setSyncMetadata: async (k: string, v: string) => {
+      mockPlanCache.set(k, v);
+    },
   }),
 }));
 
@@ -93,25 +104,43 @@ function makeWrapper() {
 
 describe('IMP-11: progressive planner section fetching', () => {
   beforeEach(() => {
+    bindSyncAccount('progressive-fixture', true);
     jest.clearAllMocks();
+    mockPlanCache.clear();
     mockGetTravelPlan.mockImplementation(
       async (_tripId: string, params?: { sections?: string }) => {
         const s = params?.sections ?? '';
         if (s === 'overview,budget') {
           return {
+            status: 'success',
             data: {
+              _id: 'plan-fixture',
+              id: 'plan-fixture',
               tripId: 'trip-1',
+              travelGoals: [],
               notes: 'Bring jacket',
               budgetOverview: { currency: 'INR', total: 1000, spent: 200 },
             },
           };
         }
         if (s === 'itinerary') {
-          return { data: { itinerary: [{ id: 'day-1', day: 'Day 1' }] } };
+          return {
+            status: 'success',
+            data: {
+              _id: 'plan-fixture',
+              id: 'plan-fixture',
+              tripId: 'trip-1',
+              itinerary: [{ id: 'day-1', day: 'Day 1' }],
+            },
+          };
         }
         if (s === 'flights,accommodations,transport') {
           return {
+            status: 'success',
             data: {
+              _id: 'plan-fixture',
+              id: 'plan-fixture',
+              tripId: 'trip-1',
               flightDetails: [{ id: 'fl-1' }],
               accommodationDetails: [],
               transportDetails: [],
@@ -119,20 +148,46 @@ describe('IMP-11: progressive planner section fetching', () => {
           };
         }
         if (s === 'checklist') {
-          return { data: { checklist: [{ id: 'chk-1', title: 'Visa' }] } };
+          return {
+            status: 'success',
+            data: {
+              _id: 'plan-fixture',
+              id: 'plan-fixture',
+              tripId: 'trip-1',
+              checklist: [{ id: 'chk-1', title: 'Visa' }],
+            },
+          };
         }
         if (s === 'documents') {
-          return { data: { documents: [{ id: 'doc-1', name: 'Passport' }] } };
+          return {
+            status: 'success',
+            data: {
+              _id: 'plan-fixture',
+              id: 'plan-fixture',
+              tripId: 'trip-1',
+              documents: [{ id: 'doc-1', name: 'Passport' }],
+            },
+          };
         }
         return { data: {} };
       },
     );
-    mockGetUrgentChecklistItems.mockResolvedValue({ data: [{ id: 'u-1' }] });
-    mockGetUpcomingFlights.mockResolvedValue({ data: [{ id: 'f-1' }] });
-    mockGetExpiringDocuments.mockResolvedValue({ data: [{ id: 'd-1' }] });
+    mockGetUrgentChecklistItems.mockResolvedValue({
+      status: 'success',
+      data: [{ id: 'u-1' }],
+    });
+    mockGetUpcomingFlights.mockResolvedValue({
+      status: 'success',
+      data: [{ id: 'f-1' }],
+    });
+    mockGetExpiringDocuments.mockResolvedValue({
+      status: 'success',
+      data: [{ id: 'd-1' }],
+    });
     mockGetBudgetAnalysis.mockResolvedValue({ data: null });
   });
 
+  afterEach(() => bindSyncAccount(null));
   it('fetches only overview,budget and active tab sections on mount and gates summary queries by tab', async () => {
     const { client, wrapper } = makeWrapper();
     const { result } = renderHook(
@@ -223,7 +278,12 @@ it('manual itinerary model uses one reviewed UUID for exact uncertain retry, sta
   };
   const plan = () => ({
     status: 'success',
-    data: { tripId: 'trip-1', itinerary: [currentDay] },
+    data: {
+      _id: 'plan-fixture',
+      id: 'plan-fixture',
+      tripId: 'trip-1',
+      itinerary: [currentDay],
+    },
   });
   mockGetTravelPlan.mockImplementation(
     async (_id: string, opts?: { sections?: string }) =>
@@ -231,7 +291,14 @@ it('manual itinerary model uses one reviewed UUID for exact uncertain retry, sta
         ? plan()
         : {
             status: 'success',
-            data: { tripId: 'trip-1', budgetOverview: { currency: 'INR' } },
+            data: {
+              _id: 'plan-fixture',
+              id: 'plan-fixture',
+              tripId: 'trip-1',
+              notes: '',
+              travelGoals: [],
+              budgetOverview: { currency: 'INR', total: 1000 },
+            },
           },
   );
   mockUpdateItinerary

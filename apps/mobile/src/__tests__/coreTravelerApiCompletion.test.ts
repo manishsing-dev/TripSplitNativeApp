@@ -1,4 +1,14 @@
 import React from 'react';
+const mockPlannerTokens = new Map<string, string>();
+jest.mock('../core/storage/MMKVStorage', () => ({
+  MMKVStorage: {
+    getString: (k: string) => mockPlannerTokens.get(k),
+    setItem: (k: string, v: string) => mockPlannerTokens.set(k, v),
+    getObject: jest.fn(),
+    setObject: jest.fn(),
+    deleteItem: jest.fn(),
+  },
+}));
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createTestQueryClient } from '../../test-utils/queryClient';
 import { renderHook, waitFor, act } from '@testing-library/react-native';
@@ -230,6 +240,10 @@ describe('Core Traveler Remaining API Contracts & Hooks', () => {
     });
 
     it('hydrates planner query hooks and exposes addDocument/verifyDocument/completeTrip', async () => {
+      bindSyncAccount('planner-aux-fixture', true);
+      jest
+        .spyOn(require('../db'), 'getLocalDatabase')
+        .mockReturnValue({ getCanonicalTripId: async () => null });
       jest.spyOn(tripsApi, 'getUrgentChecklistItems').mockResolvedValue({
         status: 'success',
         data: [{ _id: 'c1', item: 'Print boarding pass' }],
@@ -280,6 +294,7 @@ describe('Core Traveler Remaining API Contracts & Hooks', () => {
       expect(typeof mutations.current.addDocument).toBe('function');
       expect(typeof mutations.current.verifyDocument).toBe('function');
       expect(typeof mutations.current.completeTrip).toBe('function');
+      bindSyncAccount(null);
     });
   });
 

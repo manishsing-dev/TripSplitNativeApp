@@ -22,6 +22,7 @@ import { BookingRequestModal } from '../local/BookingRequestModal';
 import { haptics } from '../../utils/haptics';
 import AppIcon from '../common/AppIcon';
 import { Card } from '../ui';
+import { EmptyState } from '../ui/EmptyState';
 import { BOOKING_CHOOSER_OPTIONS } from './planner/sections/PlannerControls';
 import { layoutStyles } from './planner/sections/plannerStyles';
 import {
@@ -45,6 +46,9 @@ export default function PlannerTab(props: PlannerTabProps) {
     isDesktop,
     theme,
     plan,
+    overviewAvailable,
+    readinessAvailable,
+    activeSectionUnavailable,
     bookingsCount,
     packProgress,
     checkDone,
@@ -54,7 +58,8 @@ export default function PlannerTab(props: PlannerTabProps) {
     openWizard,
     notesText,
     setNotesText,
-    updatePlan,
+    notesEditable,
+    saveCurrentNotes,
     trip,
     tabsWithBadges,
     setActiveTab,
@@ -89,6 +94,16 @@ export default function PlannerTab(props: PlannerTabProps) {
   } = model;
   // Active Tab Switcher
   const renderActiveTabContent = () => {
+    if (activeSectionUnavailable)
+      return (
+        <EmptyState
+          icon="alert-circle"
+          title="Section unavailable"
+          description="Refresh this trip to verify current information."
+          actionLabel="Try Again"
+          onAction={onRefresh}
+        />
+      );
     switch (activeTab) {
       case 'Overview':
         return <PlannerOverview {...model} />;
@@ -118,95 +133,105 @@ export default function PlannerTab(props: PlannerTabProps) {
       </View>
 
       {/* Right Context Sidebar (Overview / Quick Glance) */}
-      {shouldShowDesktopSidebar && activeTab !== 'Overview' && (
-        <View style={layoutStyles(theme).desktopSideCol}>
-          {/* Readiness Mini Card */}
-          <PlannerProgressCard
-            planningProgress={plan.planningProgress?.overall || 0}
-            bookingsCount={bookingsCount}
-            bookingsTotal={4}
-            packingProgress={packProgress}
-            tasksCompleted={checkDone}
-            tasksTotal={checkItems.length}
-          />
+      {shouldShowDesktopSidebar &&
+        activeTab !== 'Overview' &&
+        overviewAvailable &&
+        budget && (
+          <View style={layoutStyles(theme).desktopSideCol}>
+            {/* Readiness Mini Card */}
+            {readinessAvailable && (
+              <PlannerProgressCard
+                planningProgress={plan.planningProgress?.overall || 0}
+                bookingsCount={bookingsCount}
+                bookingsTotal={4}
+                packingProgress={packProgress}
+                tasksCompleted={checkDone}
+                tasksTotal={checkItems.length}
+              />
+            )}
 
-          {/* Quick Budget Tile */}
-          <BudgetSummaryCard
-            total={liveBudget?.totalBudget ?? budget.total}
-            spent={liveBudget?.totalSpent ?? null}
-            currency={budget.currency}
-            onEdit={() => openWizard('budget')}
-            onSetReminder={() => {}}
-            breakdown={[
-              {
-                label: 'Flights',
-                value: budget.flights,
-                icon: 'send',
-                color: theme.colors.info,
-              },
-              {
-                label: 'Hotels',
-                value: budget.accommodation,
-                icon: 'hotel',
-                color: theme.colors.warning,
-              },
-              {
-                label: 'Transport',
-                value: budget.transport,
-                icon: 'truck',
-                color: theme.colors.success,
-              },
-            ]}
-          />
-
-          {/* Quick Notepad Widget */}
-          <View
-            style={[
-              layoutStyles(theme).notepadCard,
-              {
-                backgroundColor: theme.colors.surface,
-                borderColor: theme.isDark
-                  ? 'rgba(255, 255, 255, 0.08)'
-                  : 'rgba(0, 0, 0, 0.06)',
-              },
-            ]}
-          >
-            <View
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 6,
-                marginBottom: 6,
-              }}
-            >
-              <AppIcon name="file-text" size={12} color={theme.colors.accent} />
-              <Text
-                style={[
-                  layoutStyles(theme).sideNotepadTitle,
-                  { color: theme.colors.textPrimary },
-                ]}
-              >
-                Quick Notes
-              </Text>
-            </View>
-            <TextInput
-              style={[
-                layoutStyles(theme).sideNotesInput,
+            {/* Quick Budget Tile */}
+            <BudgetSummaryCard
+              total={liveBudget?.totalBudget ?? budget.total}
+              spent={liveBudget?.totalSpent ?? null}
+              currency={budget.currency}
+              onEdit={() => openWizard('budget')}
+              onSetReminder={() => {}}
+              breakdown={[
                 {
-                  color: theme.colors.textPrimary,
-                  fontFamily: theme.typography.fontFamily.sans,
+                  label: 'Flights',
+                  value: budget.flights,
+                  icon: 'send',
+                  color: theme.colors.info,
+                },
+                {
+                  label: 'Hotels',
+                  value: budget.accommodation,
+                  icon: 'hotel',
+                  color: theme.colors.warning,
+                },
+                {
+                  label: 'Transport',
+                  value: budget.transport,
+                  icon: 'truck',
+                  color: theme.colors.success,
                 },
               ]}
-              multiline
-              placeholder="Jot down notes..."
-              placeholderTextColor={theme.colors.textTertiary}
-              value={notesText}
-              onChangeText={setNotesText}
-              onBlur={() => updatePlan({ notes: notesText })}
             />
+
+            {/* Quick Notepad Widget */}
+            <View
+              style={[
+                layoutStyles(theme).notepadCard,
+                {
+                  backgroundColor: theme.colors.surface,
+                  borderColor: theme.isDark
+                    ? 'rgba(255, 255, 255, 0.08)'
+                    : 'rgba(0, 0, 0, 0.06)',
+                },
+              ]}
+            >
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 6,
+                  marginBottom: 6,
+                }}
+              >
+                <AppIcon
+                  name="file-text"
+                  size={12}
+                  color={theme.colors.accent}
+                />
+                <Text
+                  style={[
+                    layoutStyles(theme).sideNotepadTitle,
+                    { color: theme.colors.textPrimary },
+                  ]}
+                >
+                  Quick Notes
+                </Text>
+              </View>
+              <TextInput
+                style={[
+                  layoutStyles(theme).sideNotesInput,
+                  {
+                    color: theme.colors.textPrimary,
+                    fontFamily: theme.typography.fontFamily.sans,
+                  },
+                ]}
+                multiline
+                placeholder="Jot down notes..."
+                placeholderTextColor={theme.colors.textTertiary}
+                value={notesText}
+                onChangeText={setNotesText}
+                editable={notesEditable}
+                onBlur={saveCurrentNotes}
+              />
+            </View>
           </View>
-        </View>
-      )}
+        )}
     </View>
   );
 
@@ -217,7 +242,7 @@ export default function PlannerTab(props: PlannerTabProps) {
 
   return (
     <View style={layoutStyles(theme).root}>
-      {showHero && trip && (
+      {showHero && trip && overviewAvailable && (
         <TripHero
           plan={plan}
           coverImage={trip.coverImage}
@@ -469,6 +494,9 @@ export default function PlannerTab(props: PlannerTabProps) {
         title="Activate Your Trip"
         description={[
           'This will transition your itinerary into active mode and unlock real-time trip alerts.',
+          ...(!activationValidation
+            ? ['\nActivation review unavailable. Refresh before continuing.']
+            : []),
           ...(activationValidation?.issues?.length
             ? [`\nBlockers:\n• ${activationValidation.issues.join('\n• ')}`]
             : []),
@@ -482,7 +510,9 @@ export default function PlannerTab(props: PlannerTabProps) {
         primaryAction={{
           label: 'Activate Now',
           variant: 'primary',
+          disabled: activationValidation?.ready !== true,
           onPress: () => {
+            if (activationValidation?.ready !== true) return;
             haptics.medium();
             activateTrip();
             setShowActivationModal(false);

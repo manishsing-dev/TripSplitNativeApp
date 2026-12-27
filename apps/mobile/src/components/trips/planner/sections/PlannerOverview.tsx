@@ -13,6 +13,7 @@ import { type PlannerWorkspace } from './usePlannerWorkspace';
 
 export const PlannerOverview = ({
   plan,
+  readinessAvailable,
   theme,
   setShowActivationModal,
   setShowCompleteModal,
@@ -30,12 +31,15 @@ export const PlannerOverview = ({
   createBudgetReminder,
   notesText,
   setNotesText,
-  updatePlan,
+  saveCurrentNotes,
+  notesEditable,
   isLoadingReminders,
+  remindersUnavailable,
   tripReminders,
 }: Pick<
   PlannerWorkspace,
   | 'plan'
+  | 'readinessAvailable'
   | 'theme'
   | 'setShowActivationModal'
   | 'setShowCompleteModal'
@@ -53,8 +57,10 @@ export const PlannerOverview = ({
   | 'createBudgetReminder'
   | 'notesText'
   | 'setNotesText'
-  | 'updatePlan'
+  | 'saveCurrentNotes'
+  | 'notesEditable'
   | 'isLoadingReminders'
+  | 'remindersUnavailable'
   | 'tripReminders'
 >) => (
   <Animated.View entering={FadeIn} style={{ gap: 16 }}>
@@ -243,70 +249,84 @@ export const PlannerOverview = ({
     )}
 
     {/* KPI Progress Strip */}
-    <PlannerProgressCard
-      planningProgress={plan.planningProgress?.overall || 0}
-      bookingsCount={bookingsCount}
-      bookingsTotal={4}
-      packingProgress={packProgress}
-      tasksCompleted={checkDone}
-      tasksTotal={checkItems.length}
-    />
+    {readinessAvailable ? (
+      <PlannerProgressCard
+        planningProgress={plan.planningProgress?.overall || 0}
+        bookingsCount={bookingsCount}
+        bookingsTotal={4}
+        packingProgress={packProgress}
+        tasksCompleted={checkDone}
+        tasksTotal={checkItems.length}
+      />
+    ) : (
+      <Text style={{ color: theme.colors.textSecondary }}>
+        Readiness unavailable
+      </Text>
+    )}
 
     {/* Budget Card */}
-    <BudgetSummaryCard
-      total={liveBudget?.totalBudget ?? budget.total}
-      spent={liveBudget?.totalSpent ?? null}
-      currency={budget.currency}
-      onEdit={() => openWizard('budget')}
-      onSetReminder={() => {
-        createBudgetReminder(
-          { category: 'Overall', spentPercent: 80, month: new Date() },
+    {budget ? (
+      <BudgetSummaryCard
+        total={liveBudget?.totalBudget ?? budget.total}
+        spent={liveBudget?.totalSpent ?? null}
+        currency={budget.currency}
+        onEdit={() => openWizard('budget')}
+        onSetReminder={() => {
+          createBudgetReminder(
+            { category: 'Overall', spentPercent: 80, month: new Date() },
+            {
+              onSuccess: () => appAlert('Success', 'Budget reminder active'),
+              onError: (err: any) =>
+                appAlert('Error', err.message || 'Failed to set reminder'),
+            },
+          );
+        }}
+        breakdown={[
           {
-            onSuccess: () => appAlert('Success', 'Budget reminder active'),
-            onError: (err: any) =>
-              appAlert('Error', err.message || 'Failed to set reminder'),
+            label: 'Flights',
+            value: budget.flights,
+            icon: 'send',
+            color: theme.colors.info,
           },
-        );
-      }}
-      breakdown={[
-        {
-          label: 'Flights',
-          value: budget.flights,
-          icon: 'send',
-          color: theme.colors.info,
-        },
-        {
-          label: 'Hotels',
-          value: budget.accommodation,
-          icon: 'hotel',
-          color: theme.colors.warning,
-        },
-        {
-          label: 'Transport',
-          value: budget.transport,
-          icon: 'truck',
-          color: theme.colors.success,
-        },
-        {
-          label: 'Food',
-          value: budget.food,
-          icon: 'utensils',
-          color: theme.colors.warning,
-        },
-        {
-          label: 'Activities',
-          value: budget.activities,
-          icon: 'zap',
-          color: theme.colors.accent,
-        },
-        {
-          label: 'Shopping',
-          value: budget.shopping,
-          icon: 'shopping-bag',
-          color: theme.colors.danger,
-        },
-      ]}
-    />
+          {
+            label: 'Hotels',
+            value: budget.accommodation,
+            icon: 'hotel',
+            color: theme.colors.warning,
+          },
+          {
+            label: 'Transport',
+            value: budget.transport,
+            icon: 'truck',
+            color: theme.colors.success,
+          },
+          {
+            label: 'Food',
+            value: budget.food,
+            icon: 'utensils',
+            color: theme.colors.warning,
+          },
+          {
+            label: 'Activities',
+            value: budget.activities,
+            icon: 'zap',
+            color: theme.colors.accent,
+          },
+          {
+            label: 'Shopping',
+            value: budget.shopping,
+            icon: 'shopping-bag',
+            color: theme.colors.danger,
+          },
+        ]}
+      />
+    ) : (
+      <Card>
+        <Text style={{ color: theme.colors.textSecondary }}>
+          Budget unavailable. Refresh the trip to review it.
+        </Text>
+      </Card>
+    )}
 
     {/* Quick Scratchpad Notes */}
     <View style={{ gap: 10 }}>
@@ -339,7 +359,8 @@ export const PlannerOverview = ({
           placeholderTextColor={theme.colors.textTertiary}
           value={notesText}
           onChangeText={setNotesText}
-          onBlur={() => updatePlan({ notes: notesText })}
+          editable={notesEditable}
+          onBlur={saveCurrentNotes}
         />
         <View style={layoutStyles(theme).notesFooter}>
           <Text
@@ -367,6 +388,10 @@ export const PlannerOverview = ({
           size="small"
           color={theme.colors.warning}
         />
+      ) : remindersUnavailable ? (
+        <Text style={{ color: theme.colors.textSecondary }}>
+          Trip reminders unavailable.
+        </Text>
       ) : tripReminders.length === 0 ? (
         <View
           style={[
