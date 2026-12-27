@@ -10,12 +10,16 @@ import { useTheme } from '../../../../../providers/ThemeProvider';
 import { BottomSheet } from '../../../../../components/ui/BottomSheet';
 import { Typography } from '../../../../../components/ui/Typography';
 import { Button } from '../../../../../components/ui/Button';
-import { ServiceFacilityForm } from '../../../../../components/vendor/ServiceFacilityForm';
-import { MasterUnitDropdown } from '../../../../../components/vendor/MasterUnitDropdown';
+import { VendorServicePhotoField } from '../../../../../components/vendor/VendorServicePhotoField';
+import { VendorInventoryFields } from '../../../../../components/vendor/VendorInventoryFields';
+import { VendorCatalogPicker } from '../../../../../components/vendor/VendorCatalogPicker';
 import { LiveListingPreviewBanner } from '../../../../../components/vendor/LiveListingPreviewBanner';
 import { DynamicSchemaForm } from '../../../../../components/local';
-import { useServiceBlueprint } from '../../../../../hooks/useLocal';
-import { getServiceTypeOptionsForCategory } from '../../../../../constants/serviceCatalog';
+import { useVendorServiceCatalog } from '../../../../../hooks/useVendorServiceCatalog';
+import {
+  vendorCatalogSelection,
+  explicitInventory,
+} from '../../../../../utils/vendorServiceCatalog';
 import type { ServiceStatus } from '../../../../../types/local.types';
 
 export interface ServiceFormModalProps {
@@ -67,19 +71,28 @@ export const ServiceFormModal: React.FC<ServiceFormModalProps> = ({
   setServiceDescription,
   serviceAttributes,
   setServiceAttributes,
-  serviceStatus = 'published',
+  serviceStatus = 'draft',
   setServiceStatus,
   businessMedia = [],
   onSubmit,
   loading,
 }) => {
   const theme = useTheme();
-  const mappedServiceTypes = getServiceTypeOptionsForCategory(businessCategory);
-  const blueprintSlug =
-    serviceType === 'room' ? 'hotel' : serviceType || 'hotel';
-  const { data: blueprint } = useServiceBlueprint(
-    visible ? blueprintSlug : undefined,
+  const catalog = useVendorServiceCatalog(
+    businessCategory,
+    serviceType,
+    visible,
   );
+  const catalogue = catalog.isError || catalog.isFetching ? null : catalog.data;
+  const selection = vendorCatalogSelection(catalogue, serviceType, serviceUnit);
+  const blueprint = selection.validType
+    ? catalogue?.selectedService?.blueprint
+    : null;
+  const canSave =
+    selection.validType &&
+    selection.validUnit &&
+    explicitInventory(serviceAttributes) !== null &&
+    (serviceStatus !== 'published' || selection.mayRequestPublication);
 
   return (
     <BottomSheet
@@ -128,66 +141,66 @@ export const ServiceFormModal: React.FC<ServiceFormModalProps> = ({
         >
           SERVICE CATEGORY
         </Typography>
-        <View style={styles.chipGrid}>
-          {mappedServiceTypes.map(type => {
-            const isSelected = serviceType === type.value;
-            return (
-              <TouchableOpacity
-                key={type.value}
-                onPress={() => {
-                  setServiceType(type.value);
-                  if (
-                    !serviceUnit ||
-                    serviceUnit === 'per night' ||
-                    serviceUnit === 'per person'
-                  ) {
-                    setServiceUnit(type.defaultUnit);
-                  }
-                }}
-                style={[
-                  styles.modalChip,
-                  {
-                    backgroundColor: isSelected
-                      ? theme.colors.primary
-                      : theme.colors.surface,
-                    borderColor: isSelected
-                      ? theme.colors.primary
-                      : theme.colors.borderLight,
-                  },
-                ]}
-              >
-                <Typography
-                  variant="caption"
-                  weight={isSelected ? 'bold' : 'normal'}
-                  style={{
-                    color: isSelected
-                      ? theme.colors.textInverse
-                      : theme.colors.textSecondary,
-                  }}
-                >
-                  {type.label}
-                </Typography>
-              </TouchableOpacity>
-            );
-          })}
-        </View>
+        {catalog.isFetching ? (
+          <Typography variant="caption">
+            Checking regional master data…
+          </Typography>
+        ) : null}
+        {catalog.isError ? (
+          <Button
+            title="Retry service catalog"
+            variant="secondary"
+            onPress={() => void catalog.refetch()}
+          />
+        ) : null}
+        {isEdit ? (
+          <Typography variant="body">
+            {catalogue?.serviceTypes.find(row => row.slug === serviceType)
+              ?.label ||
+              serviceType ||
+              'Unassigned'}{' '}
+            · existing type
+          </Typography>
+        ) : (
+          <VendorCatalogPicker
+            label="Service category"
+            options={catalogue?.serviceTypes ?? []}
+            value={serviceType}
+            onChange={next => {
+              if (next === serviceType) return;
+              setServiceType(next);
+              setServiceUnit('');
+              setServiceAttributes({});
+            }}
+          />
+        )}
+        {catalogue?.selectedService?.capabilities?.isQuoteOnly ? (
+          <Typography variant="caption">
+            Quote-first · travelers request a quote. No online payment.
+          </Typography>
+        ) : null}
 
-        {/* Category-Specific Facilities & Configuration (Rooms, Dining, Rentals, Tours) */}
-        <ServiceFacilityForm
-          serviceType={serviceType}
-          businessCategory={businessCategory}
-          attributes={serviceAttributes}
-          onChangeAttributes={setServiceAttributes}
-          onSelectPresetName={(suggested: string) => {
-            if (!serviceName.trim()) setServiceName(suggested);
-          }}
-          businessMedia={businessMedia}
+        <VendorServicePhotoField
+          key={serviceType}
+          value={serviceAttributes.imageUrl}
+          onChange={url =>
+            setServiceAttributes({ ...serviceAttributes, imageUrl: url })
+          }
+          disabled={loading}
         />
-
+        <VendorInventoryFields
+          capabilities={
+            selection.validType
+              ? catalogue?.selectedService?.capabilities
+              : null
+          }
+          values={serviceAttributes}
+          onChange={setServiceAttributes}
+        />
         {blueprint?.vendorFormSchema?.fields?.length ? (
           <View style={{ marginTop: 14 }}>
             <DynamicSchemaForm
-              title="Universal Category Fields"
+              title="Service details"
               schema={blueprint.vendorFormSchema}
               values={serviceAttributes}
               onChange={setServiceAttributes}
@@ -262,12 +275,11 @@ export const ServiceFormModal: React.FC<ServiceFormModalProps> = ({
             >
               UNIT *
             </Typography>
-            <MasterUnitDropdown
+            <VendorCatalogPicker
+              label="Pricing unit"
+              options={catalogue?.priceUnits ?? []}
               value={serviceUnit}
               onChange={setServiceUnit}
-              serviceType={serviceType}
-              businessCategory={businessCategory}
-              inline
             />
           </View>
         </View>
@@ -302,7 +314,7 @@ export const ServiceFormModal: React.FC<ServiceFormModalProps> = ({
         />
 
         {/* Visibility Status Selector (Published | Draft | Paused) */}
-        {setServiceStatus && (
+        {isEdit && setServiceStatus && (
           <>
             <Typography
               variant="caption"
@@ -317,7 +329,7 @@ export const ServiceFormModal: React.FC<ServiceFormModalProps> = ({
             <View style={styles.chipGrid}>
               {(
                 [
-                  { key: 'published', label: 'Published (Live)' },
+                  { key: 'published', label: 'Request publication' },
                   { key: 'draft', label: 'Draft (Hidden)' },
                   { key: 'paused', label: 'Paused' },
                 ] as const
@@ -327,6 +339,10 @@ export const ServiceFormModal: React.FC<ServiceFormModalProps> = ({
                   <TouchableOpacity
                     key={opt.key}
                     onPress={() => setServiceStatus(opt.key)}
+                    disabled={
+                      opt.key === 'published' &&
+                      !selection.mayRequestPublication
+                    }
                     style={[
                       styles.modalChip,
                       {
@@ -401,12 +417,13 @@ export const ServiceFormModal: React.FC<ServiceFormModalProps> = ({
                   : 'Adding...'
                 : isEdit
                   ? 'Save Changes'
-                  : 'Create Service'
+                  : 'Save Private Service'
             }
             variant="primary"
             size="md"
             onPress={onSubmit}
             loading={loading}
+            disabled={!canSave || loading}
             style={{ flex: 1 }}
           />
         </View>

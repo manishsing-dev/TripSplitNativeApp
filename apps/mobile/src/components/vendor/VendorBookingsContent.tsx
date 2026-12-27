@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback } from 'react';
+import React, { useState, useMemo, useCallback, useRef } from 'react';
 import {
   View,
   StyleSheet,
@@ -33,7 +33,7 @@ import { normalizeApiError } from '../../utils/error';
 import { appLogger } from '../../services/logger/appLogger';
 import { haptics } from '../../utils/haptics';
 import { showToast } from '../../utils/toast';
-import { localNotificationService } from '../../services/notifications/localNotificationService';
+import { getSessionEpoch, getSyncAccountId } from '../../db/sessionEpoch';
 
 export interface VendorBookingsContentProps {
   embedded?: boolean;
@@ -72,6 +72,7 @@ export function VendorBookingsContent({
   }, [rawBookings, businessId]);
 
   const updateStatusMutation = useUpdateBookingRequestStatus();
+  const statusInFlight = useRef(false);
 
   const handleStatusTransition = useCallback(
     async (
@@ -79,73 +80,46 @@ export function VendorBookingsContent({
       targetStatus: VendorSheetAction,
       reason?: string,
     ) => {
-      const bookingId = booking.id || (booking as any)._id;
-      if (!bookingId) return;
-
+      const bookingId = booking.id;
+      const epoch = getSessionEpoch();
+      if (!bookingId || !getSyncAccountId() || statusInFlight.current) return;
+      const targetId =
+        targetStatus === 'COMPLETED' ? booking.reservation?.id : bookingId;
+      if (!targetId) {
+        appAlert(
+          'Reservation unavailable',
+          'Open the confirmed reservation before completing it.',
+        );
+        return;
+      }
+      statusInFlight.current = true;
       haptics.medium();
       try {
-        await updateStatusMutation.mutateAsync({
-          requestId: bookingId,
+        const response = await updateStatusMutation.mutateAsync({
+          requestId: targetId,
           status: targetStatus,
           rejectionReason: reason,
         });
-
-        haptics.success();
-        appLogger.info(
-          'VENDOR',
-          `Updated booking ${bookingId} -> ${targetStatus}`,
-          {
-            businessId: booking.businessId,
-          },
-        );
-
-        const bizName =
-          booking.businessName ||
-          booking.business?.businessName ||
-          booking.business?.name ||
-          'Your Business';
-        const ref = booking.bookingReference || `BK-${bookingId.slice(-4)}`;
-
-        if (targetStatus === 'ACCEPTED' || targetStatus === 'CONFIRMED') {
-          showToast.success(
-            targetStatus === 'CONFIRMED'
-              ? 'Reservation confirmed!'
-              : 'Booking request accepted!',
+        if (epoch !== getSessionEpoch()) return;
+        if (
+          response.data?.businessId !==
+          (booking.businessId || booking.business?.id)
+        ) {
+          appAlert(
+            'Review booking',
+            'The returned listing does not match. Refresh before taking another action.',
           );
-          localNotificationService.notifyBookingApproved(
-            bizName,
-            ref,
-            bookingId,
-          );
-        } else if (targetStatus === 'DECLINED') {
-          showToast.info('Booking request declined');
-          localNotificationService.notifyBookingDeclined(
-            bizName,
-            ref,
-            bookingId,
-            reason,
-          );
-        } else if (targetStatus === 'CANCELLED') {
-          showToast.info('Reservation cancelled');
-          localNotificationService.notifyBookingCancelled(
-            bizName,
-            ref,
-            bookingId,
-            reason,
-          );
-        } else if (targetStatus === 'COMPLETED') {
-          showToast.success('Marked as completed!');
-          localNotificationService.notifyBookingCompleted(
-            bizName,
-            ref,
-            bookingId,
-          );
+          void refetch();
+          return;
         }
-
+        haptics.success();
+        showToast.success('Booking status updated from server confirmation.');
         setSelectedBooking(null);
         setRejectTargetBooking(null);
         refetch();
       } catch (err: any) {
+        if (epoch !== getSessionEpoch()) return;
+        void refetch();
         const normalized = normalizeApiError(err);
         appLogger.warn(
           'VENDOR',
@@ -163,6 +137,8 @@ export function VendorBookingsContent({
             normalized.message || 'Could not update booking status',
           );
         }
+      } finally {
+        statusInFlight.current = false;
       }
     },
     [updateStatusMutation, refetch],
@@ -170,13 +146,11 @@ export function VendorBookingsContent({
 
   const handleSheetAction = useCallback(
     async (bookingId: string, status: VendorSheetAction, reason?: string) => {
-      const target =
-        allBookings.find(b => (b.id || (b as any)._id) === bookingId) ||
-        selectedBooking;
+      const target = allBookings.find(b => b.id === bookingId);
       if (!target) return;
       await handleStatusTransition(target, status, reason);
     },
-    [allBookings, selectedBooking, handleStatusTransition],
+    [allBookings, handleStatusTransition],
   );
 
   const counts = useMemo(

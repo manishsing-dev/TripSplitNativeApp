@@ -285,16 +285,17 @@ describe('Phase 1 Zod validation schemas', () => {
     expect(updatePartial.success).toBe(true);
   });
 
-  it('validates service form payload and defaults status to published', () => {
+  it('requires explicit service unit and defaults status to draft', () => {
     const valid = businessServiceFormSchema.safeParse({
       serviceName: 'Luxury Tent',
       serviceType: 'room',
       priceMinor: 250000,
       currency: 'INR',
+      priceUnit: 'per night',
     });
     expect(valid.success).toBe(true);
     if (valid.success) {
-      expect(valid.data.status).toBe('published');
+      expect(valid.data.status).toBe('draft');
       expect(valid.data.totalInventory).toBe(1);
     }
 
@@ -303,6 +304,7 @@ describe('Phase 1 Zod validation schemas', () => {
       serviceType: 'room',
       priceMinor: -100,
       currency: 'INR',
+      priceUnit: 'per night',
     });
     expect(badPrice.success).toBe(false);
   });

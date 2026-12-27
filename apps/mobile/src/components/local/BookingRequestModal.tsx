@@ -324,6 +324,18 @@ export function BookingRequestModal({
   };
 
   const acquireInventoryHold = async () => {
+    if (
+      !selectedServiceId ||
+      !selectedService ||
+      selectedService.id !== selectedServiceId
+    ) {
+      appAlert(
+        'Service required',
+        'Select an available service from this listing before continuing.',
+      );
+      return;
+    }
+
     if (isOwnListing || business.isOwnedByCurrentUser) {
       appAlert(
         'Self-Booking Not Allowed',
@@ -419,6 +431,18 @@ export function BookingRequestModal({
   const handleSubmit = async () => {
     const epoch = getSessionEpoch();
     if (!getSyncAccountId()) return;
+    if (
+      !selectedServiceId ||
+      !selectedService ||
+      selectedService.id !== selectedServiceId
+    ) {
+      appAlert(
+        'Service required',
+        'Select an available service from this listing before continuing.',
+      );
+      return;
+    }
+
     if (!priceBreakdown || !estimatedPrice || estimatedPrice.minor <= 0) {
       appAlert(
         'Price unavailable',

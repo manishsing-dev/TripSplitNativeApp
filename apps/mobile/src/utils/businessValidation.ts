@@ -93,7 +93,12 @@ export const businessServiceFormSchema = z.object({
     .trim()
     .min(2, 'Service name must be at least 2 characters')
     .max(100, 'Service name must be 100 characters or fewer'),
-  serviceType: z.enum(SERVICE_TYPES).default('other'),
+  serviceType: z
+    .string()
+    .trim()
+    .min(1, 'Choose a service type')
+    .max(50)
+    .regex(/^[a-z0-9_-]+$/, 'Choose a valid service type'),
   description: z.string().max(1000).optional(),
   priceMinor: z.coerce.number().int().min(0, 'Price must be 0 or greater'),
   currency: z
@@ -102,10 +107,10 @@ export const businessServiceFormSchema = z.object({
       v => serverCurrencyExponent(v) !== null,
       'Choose a supported currency',
     ),
-  priceUnit: z.string().max(30).optional(),
+  priceUnit: z.string().trim().min(1, 'Choose a price unit').max(30),
   maxCapacity: z.coerce.number().int().positive().optional(),
   totalInventory: z.coerce.number().int().min(1).default(1),
-  status: z.enum(SERVICE_STATUSES).default('published'),
+  status: z.enum(SERVICE_STATUSES).default('draft'),
 });
 
 export const businessProfileUpdateSchema = z.object({

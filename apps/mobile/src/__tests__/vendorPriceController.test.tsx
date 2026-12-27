@@ -60,6 +60,8 @@ it('create refuses missing currency, submits exact selected JPY and does not dis
   act(() => {
     result.current.setIsAddServiceModalOpen(true);
     result.current.setServiceName('Test room');
+    result.current.setServiceType('room');
+    result.current.setServiceUnit('per night');
     result.current.setServicePrice('12345');
   });
   await act(async () => {
@@ -73,10 +75,14 @@ it('create refuses missing currency, submits exact selected JPY and does not dis
   expect(mockCreate.mock.calls[0][0].data).toMatchObject({
     currency: 'JPY',
     basePriceMinor: 12345,
+    status: 'draft',
+    isAvailable: false,
   });
   act(() => {
     result.current.setIsAddServiceModalOpen(true);
     result.current.setServiceName('Old room');
+    result.current.setServiceType('room');
+    result.current.setServiceUnit('per night');
     result.current.setServicePrice('12.345');
     result.current.setServiceCurrency('KWD');
   });

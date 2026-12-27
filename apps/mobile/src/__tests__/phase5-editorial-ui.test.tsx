@@ -955,15 +955,26 @@ describe('Phase 5 Editorial UI, Offline Vault & Vendor Controls', () => {
         city="Manali"
         reviewCount={0}
         serviceName="Pinewood Attic Room"
+        serviceType="room"
         basePriceMajor="4200"
         priceUnit="per night"
       />,
     );
 
-    expect(previewTree.getByText('Live Traveler Card Preview')).toBeTruthy();
-    expect(previewTree.getByText('Pinewood Attic Room')).toBeTruthy();
-    expect(previewTree.getByText('New Listing')).toBeTruthy();
-    expect(previewTree.getByText('Price unavailable')).toBeTruthy();
+    expect(previewTree.getByText('Private traveler preview')).toBeTruthy();
+    expect(
+      previewTree.getByText('Pinewood Attic Room', {
+        includeHiddenElements: true,
+      }),
+    ).toBeTruthy();
+    expect(
+      previewTree.getByText('New Listing', { includeHiddenElements: true }),
+    ).toBeTruthy();
+    expect(
+      previewTree.getByText('Price unavailable', {
+        includeHiddenElements: true,
+      }),
+    ).toBeTruthy();
     previewTree.rerender(
       <LiveListingPreviewBanner
         businessName="Mountain Hearth Retreat"
@@ -971,13 +982,18 @@ describe('Phase 5 Editorial UI, Offline Vault & Vendor Controls', () => {
         city="Manali"
         reviewCount={0}
         serviceName="Pinewood Attic Room"
+        serviceType="room"
         basePriceMajor="12.345"
         currency="KWD"
         priceUnit="per night"
       />,
     );
-    expect(previewTree.getByText('KWD 12.345')).toBeTruthy();
-    expect(previewTree.getByText('/per night')).toBeTruthy();
+    expect(
+      previewTree.getByText('KWD 12.345', { includeHiddenElements: true }),
+    ).toBeTruthy();
+    expect(
+      previewTree.getByText('/per night', { includeHiddenElements: true }),
+    ).toBeTruthy();
   });
 
   it('isolates BookingCard variant="vendor" with 2x2 spec grid, net payout, action pills, and no rideStartOtp', () => {

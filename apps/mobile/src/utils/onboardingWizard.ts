@@ -1,3 +1,7 @@
+import {
+  isVendorDraftReceipt,
+  type VendorDraftReceipt,
+} from './vendorDraftSubmission';
 import { MMKVStorage } from './storage';
 import { getSyncAccountId, getSessionEpoch } from '../db/sessionEpoch';
 import {
@@ -17,8 +21,8 @@ export const WIZARD_STEPS = [
   },
   {
     key: 'review',
-    title: 'Review & Submit',
-    subtitle: 'Check & publish for review',
+    title: 'Review & Save Draft',
+    subtitle: 'Keep your listing private',
   },
 ] as const;
 
@@ -50,10 +54,53 @@ function draftKey(scope: WizardDraftScope) {
   return `vendor_business_onboarding_draft_v2:${encodeURIComponent(scope.owner)}:${scope.region}`;
 }
 
+function receiptKey(scope: WizardDraftScope) {
+  return `${draftKey(scope)}:submission`;
+}
+
+/** Use a separate key so delayed form autosave cannot erase write evidence. */
+export function readVendorDraftReceipt(
+  scope: WizardDraftScope | null,
+  region: string,
+): VendorDraftReceipt | null {
+  if (!currentWizardDraftScope(scope, region)) return { phase: 'creating' };
+  try {
+    const serialized = MMKVStorage.getString(receiptKey(scope));
+    const raw: unknown =
+      serialized === undefined ? undefined : JSON.parse(serialized);
+    return raw === undefined
+      ? null
+      : isVendorDraftReceipt(raw)
+        ? raw
+        : { phase: 'creating' };
+  } catch {
+    return { phase: 'creating' };
+  }
+}
+
+export function persistVendorDraftReceipt(
+  scope: WizardDraftScope | null,
+  region: string,
+  receipt: VendorDraftReceipt | null,
+): boolean {
+  if (!currentWizardDraftScope(scope, region)) return false;
+  try {
+    if (receipt === null) MMKVStorage.deleteItem(receiptKey(scope));
+    else MMKVStorage.setObject(receiptKey(scope), receipt);
+    return (
+      JSON.stringify(readVendorDraftReceipt(scope, region)) ===
+      JSON.stringify(receipt)
+    );
+  } catch {
+    return false;
+  }
+}
+
 export interface WizardDraftService {
   id: string;
   serviceName: string;
   serviceType: string;
+  category?: string;
   price: string;
   currency?: string;
   priceMinor?: number;

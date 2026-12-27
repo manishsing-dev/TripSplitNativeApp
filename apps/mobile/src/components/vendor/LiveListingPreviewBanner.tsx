@@ -33,7 +33,7 @@ export interface LiveListingPreviewBannerProps {
  */
 export function LiveListingPreviewBanner({
   businessName,
-  category = 'stay',
+  category,
   city,
   coverPhotoUrl,
   isVerified = false,
@@ -62,7 +62,7 @@ export function LiveListingPreviewBanner({
       ({
         id: 'draft-preview',
         businessName: businessName?.trim() || 'Your Storefront Listing',
-        category: category || 'stay',
+        category,
         city: city?.trim() || 'Your Destination',
         isVerified,
         reviewCount,
@@ -87,10 +87,10 @@ export function LiveListingPreviewBanner({
       ({
         id: 'draft-service-preview',
         serviceName: serviceName?.trim() || 'Signature Experience',
-        serviceType: serviceType || 'package',
+        serviceType,
         basePriceMinor: price?.minor,
         currency: price?.currency,
-        priceUnit: priceUnit || 'per unit',
+        priceUnit,
         attributes: attributes || {},
       }) as any,
     [
@@ -139,14 +139,14 @@ export function LiveListingPreviewBanner({
               weight="bold"
               style={{ color: theme.colors.textPrimary, fontSize: 14 }}
             >
-              Live Traveler Card Preview
+              Private traveler preview
             </Typography>
             <Typography
               variant="caption"
               style={{ color: theme.colors.textSecondary, fontSize: 11 }}
               numberOfLines={1}
             >
-              Updates live as you enter pricing, title & photos
+              Illustrative only · not visible to travelers
             </Typography>
           </View>
         </View>
@@ -156,14 +156,17 @@ export function LiveListingPreviewBanner({
             style={[
               styles.liveBadge,
               {
-                backgroundColor: theme.colors.successBg,
+                backgroundColor: theme.colors.surfaceMuted,
               },
             ]}
           >
             <Text
-              style={[styles.liveBadgeText, { color: theme.colors.success }]}
+              style={[
+                styles.liveBadgeText,
+                { color: theme.colors.textSecondary },
+              ]}
             >
-              LIVE
+              PREVIEW
             </Text>
           </View>
           <AppIcon
@@ -174,8 +177,13 @@ export function LiveListingPreviewBanner({
         </View>
       </Pressable>
 
-      {expanded ? (
-        <View style={styles.cardWrap}>
+      {expanded && category && serviceType ? (
+        <View
+          style={styles.cardWrap}
+          pointerEvents="none"
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+        >
           <UniversalServiceCard
             variant="editorial"
             business={syntheticBusiness}

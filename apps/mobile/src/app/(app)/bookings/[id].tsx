@@ -155,8 +155,14 @@ export default function BookingDetailScreen() {
 
   const handleVendorComplete = async () => {
     if (!booking?.id) return;
-    const targetId =
-      booking.reservation?.id || (booking as any).reservationId || booking.id;
+    const targetId = booking.reservation?.id;
+    if (!targetId) {
+      appAlert(
+        'Reservation unavailable',
+        'Refresh the confirmed reservation before completing it.',
+      );
+      return;
+    }
     showConfirmDialog({
       title: 'Complete Reservation',
       message:

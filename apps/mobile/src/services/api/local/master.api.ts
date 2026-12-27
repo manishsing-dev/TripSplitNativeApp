@@ -107,6 +107,10 @@ export const localMasterApi = {
 };
 
 export const localServicesApi = {
+  getServiceCatalog: (category: string, serviceType: string, region: string) =>
+    apiClient.get<unknown>('/services/catalog', {
+      params: { category, ...(serviceType ? { serviceType } : {}), region },
+    }),
   getServiceTypes: (category: string) =>
     apiClient.get<{ success: boolean; data: string[] }>('/services/types', {
       params: { category },

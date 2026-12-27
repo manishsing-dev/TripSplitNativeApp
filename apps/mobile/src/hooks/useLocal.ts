@@ -56,10 +56,7 @@ import {
   resolveMasterLabel,
   type TranslatableMasterEntry,
 } from '../constants/masterFallback';
-import {
-  applyOptimisticBookingStatusUpdate,
-  type VendorStatusActionInput,
-} from '../utils/bookingHelpers';
+import { type VendorStatusActionInput } from '../utils/bookingHelpers';
 
 // ============================================================
 // Discovery & Business Hooks
@@ -1592,53 +1589,6 @@ export function useUpdateBookingRequestStatus() {
         status,
         rejectionReason,
       ),
-    onMutate: async ({ requestId, status, rejectionReason }) => {
-      await queryClient.cancelQueries({
-        queryKey: ['vendor', 'all-inbound-bookings'],
-      });
-      await queryClient.cancelQueries({ queryKey: ['local', 'vendor'] });
-
-      const previousAllInbound = queryClient.getQueriesData({
-        queryKey: ['vendor', 'all-inbound-bookings'],
-      });
-      const previousVendor = queryClient.getQueriesData({
-        queryKey: ['local', 'vendor'],
-      });
-
-      queryClient.setQueriesData(
-        { queryKey: ['vendor', 'all-inbound-bookings'] },
-        old =>
-          applyOptimisticBookingStatusUpdate(
-            old,
-            requestId,
-            status,
-            rejectionReason,
-          ),
-      );
-      queryClient.setQueriesData({ queryKey: ['local', 'vendor'] }, old => {
-        if (!Array.isArray(old)) return old;
-        return applyOptimisticBookingStatusUpdate(
-          old,
-          requestId,
-          status,
-          rejectionReason,
-        );
-      });
-
-      return { previousAllInbound, previousVendor };
-    },
-    onError: (_err, _vars, context) => {
-      if (context?.previousAllInbound) {
-        context.previousAllInbound.forEach(([key, data]) => {
-          queryClient.setQueryData(key, data);
-        });
-      }
-      if (context?.previousVendor) {
-        context.previousVendor.forEach(([key, data]) => {
-          queryClient.setQueryData(key, data);
-        });
-      }
-    },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ['local', 'vendor'] });
       queryClient.invalidateQueries({

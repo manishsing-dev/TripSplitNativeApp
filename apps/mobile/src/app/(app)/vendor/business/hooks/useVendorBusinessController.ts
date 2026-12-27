@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { explicitInventory } from '../../../../../utils/vendorServiceCatalog';
 import * as ImagePicker from 'expo-image-picker';
 import { appAlert, showConfirmDialog } from '../../../../../utils/dialog';
 import { usersApi } from '../../../../../services/api/users.api';
@@ -376,31 +377,30 @@ export function useVendorBusinessController(id?: string) {
         setServiceCurrency('');
         setServiceDescription('');
         setServiceAttributes({});
-        setServiceType('room');
-        setServiceUnit('per night');
-        setServiceStatus('published');
+        setServiceType('');
+        setServiceUnit('');
+        setServiceStatus('draft');
       }
       setAddOpenedEpoch(epoch);
     }
     setAddServiceModalOpen(open);
   };
   const [serviceName, setServiceName] = useState('');
-  const [serviceType, setServiceType] = useState('room');
+  const [serviceType, setServiceType] = useState('');
   const [serviceAttributes, setServiceAttributes] = useState<
     Record<string, any>
   >({});
   const [servicePrice, setServicePrice] = useState('');
   const [serviceCurrency, setServiceCurrency] = useState('');
-  const [serviceUnit, setServiceUnit] = useState('per night');
+  const [serviceUnit, setServiceUnit] = useState('');
   const [serviceDescription, setServiceDescription] = useState('');
-  const [serviceStatus, setServiceStatus] =
-    useState<ServiceStatus>('published');
+  const [serviceStatus, setServiceStatus] = useState<ServiceStatus>('draft');
   const [isSubmittingService, setIsSubmittingService] = useState(false);
 
   const [isEditServiceModalOpen, setIsEditServiceModalOpen] = useState(false);
   const [editingServiceId, setEditingServiceId] = useState<string | null>(null);
   const [editServiceName, setEditServiceName] = useState('');
-  const [editServiceType, setEditServiceType] = useState('room');
+  const [editServiceType, setEditServiceType] = useState('');
   const [editServiceAttributes, setEditServiceAttributes] = useState<
     Record<string, any>
   >({});
@@ -408,28 +408,31 @@ export function useVendorBusinessController(id?: string) {
   const [editOriginalPrice, setEditOriginalPrice] =
     useState<ReturnType<typeof savedVendorServicePrice>>(null);
   const [editOpenedEpoch, setEditOpenedEpoch] = useState<number | null>(null);
-  const [editServiceUnit, setEditServiceUnit] = useState('per night');
+  const [editServiceUnit, setEditServiceUnit] = useState('');
   const [editServiceDescription, setEditServiceDescription] = useState('');
   const [editServiceStatus, setEditServiceStatus] =
-    useState<ServiceStatus>('published');
+    useState<ServiceStatus>('draft');
   const [isSubmittingEditService, setIsSubmittingEditService] = useState(false);
 
   const handleOpenEditServiceModal = (svc: BusinessService) => {
     setEditingServiceId(svc.id);
     setEditServiceName(svc.serviceName || (svc as any).name || '');
-    setEditServiceType(svc.serviceType || 'room');
+    setEditServiceType(svc.serviceType || '');
     setEditOriginalPrice(savedVendorServicePrice(svc));
     setEditServicePrice(vendorServicePriceInput(svc));
     setEditOpenedEpoch(getSessionEpoch());
-    setEditServiceUnit(
-      svc.priceUnit ||
-        (svc.serviceType === 'room' ? 'per night' : 'per person'),
-    );
+    setEditServiceUnit(svc.priceUnit || '');
     setEditServiceDescription(svc.description || '');
-    setEditServiceStatus(
-      svc.status || (svc.isAvailable === false ? 'paused' : 'published'),
-    );
-    const attrs = { ...(svc.attributes || {}) };
+    setEditServiceStatus(svc.status || 'draft');
+    const attrs: Record<string, any> = {
+      ...(svc.attributes || {}),
+      ...(svc.totalInventory !== undefined
+        ? { totalInventory: svc.totalInventory }
+        : {}),
+      ...(svc.maxCapacity !== undefined && svc.maxCapacity !== null
+        ? { maxCapacity: svc.maxCapacity }
+        : {}),
+    };
     if (!attrs.imageUrl && svc.images?.[0]?.url) {
       attrs.imageUrl = svc.images[0].url;
     }
@@ -450,14 +453,12 @@ export function useVendorBusinessController(id?: string) {
     if (!getSyncAccountId() || epoch !== addOpenedEpoch) return;
     const parsed = businessServiceFormSchema.safeParse({
       serviceName,
-      serviceType: serviceType || 'other',
+      serviceType,
       description: serviceDescription.trim() || undefined,
       priceMinor,
       currency: serviceCurrency,
-      priceUnit:
-        serviceUnit.trim() ||
-        (serviceType === 'room' ? 'per night' : 'per person'),
-      status: serviceStatus,
+      priceUnit: serviceUnit.trim(),
+      status: 'draft',
     });
     if (!parsed.success) {
       const firstErr = Object.values(extractZodFieldErrors(parsed))[0];
@@ -468,6 +469,11 @@ export function useVendorBusinessController(id?: string) {
       return;
     }
     if (!id) return;
+    const inventory = explicitInventory(serviceAttributes);
+    if (inventory === null) {
+      appAlert('Check inventory', 'Enter positive whole numbers.');
+      return;
+    }
 
     try {
       setIsSubmittingService(true);
@@ -475,13 +481,12 @@ export function useVendorBusinessController(id?: string) {
       await createServiceMutation.mutateAsync({
         businessId: id,
         data: {
+          ...inventory,
           serviceName: parsed.data.serviceName,
           serviceType: parsed.data.serviceType,
           basePriceMinor: parsed.data.priceMinor,
           currency: serviceCurrency,
-          priceUnit:
-            parsed.data.priceUnit ||
-            (parsed.data.serviceType === 'room' ? 'per night' : 'per person'),
+          priceUnit: parsed.data.priceUnit,
           description: parsed.data.description,
           status: parsed.data.status,
           isAvailable: parsed.data.status === 'published',
@@ -500,10 +505,10 @@ export function useVendorBusinessController(id?: string) {
       setServicePrice('');
       setServiceCurrency('');
       setServiceDescription('');
-      setServiceType('room');
+      setServiceType('');
       setServiceAttributes({});
-      setServiceUnit('per night');
-      setServiceStatus('published');
+      setServiceUnit('');
+      setServiceStatus('draft');
       refetchServices();
       appAlert('Success', 'Service created successfully!');
     } catch (err: any) {
@@ -529,11 +534,9 @@ export function useVendorBusinessController(id?: string) {
       .omit({ priceMinor: true, currency: true })
       .safeParse({
         serviceName: editServiceName,
-        serviceType: editServiceType || 'other',
+        serviceType: editServiceType,
         description: editServiceDescription.trim() || undefined,
-        priceUnit:
-          editServiceUnit.trim() ||
-          (editServiceType === 'room' ? 'per night' : 'per person'),
+        priceUnit: editServiceUnit.trim(),
         status: editServiceStatus,
       });
     if (!parsed.success) {
@@ -545,6 +548,11 @@ export function useVendorBusinessController(id?: string) {
       return;
     }
     if (!id || !editingServiceId) return;
+    const inventory = explicitInventory(editServiceAttributes);
+    if (inventory === null) {
+      appAlert('Check inventory', 'Enter positive whole numbers.');
+      return;
+    }
 
     try {
       setIsSubmittingEditService(true);
@@ -576,14 +584,13 @@ export function useVendorBusinessController(id?: string) {
         businessId: id,
         serviceId: editingServiceId,
         data: {
+          ...inventory,
           serviceName: parsed.data.serviceName,
           serviceType: parsed.data.serviceType,
           ...(price.basePriceMinor === undefined
             ? {}
             : { basePriceMinor: price.basePriceMinor }),
-          priceUnit:
-            parsed.data.priceUnit ||
-            (parsed.data.serviceType === 'room' ? 'per night' : 'per person'),
+          priceUnit: parsed.data.priceUnit,
           description: parsed.data.description,
           status: parsed.data.status,
           isAvailable: parsed.data.status === 'published',

@@ -431,32 +431,33 @@ export const localVendorApi = {
       `/vendor/booking-requests/${requestId}`,
     ),
 
-  updateBookingRequestStatus: (
+  updateBookingRequestStatus: async (
     requestId: string,
     status: VendorStatusActionInput,
     reason?: string,
   ) => {
     const payload = buildVendorStatusUpdatePayload(status, reason);
-    if (payload.action === 'complete') {
-      return apiClient
-        .patch<{ success: boolean; data: any }>(
-          `/vendor/reservations/${requestId}/complete`,
-        )
-        .catch(() =>
-          apiClient.patch<{ success: boolean; data: any }>(
+    const response =
+      payload.action === 'complete'
+        ? await apiClient.patch<{ success: boolean; data: Reservation }>(
+            `/vendor/reservations/${requestId}/complete`,
+          )
+        : await apiClient.patch<{ success: boolean; data: BookingRequest }>(
             `/vendor/booking-requests/${requestId}`,
-            {
-              action: 'complete',
-              status: 'COMPLETED',
-            },
-          ),
-        );
+            payload,
+          );
+    if (
+      response?.success !== true ||
+      response.data?.id !== requestId ||
+      String(response.data?.status || '').toUpperCase() !== payload.status
+    ) {
+      throw new ApiError(
+        'Update outcome not confirmed. Refresh the booking before taking another action.',
+        409,
+        'BOOKING_UPDATE_UNVERIFIED',
+      );
     }
-
-    return apiClient.patch<{ success: boolean; data: BookingRequest }>(
-      `/vendor/booking-requests/${requestId}`,
-      payload,
-    );
+    return response;
   },
 
   getReservations: (businessId: string) =>
