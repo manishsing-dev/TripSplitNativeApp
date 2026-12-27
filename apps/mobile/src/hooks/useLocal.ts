@@ -1,4 +1,10 @@
 import {
+  safeVendorSession,
+  verifiedVendorBusinessPage,
+  combineVendorBusinessPages,
+  verifiedDashboardSummary,
+} from '../utils/vendorHomeScope';
+import {
   verifyVendorLeadsPage,
   VENDOR_LEAD_PAGE_SIZE,
 } from '../utils/vendorLeadsPage';
@@ -18,7 +24,12 @@ import {
   verifiedPayAtHostReservation,
 } from '../utils/bookingCheckoutReview';
 import { useMemo, useCallback, useRef, useSyncExternalStore } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useQuery,
+  useMutation,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { queryKeys } from './queryKeys';
 import {
   localDiscoverApi,
@@ -1144,45 +1155,101 @@ export function useMasterFxRates(base = 'INR', symbols?: string[]) {
 // ============================================================
 
 export function useVendorSession() {
-  return useQuery({
-    queryKey: ['local', 'vendor', 'session'],
+  const scope = useVendorFinancialScope();
+  const query = useQuery({
+    queryKey: [
+      'local',
+      'vendor',
+      'session',
+      scope.owner,
+      scope.epoch,
+      scope.region,
+    ],
     queryFn: async () => {
+      assertVendorFinancialScope(scope);
       const res = await localVendorApi.getSession();
-      return res.data;
+      assertVendorFinancialScope(scope);
+      return safeVendorSession(res, scope);
     },
+    enabled: Boolean(scope.owner),
+    retry: false,
   });
+  return {
+    ...query,
+    data: !scope.owner || query.isError ? undefined : query.data,
+  };
 }
 
-export function useVendorDashboard(enabled: boolean = true) {
-  return useQuery({
-    queryKey: ['local', 'vendor', 'dashboard'],
+export function useVendorDashboard(enabled = true) {
+  const scope = useVendorFinancialScope();
+  const query = useQuery({
+    queryKey: [
+      'local',
+      'vendor',
+      'dashboard',
+      scope.owner,
+      scope.epoch,
+      scope.region,
+    ],
     queryFn: async () => {
+      assertVendorFinancialScope(scope);
       const res = await localVendorApi.getDashboard();
+      assertVendorFinancialScope(scope);
+      if (res?.success !== true || !res.data)
+        throw Error('Business dashboard unavailable.');
       return res.data;
     },
-    enabled,
+    enabled: enabled && Boolean(scope.owner),
+    retry: false,
     staleTime: 20 * 1000,
   });
+  return {
+    ...query,
+    data: !scope.owner || query.isError ? undefined : query.data,
+  };
 }
 
-export function useVendorDashboardSummary(enabled: boolean = true) {
-  return useQuery({
-    queryKey: queryKeys.local.vendorDashboardSummary,
+export function useVendorDashboardSummary(enabled = true) {
+  const scope = useVendorFinancialScope();
+  const query = useQuery({
+    queryKey: [
+      ...queryKeys.local.vendorDashboardSummary,
+      scope.owner,
+      scope.epoch,
+      scope.region,
+    ],
     queryFn: async () => {
+      assertVendorFinancialScope(scope);
       const res = await localVendorApi.getDashboardSummary();
-      return res.data;
+      assertVendorFinancialScope(scope);
+      return verifiedDashboardSummary(res);
     },
-    enabled,
+    enabled: enabled && Boolean(scope.owner),
+    retry: false,
     staleTime: 20 * 1000,
   });
+  return {
+    ...query,
+    data: !scope.owner || query.isError ? undefined : query.data,
+  };
 }
 
 export function useActivateBusinessMode() {
   const queryClient = useQueryClient();
+  const scope = useVendorFinancialScope();
   return useMutation({
+    retry: false,
     mutationFn: async (phone?: string) => {
+      assertVendorFinancialScope(scope);
       const res = await localVendorApi.activateBusinessMode(phone);
-      return res.data;
+      assertVendorFinancialScope(scope);
+      return safeVendorSession(
+        {
+          success: res.success,
+          data: { hasVendorAccount: true, vendor: res.data?.vendor },
+        },
+        scope,
+      );
     },
     onSuccess: async () => {
       await useAuthStore.getState().refreshProfile?.();
@@ -1227,41 +1294,116 @@ export function useVendorBusinesses(enabled: boolean = true) {
   });
 }
 
-export function useVendorBusinessesSummary(options?: {
+type VendorDirectoryOptions = {
   page?: number;
   limit?: number;
   search?: string;
   status?: string;
   verified?: boolean;
   enabled?: boolean;
-}) {
-  const page = options?.page ?? 1;
-  const limit = Math.min(50, Math.max(1, options?.limit ?? 20));
-  const queryParams = {
-    page,
-    limit,
+  vendorId?: string;
+};
+function directoryParams(options?: VendorDirectoryOptions) {
+  return {
+    limit: Math.min(50, Math.max(1, options?.limit ?? 20)),
     search: options?.search || undefined,
     status: options?.status || undefined,
     verified: options?.verified,
   };
-  return useQuery({
-    queryKey: queryKeys.local.vendorBusinessesSummary(queryParams),
+}
+export function useVendorBusinessesSummary(options?: VendorDirectoryOptions) {
+  const scope = useVendorFinancialScope(),
+    params = directoryParams(options),
+    page = options?.page ?? 1;
+  const query = useQuery({
+    queryKey: [
+      ...queryKeys.local.vendorBusinessesSummary({ ...params, page }),
+      scope.owner,
+      scope.epoch,
+      scope.region,
+      options?.vendorId,
+    ],
     queryFn: async () => {
-      const res = await localVendorApi.getBusinessesSummary(queryParams);
-      const items = Array.isArray(res?.data) ? res.data : [];
-      const pagination = res?.pagination || {
+      assertVendorFinancialScope(scope);
+      const res = await localVendorApi.getBusinessesSummary({
+        ...params,
         page,
-        limit,
-        total: items.length,
-        totalPages: 1,
-        hasMore: false,
-      };
-      return { items, pagination };
+      });
+      assertVendorFinancialScope(scope);
+      return verifiedVendorBusinessPage(
+        res,
+        scope,
+        page,
+        params.limit,
+        options?.vendorId,
+      );
     },
-    enabled: options?.enabled !== false,
-    retry: 1,
+    enabled: options?.enabled !== false && Boolean(scope.owner),
+    retry: false,
     staleTime: 20 * 1000,
   });
+  return {
+    ...query,
+    data: !scope.owner || query.isError ? undefined : query.data,
+  };
+}
+
+/** React Query owns the page collection for the exact session/filter key, so no
+ * screen-local rows survive a change of account, region, vendor or filter. */
+export function useVendorBusinessesDirectory(options?: VendorDirectoryOptions) {
+  const scope = useVendorFinancialScope(),
+    params = directoryParams(options);
+  const query = useInfiniteQuery({
+    queryKey: [
+      ...queryKeys.local.vendorBusinessesSummary(params),
+      'directory',
+      scope.owner,
+      scope.epoch,
+      scope.region,
+      options?.vendorId,
+    ],
+    initialPageParam: 1,
+    queryFn: async ({ pageParam }) => {
+      assertVendorFinancialScope(scope);
+      const res = await localVendorApi.getBusinessesSummary({
+        ...params,
+        page: pageParam,
+      });
+      assertVendorFinancialScope(scope);
+      return verifiedVendorBusinessPage(
+        res,
+        scope,
+        pageParam,
+        params.limit,
+        options?.vendorId,
+      );
+    },
+    getNextPageParam: last =>
+      last.pagination.hasMore ? last.pagination.page + 1 : undefined,
+    enabled: options?.enabled !== false && Boolean(scope.owner),
+    retry: false,
+    staleTime: 20 * 1000,
+  });
+  const merged = useMemo(
+    () => (query.data ? combineVendorBusinessPages(query.data.pages) : null),
+    [query.data],
+  );
+  const invalid = Boolean(query.data && !merged);
+  return {
+    ...query,
+    data:
+      scope.owner && !query.isError && !invalid
+        ? (merged ?? undefined)
+        : undefined,
+    error:
+      query.error ??
+      (invalid
+        ? new Error(
+            'Business directory changed between pages. Refresh the listings.',
+          )
+        : null),
+    hasNextPage: !invalid && !query.isError && query.hasNextPage,
+  };
 }
 
 export function useVendorBusinessDetail(
@@ -1546,7 +1688,16 @@ export function useVendorAnalytics(
 export function useCreateVendorBusiness() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (data: any) => localVendorApi.createBusiness(data),
+    retry: false,
+    mutationFn: ({
+      data,
+      requestKey,
+      region,
+    }: {
+      data: any;
+      requestKey?: string;
+      region: string;
+    }) => localVendorApi.createBusiness(data, requestKey, region),
     onSuccess: () => {
       queryClient.invalidateQueries({
         queryKey: queryKeys.local.vendorBusinesses,
@@ -1586,29 +1737,38 @@ export function useAllVendorBookingRequests(options?: {
   limit?: number;
   enabled?: boolean;
 }) {
-  return useQuery({
+  const scope = useVendorFinancialScope();
+  const query = useQuery({
     queryKey: [
       'vendor',
       'all-inbound-bookings',
       options?.statusGroup || 'all',
       options?.page || 1,
+      options?.limit || 30,
+      scope.owner,
+      scope.epoch,
+      scope.region,
     ],
     queryFn: async () => {
+      assertVendorFinancialScope(scope);
       const res = await localVendorApi.getAllBookingRequests({
         statusGroup: options?.statusGroup || 'all',
         page: options?.page || 1,
         limit: options?.limit || 30,
       });
-      const raw = res as any;
-      if (Array.isArray(raw?.data)) return redactUnprovisionedVoucher(raw.data);
-      if (Array.isArray(raw?.requests))
-        return redactUnprovisionedVoucher(raw.requests);
-      if (Array.isArray(raw)) return redactUnprovisionedVoucher(raw);
-      return [];
+      assertVendorFinancialScope(scope);
+      if (res?.success !== true || !Array.isArray(res.data))
+        throw Error('Current booking requests could not be verified.');
+      return redactUnprovisionedVoucher(res.data);
     },
-    enabled: options?.enabled !== false,
+    enabled: options?.enabled !== false && Boolean(scope.owner),
+    retry: false,
     staleTime: 15 * 1000,
   });
+  return {
+    ...query,
+    data: !scope.owner || query.isError ? undefined : query.data,
+  };
 }
 
 export function useUpdateBookingRequestStatus() {
@@ -2976,15 +3136,31 @@ export function useCheckoutBooking() {
   });
 }
 
-export function useVendorOrganization() {
-  return useQuery({
-    queryKey: queryKeys.local.vendorOrganization,
+export function useVendorOrganization(enabled = true) {
+  const scope = useVendorFinancialScope();
+  const query = useQuery({
+    queryKey: [
+      ...queryKeys.local.vendorOrganization,
+      scope.owner,
+      scope.epoch,
+      scope.region,
+    ],
     queryFn: async () => {
+      assertVendorFinancialScope(scope);
       const res = await localVendorApi.getOrganization();
-      return (res as any)?.data || null;
+      assertVendorFinancialScope(scope);
+      if (res?.success !== true)
+        throw Error('Organization could not be verified.');
+      return res.data ?? null;
     },
+    enabled: enabled && Boolean(scope.owner),
+    retry: false,
     staleTime: 60 * 1000,
   });
+  return {
+    ...query,
+    data: !scope.owner || query.isError ? undefined : query.data,
+  };
 }
 
 export function useUpdateVendorOrganization() {

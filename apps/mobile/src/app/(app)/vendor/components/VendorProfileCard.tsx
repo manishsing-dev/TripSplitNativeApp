@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, StyleSheet, Text, Platform } from 'react-native';
+import { View, StyleSheet, Text, Platform, Pressable } from 'react-native';
 import { useTheme } from '../../../../providers/ThemeProvider';
 import AppIcon from '../../../../components/common/AppIcon';
 import { VendorProfile } from '../../../../types/local.types';
@@ -16,12 +16,50 @@ export function VendorProfileCard({
   profile,
   userEmail,
   userName,
+  onRefresh,
 }: VendorProfileCardProps) {
   const theme = useTheme();
 
-  const displayName = profile?.name || userName || 'Business Partner';
-  const displayEmail = profile?.email || userEmail || 'partner@wakeru.app';
-  const isActive = (profile?.status || 'ACTIVE').toUpperCase() === 'ACTIVE';
+  const status =
+    typeof profile?.status === 'string' ? profile.status.toUpperCase() : '';
+  if (!profile || !['ACTIVE', 'SUSPENDED'].includes(status)) {
+    return (
+      <View
+        style={[
+          styles.card,
+          {
+            backgroundColor: theme.colors.card,
+            borderColor: theme.colors.borderLight,
+          },
+        ]}
+      >
+        <Text
+          accessibilityRole="alert"
+          style={{ color: theme.colors.textPrimary, fontWeight: '700' }}
+        >
+          Business account unavailable
+        </Text>
+        <Text style={{ color: theme.colors.textSecondary, marginTop: 6 }}>
+          Verify your current partner account before viewing its status.
+        </Text>
+        {onRefresh && (
+          <Pressable
+            accessibilityRole="button"
+            onPress={onRefresh}
+            hitSlop={8}
+            style={{ paddingVertical: 12 }}
+          >
+            <Text style={{ color: theme.colors.primary, fontWeight: '700' }}>
+              Retry
+            </Text>
+          </Pressable>
+        )}
+      </View>
+    );
+  }
+  const displayName = profile.name || userName || 'Business Partner';
+  const displayEmail = profile.email || userEmail || 'Email unavailable';
+  const isActive = status === 'ACTIVE';
   const initial = displayName.charAt(0).toUpperCase() || 'B';
 
   return (

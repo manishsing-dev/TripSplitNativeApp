@@ -8,10 +8,13 @@ import {
   AccountSessionChangedError,
   assertSessionEpoch,
   getSessionEpoch,
+  getSyncAccountId,
+  onSyncAccountChange,
 } from '../db/sessionEpoch';
 import { tripsApi } from '../services/api';
+import { useSyncExternalStore } from 'react';
+import { getPassportTrip } from '../components/trips/detail/passportModel';
 import { queryKeys } from './queryKeys';
-import { ITrip } from '../types/trip.types';
 import { showToast } from '../utils/toast';
 import { tripRepository } from '../repositories/trip.repository';
 import { expenseRepository } from '../repositories/expense.repository';
@@ -431,18 +434,78 @@ export function useTripSummary(tripId: string) {
 // Trip Story
 // ============================================================
 
-export function useTripStory(tripId: string) {
-  return useQuery({
-    queryKey: queryKeys.trips.story(tripId),
+function useStoryIdentity(tripId: string) {
+  // Lazy store load preserves the existing Firebase/DI initialization order.
+  const { useAuthStore } =
+    require('../stores/auth.store') as typeof import('../stores/auth.store');
+  const user = useAuthStore(state => state.user);
+  const authenticated = useAuthStore(state => state.isAuthenticated);
+  const epoch = useSyncExternalStore(
+    onSyncAccountChange,
+    getSessionEpoch,
+    getSessionEpoch,
+  );
+  const owner = getSyncAccountId();
+  return {
+    user,
+    owner,
+    epoch,
+    active: Boolean(
+      authenticated &&
+      user &&
+      owner &&
+      tripId &&
+      (user._id || (user as { id?: string }).id) === owner,
+    ),
+    identityKey: `${owner ?? ''}:${user?._id ?? (user as { id?: string } | null)?.id ?? ''}:${epoch}:${tripId}`,
+  };
+}
+
+/** Read fresh API detail without offline fallback; store only the limited passport model. */
+export function usePrivateTripPassport(tripId: string) {
+  const identity = useStoryIdentity(tripId);
+  const q = useQuery({
+    queryKey: ['trips', 'private-passport', identity.identityKey],
+    enabled: identity.active,
+    refetchOnMount: 'always',
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
     queryFn: async () => {
-      try {
-        const response = await tripsApi.getTripStory(tripId);
-        return (response.data as { story?: any })?.story;
-      } catch {
-        return null;
-      }
+      const response = await tripsApi.getTrip(tripId);
+      assertSessionEpoch(identity.epoch);
+      return getPassportTrip(
+        tripId,
+        response.data?.trip as unknown as Record<string, unknown>,
+        identity.user as unknown as Record<string, unknown>,
+      );
     },
-    enabled: !!tripId,
+  });
+  const isChecking = identity.active && (q.isPending || q.isFetching);
+  return {
+    passport:
+      identity.active && !q.isError && !isChecking ? (q.data ?? null) : null,
+    isChecking,
+    isUnavailable: !identity.active || q.isError,
+    identityKey: identity.identityKey,
+    refetch: () => (identity.active ? q.refetch() : Promise.resolve()),
+  };
+}
+
+export function useTripStory(tripId: string) {
+  const identity = useStoryIdentity(tripId);
+  return useQuery({
+    queryKey: [...queryKeys.trips.story(tripId), identity.identityKey],
+    queryFn: async () => {
+      const response = await tripsApi.getTripStory(tripId);
+      assertSessionEpoch(identity.epoch);
+      return (response.data as { story?: any })?.story ?? null;
+    },
+    enabled: identity.active,
+    refetchOnMount: 'always',
+    retry: false,
+    staleTime: 0,
+    gcTime: 0,
   });
 }
 

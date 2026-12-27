@@ -22,6 +22,7 @@ const tripId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
 const mockGetSettlement = jest.fn();
 let mockUser: any;
 let mockExpense: any;
+let mockHistory: any[];
 let mockCalculating = false;
 const mockAction = jest.fn();
 const mockReadPayerReceipt = jest.fn(async () => null as any);
@@ -95,7 +96,7 @@ jest.mock('../hooks', () => {
       hasNextPage: false,
       fetchNextPage: mockNoop,
     }),
-    useSettlementHistory: () => ({ data: [], refetch: mockRefetch }),
+    useSettlementHistory: () => ({ data: mockHistory, refetch: mockRefetch }),
   };
 });
 jest.mock('../hooks/useReminders', () => ({
@@ -172,7 +173,17 @@ jest.mock('../components/ui/GlobalBackground', () => ({
 jest.mock('../components/ui/Card', () => ({
   Card: ({ children }: any) => children,
 }));
-jest.mock('../components/ui/BottomSheet', () => ({ BottomSheet: () => null }));
+jest.mock('../components/ui/BottomSheet', () => ({
+  BottomSheet: ({ visible, title, children }: any) => {
+    const { View: V, Text } = require('react-native');
+    return visible && title === 'Settlement Timeline' ? (
+      <V>
+        <Text>{title}</Text>
+        {children}
+      </V>
+    ) : null;
+  },
+}));
 jest.mock('../components/ui/CenterDialog', () => ({
   CenterDialog: ({
     visible,
@@ -233,7 +244,7 @@ const txn = (amount: number, status = 'pending') => ({
   amountBase: amount,
   baseCurrency: 'INR',
   status,
-  claimId: status === 'initiated' ? 'claim-fixture' : null,
+  claimId: status === 'initiated' ? 'claim_fixture' : null,
   version: 1,
 });
 const snapshot = (transactions: any[], isStale = false) => ({
@@ -267,6 +278,7 @@ beforeEach(() => {
     displayName: 'Same Name',
   };
   mockExpense = null;
+  mockHistory = [];
   mockCalculating = false;
   mockGetSettlement.mockReset();
   mockAction.mockClear();
@@ -341,6 +353,79 @@ it('WAK-SET-LOADING-001 exact ₹900 70/30 stale verified empty: both rendered p
   qc.clear();
 });
 
+it('WAK-36 both native entry points show only explicit contribution links and never use current balance as old claim amount', async () => {
+  const qc = client();
+  mockExpense = {
+    _id: 'expense-900',
+    id: 'expense-900',
+    title: 'Verified synthetic link',
+    category: 'transport',
+    amountBase: 900,
+    baseCurrency: 'INR',
+    paidBy: 'owner',
+    date: '2026-12-26T10:00:00.000Z',
+    splits: [{ userId: 'member', amountBase: 270, isPaid: false }],
+  };
+  mockHistory = [
+    {
+      _id: 'h-known',
+      action: 'payment_reverted',
+      actorName: 'Fixture',
+      amount: 150,
+      timestamp: '2026-12-26T10:00:00.000Z',
+    },
+    {
+      _id: 'h-unknown',
+      action: 'payment_reverted',
+      actorName: 'Fixture',
+      timestamp: '2026-12-26T10:00:00.000Z',
+    },
+  ];
+  mockGetSettlement.mockResolvedValueOnce(response([txn(270)]));
+  render(pair(qc));
+  await waitFor(() =>
+    expect(
+      pane('standalone').getByTestId('settlement-breakdown-txn'),
+    ).toBeTruthy(),
+  );
+  for (const id of ['embedded', 'standalone']) {
+    fireEvent.press(pane(id).getByTestId('settlement-breakdown-txn'));
+    expect(
+      pane(id).getByText(
+        'The server has not provided verified expense links for this transfer.',
+      ),
+    ).toBeTruthy();
+    expect(pane(id).queryByText('Verified synthetic link')).toBeNull();
+  }
+  mockGetSettlement.mockResolvedValueOnce(
+    response([
+      { ...txn(270), settledExpenseIds: ['expense-900', 'missing-expense'] },
+    ]),
+  );
+  await act(async () => {
+    await qc.invalidateQueries({
+      queryKey: queryKeys.settlements.detail(tripId),
+    });
+  });
+  for (const id of ['embedded', 'standalone']) {
+    await waitFor(() =>
+      expect(pane(id).getByText('Verified synthetic link')).toBeTruthy(),
+    );
+    expect(
+      pane(id).getByText(
+        '1 of 2 linked expenses loaded. Some linked details are unavailable.',
+      ),
+    ).toBeTruthy();
+    fireEvent.press(
+      pane(id).getByRole('button', { name: 'Settlement history' }),
+    );
+    expect(pane(id).getByText('Amount unavailable')).toBeTruthy();
+    expect(pane(id).getByText(/₹\s*150/)).toBeTruthy();
+  }
+  expect(mockAction).not.toHaveBeenCalled();
+  qc.clear();
+});
+
 it('WAK-02 ₹200 equal split renders ₹100 pending, then sent, then completed with no pending action for payer', async () => {
   mockUser = { _id: 'member', firebaseUid: 'member-fb', displayName: 'Member' };
   bindSyncAccount('member', true);
@@ -399,6 +484,8 @@ it.each([
       expect(pane('embedded').getByText('Sent')).toBeTruthy(),
     );
     expect(!!pane('embedded').queryByText('Confirm Receipt')).toBe(canReceive);
+    expect(pane('standalone').queryByText('Undo')).toBeNull();
+    expect(pane('standalone').queryByText('Revert')).toBeNull();
     expect(
       !!pane('standalone').queryByText(/INCOMING PAYMENTS TO CONFIRM/),
     ).toBe(canReceive);
@@ -499,7 +586,7 @@ it('stale reviewed Revert modal refuses replacement claim/version, current exact
   fireEvent.press(pane('standalone').getByText('Undo'));
   expect(screen.getByText('Undo Payment Claim?')).toBeTruthy();
   mockGetSettlement.mockResolvedValueOnce(
-    response([{ ...reviewed, claimId: 'replacement', version: 2 }]),
+    response([{ ...reviewed, claimId: 'claim_replacement', version: 2 }]),
   );
   fireEvent.press(screen.getByText('Revert'));
   await waitFor(() => expect(mockGetSettlement).toHaveBeenCalledTimes(2));
@@ -509,7 +596,7 @@ it('stale reviewed Revert modal refuses replacement claim/version, current exact
   expect(mockAction).not.toHaveBeenCalled();
   fireEvent.press(pane('standalone').getByText('Undo'));
   mockGetSettlement.mockResolvedValueOnce(
-    response([{ ...reviewed, claimId: 'replacement', version: 2 }]),
+    response([{ ...reviewed, claimId: 'claim_replacement', version: 2 }]),
   );
   fireEvent.press(screen.getByText('Revert'));
   await waitFor(() =>
@@ -517,7 +604,7 @@ it('stale reviewed Revert modal refuses replacement claim/version, current exact
       {
         tripId,
         transactionId: 'txn',
-        claimId: 'replacement',
+        claimId: 'claim_replacement',
         version: 2,
       },
       expect.any(Object),

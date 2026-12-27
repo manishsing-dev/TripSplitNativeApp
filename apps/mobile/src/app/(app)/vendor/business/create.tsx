@@ -80,8 +80,10 @@ import {
 } from '../../../../utils/onboardingWizard';
 import {
   savePrivateVendorDraft,
+  isKeyedDraftAttempt,
   type VendorDraftReceipt,
 } from '../../../../utils/vendorDraftSubmission';
+import { safeVendorSession } from '../../../../utils/vendorHomeScope';
 import { normalizeApiError } from '../../../../utils/error';
 import { haptics } from '../../../../utils/haptics';
 import { showToast } from '../../../../utils/toast';
@@ -488,7 +490,8 @@ function CreateBusinessWizardInner() {
   };
 
   const handleSubmit = async () => {
-    if (saveInFlight.current || receipt) return;
+    if (saveInFlight.current || (receipt && !isKeyedDraftAttempt(receipt)))
+      return;
     if (!isCurrentDraft()) {
       appAlert(
         'Review Draft',
@@ -553,6 +556,18 @@ function CreateBusinessWizardInner() {
       if (draft.latitude.trim()) payload.latitude = parseFloat(draft.latitude);
       if (draft.longitude.trim())
         payload.longitude = parseFloat(draft.longitude);
+      if (!draftScope || !isCurrentDraft()) return;
+      const currentSession = safeVendorSession(
+        await localVendorApi.getSession(),
+        draftScope,
+      );
+      if (!isCurrentDraft() || !currentSession.vendor) {
+        appAlert(
+          'Business account unavailable',
+          'Verify your current partner account before saving.',
+        );
+        return;
+      }
       const result = await savePrivateVendorDraft({
         existing: readVendorDraftReceipt(draftScope, activeRegionCode),
         region: activeRegionCode,
@@ -562,7 +577,16 @@ function CreateBusinessWizardInner() {
         services: draft.initialServices,
         isCurrent: isCurrentDraft,
         persist: saveReceipt,
-        create: data => createBusiness.mutateAsync(data),
+        authority: {
+          vendorId: currentSession.vendor.id,
+          draftReceiptsVersion: currentSession.draftReceiptsVersion,
+        },
+        create: (data, requestKey) =>
+          createBusiness.mutateAsync({
+            data,
+            requestKey,
+            region: activeRegionCode,
+          }),
         addMedia: (id, data) => localVendorApi.uploadMedia(id, data),
         addService: (id, data) => localVendorApi.createService(id, data),
       });
@@ -578,8 +602,22 @@ function CreateBusinessWizardInner() {
           'Could not store the draft attempt on this device. Try again when storage is available.',
         );
       } else if (result.kind === 'review_required') {
-        setReceipt({ phase: 'creating' });
+        setReceipt(
+          readVendorDraftReceipt(draftScope, activeRegionCode) || {
+            phase: 'creating',
+          },
+        );
+        appAlert(
+          'Save outcome not confirmed',
+          'Review your private listings. A safe recovery can only reuse the exact saved attempt on a supported server.',
+        );
       }
+    } catch (error) {
+      if (isCurrentDraft())
+        appAlert(
+          'Business account unavailable',
+          normalizeApiError(error).message,
+        );
     } finally {
       saveInFlight.current = false;
       if (isCurrentDraft()) setIsSavingDraft(false);
@@ -642,7 +680,9 @@ function CreateBusinessWizardInner() {
           >
             {saved
               ? 'This listing is not published. Booking and review approval are not part of saving a draft.'
-              : 'Check your listings in Partner Hub first. The last request may have reached the server. This device will not send a duplicate create request.'}
+              : isKeyedDraftAttempt(receipt)
+                ? 'Check your listings first, or retry the exact saved request. Recovery requires the current partner account and a supporting server.'
+                : 'Check your listings in Partner Hub first. The last request may have reached the server. This device will not send a duplicate create request.'}
           </Text>
           <Card variant="outlined" padding={16} style={{ width: '100%' }}>
             <SectionHeader
@@ -706,6 +746,24 @@ function CreateBusinessWizardInner() {
                   ]}
                 >
                   Continue listing setup
+                </Text>
+              </Pressable>
+            ) : isKeyedDraftAttempt(receipt) ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={handleSubmit}
+                style={[
+                  styles.primaryBtn,
+                  { backgroundColor: theme.colors.businessAccent },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.primaryBtnText,
+                    { color: theme.colors.businessAccentOn },
+                  ]}
+                >
+                  Retry exact saved draft
                 </Text>
               </Pressable>
             ) : null}
@@ -2010,7 +2068,9 @@ function CreateBusinessWizardInner() {
               completed={Boolean(
                 draft.coverPhotoUrl || draft.galleryUrls.length > 0,
               )}
-              label={`Photos: ${(draft.coverPhotoUrl ? 1 : 0) + draft.galleryUrls.length} uploaded`}
+              label={`Photos: ${
+                (draft.coverPhotoUrl ? 1 : 0) + draft.galleryUrls.length
+              } uploaded`}
               subtitle={
                 draft.coverPhotoUrl
                   ? 'Cover photo set'

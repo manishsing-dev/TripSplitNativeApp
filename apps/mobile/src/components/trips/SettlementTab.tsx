@@ -1,4 +1,10 @@
 import {
+  contributionNotice,
+  exactHistoryAmount,
+  settlementContributionBreakdown,
+  type ContributionBreakdown,
+} from '../../utils/settlementContributionLinks';
+import {
   isOutstandingSettlement,
   matchesSettlementParticipant,
   isVerifiedSettlementSnapshot,
@@ -253,47 +259,15 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
   const isAllSettled = pendingTxns.length === 0;
   const hasPersonalOutstanding = youPay.length > 0 || youReceive.length > 0;
 
-  const breakdownsByTxnKey = useMemo(() => {
-    const map = new Map<
-      string,
-      Array<{
-        title: string;
-        category: string;
-        amount: number;
-        date: string;
-        stopName: string;
-      }>
-    >();
-    if (!allExpenses.length || !transactions.length) return map;
-
-    for (const txn of transactions) {
-      const list = allExpenses
-        .filter((exp: any) => {
-          const isPayer = exp.paidBy === txn.to;
-          const isDebtor = exp.splits?.some(
-            (s: any) => s.userId === txn.from && !s.isPaid,
-          );
-          return isPayer && isDebtor;
-        })
-        .map((exp: any) => {
-          const split = exp.splits?.find((s: any) => s.userId === txn.from);
-          const stop = trip?.stops?.find((s: any) => s._id === exp.stopId);
-          return {
-            title: exp.title,
-            category: exp.category,
-            amount: split?.amountBase || 0,
-            date: exp.date,
-            stopName: stop?.name || '',
-          };
-        });
-      map.set(`${txn.from}:${txn.to}`, list);
-    }
-    return map;
-  }, [allExpenses, transactions, trip?.stops]);
-
-  const getBreakdown = (txn: any) => {
-    return breakdownsByTxnKey.get(`${txn.from}:${txn.to}`) || [];
-  };
+  const getBreakdown = (txn: any) =>
+    settlementContributionBreakdown(
+      isVerifiedSettlementSnapshot(settlement, actionTripId)
+        ? txn.settledExpenseIds
+        : undefined,
+      allExpenses,
+      trip?.stops || [],
+      txn.baseCurrency,
+    );
 
   const paymentLinkRequest = React.useRef(0);
   const currentPaymentTrip = React.useRef(actionTripId);
@@ -704,7 +678,10 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
                 ? 'Net balance is zero; transfers remain.'
                 : 'You have nothing to pay!'
               : netBalance > 0
-                ? `You are owed ${formatCurrency(Math.abs(netBalance), baseCurrency)}`
+                ? `You are owed ${formatCurrency(
+                    Math.abs(netBalance),
+                    baseCurrency,
+                  )}`
                 : `You owe ${formatCurrency(Math.abs(netBalance), baseCurrency)}`}
           </Text>
         </Card>
@@ -938,6 +915,8 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
                   hovered &&
                   ({ backgroundColor: theme.colors.overlayLight } as any),
               ]}
+              accessibilityRole="button"
+              accessibilityLabel="Settlement history"
               onPress={() => {
                 haptics.selection();
                 setShowHistory(true);
@@ -1074,7 +1053,8 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
                                   ? 'Payment Reverted'
                                   : h.action}
                   </Text>
-                  {h.amount ? (
+                  {exactHistoryAmount(h.amount) !== null ||
+                  h.action === 'payment_reverted' ? (
                     <Text
                       style={{
                         fontSize: 13,
@@ -1082,10 +1062,14 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
                         color: theme.colors.accent,
                       }}
                     >
-                      {formatCurrency(
-                        Number(h.amount) || 0,
-                        settlement?.baseCurrency || trip?.baseCurrency || 'INR',
-                      )}
+                      {exactHistoryAmount(h.amount) === null
+                        ? 'Amount unavailable'
+                        : formatCurrency(
+                            h.amount,
+                            settlement?.baseCurrency ||
+                              trip?.baseCurrency ||
+                              'INR',
+                          )}
                     </Text>
                   ) : null}
                 </View>
@@ -1130,7 +1114,7 @@ function PaymentRow({
   index,
 }: {
   txn: any;
-  breakdown: any[];
+  breakdown: ContributionBreakdown;
   expanded: boolean;
   onToggle: () => void;
   onPay: () => void;
@@ -1173,6 +1157,9 @@ function PaymentRow({
       style={isWebDesktop ? { height: '100%' } : {}}
     >
       <AnimatedPressable
+        testID={`settlement-breakdown-${txn._id}`}
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
         onPress={onToggle}
         onPressIn={handlePressIn}
         onPressOut={handlePressOut}
@@ -1370,7 +1357,7 @@ function PaymentRow({
             </View>
           )}
 
-          {expanded && breakdown.length > 0 && (
+          {expanded && (
             <View style={styles.breakdownWrap}>
               <View
                 style={[
@@ -1386,8 +1373,13 @@ function PaymentRow({
               >
                 Expense Breakdown
               </Text>
-              {breakdown.map((item, i) => (
-                <View key={i} style={styles.breakRow}>
+              {contributionNotice(breakdown) && (
+                <Text style={{ color: theme.colors.textSecondary }}>
+                  {contributionNotice(breakdown)}
+                </Text>
+              )}
+              {breakdown.rows.map(item => (
+                <View key={item.id} style={styles.breakRow}>
                   <View
                     style={[
                       styles.breakEmojiWrap,
@@ -1418,7 +1410,10 @@ function PaymentRow({
                         { color: theme.colors.textSecondary },
                       ]}
                     >
-                      {item.stopName} • {format(new Date(item.date), 'MMM d')}
+                      {item.stopName} •{' '}
+                      {item.date
+                        ? format(new Date(item.date), 'MMM d')
+                        : 'Date unavailable'}
                     </Text>
                   </View>
                   <Text
@@ -1427,7 +1422,9 @@ function PaymentRow({
                       { color: theme.colors.textPrimary },
                     ]}
                   >
-                    {formatCurrency(item.amount, baseCurrency)}
+                    {item.amount == null
+                      ? 'Amount unavailable'
+                      : formatCurrency(item.amount, baseCurrency) + ' total'}
                   </Text>
                 </View>
               ))}

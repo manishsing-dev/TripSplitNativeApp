@@ -1,6 +1,6 @@
 import AppIcon from '../../common/AppIcon';
 import React, { useState } from 'react';
-import { TravelPassport } from './TravelPassport';
+import { SeasonalTravelPassport } from './SeasonalTravelPassport';
 import { type PassportTrip } from './passportModel';
 import { View, Text, Platform, Pressable } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -98,7 +98,7 @@ export const StorySubView = ({
             </Text>
           </Pressable>
           {!classic ? (
-            <TravelPassport
+            <SeasonalTravelPassport
               key={passportTrip.id}
               trip={passportTrip}
               isDark={theme.isDark}

@@ -19,6 +19,7 @@ import {
 } from '../utils/notificationClaims';
 import {
   canRevertSettlement,
+  reviewedActorRevertTransaction,
   isOutstandingSettlement,
 } from '../utils/settlementState';
 
@@ -299,6 +300,46 @@ it('WAK-02 / WAK-10 keeps confirmed historical amounts out of outstanding, keeps
     client.getQueryData<any>(queryKeys.settlements.detail(tripId)).settlement
       .transactions,
   ).toEqual(transactions);
+});
+
+it('WAK-UPI-01 only an exact payer may withdraw a reported claim', () => {
+  const tx = {
+    from: 'alice',
+    to: 'bob',
+    status: 'initiated',
+    claimId: 'claim_test',
+    version: 4,
+  };
+  const payer = new Set(['alice']);
+  const recipient = new Set(['bob']);
+  const observer = new Set(['trip-admin']);
+  expect(reviewedActorRevertTransaction(tx, payer)).toEqual({
+    claimId: 'claim_test',
+    version: 4,
+  });
+  expect(reviewedActorRevertTransaction(tx, recipient)).toBeNull();
+  expect(reviewedActorRevertTransaction(tx, observer)).toBeNull();
+  expect(
+    reviewedActorRevertTransaction({ ...tx, status: 'disputed' }, recipient),
+  ).toBeNull();
+  expect(
+    reviewedActorRevertTransaction(
+      { ...tx, status: 'initiated', claimId: null },
+      recipient,
+    ),
+  ).toBeNull();
+  expect(
+    reviewedActorRevertTransaction(
+      { ...tx, status: 'disputed', claimId: null },
+      recipient,
+    ),
+  ).toEqual({ claimId: null, version: 4 });
+  expect(
+    reviewedActorRevertTransaction(
+      { ...tx, status: 'disputed', claimId: 'legacy' },
+      recipient,
+    ),
+  ).toBeNull();
 });
 
 it('WAK-13 never relabels an exact terminal withdrawn claim from a contradictory stale terminal response', () => {

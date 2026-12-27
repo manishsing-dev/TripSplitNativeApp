@@ -123,8 +123,12 @@ export const localVendorApi = {
         hasVendorAccount: boolean;
         vendor: VendorProfile | null;
         token: string | null;
+        draftReceiptsVersion?: number;
       };
-    }>('/vendor/session'),
+    }>('/vendor/session', {
+      ...{ _skipEtagCache: true },
+      headers: { 'Cache-Control': 'no-store' },
+    }),
 
   activateBusinessMode: (phone?: string) =>
     apiClient.post<{
@@ -172,11 +176,23 @@ export const localVendorApi = {
       },
     }),
 
-  createBusiness: (data: Partial<Business>) =>
-    apiClient.post<{ success: boolean; data: Business }>(
-      '/vendor/businesses',
-      data,
-    ),
+  createBusiness: (
+    data: Partial<Business>,
+    requestKey?: string,
+    region?: string,
+  ) =>
+    apiClient.post<{
+      success: boolean;
+      data: Business;
+      draftRequestKey?: string;
+      replayed?: boolean;
+    }>('/vendor/businesses', data, {
+      ...{ _skipTransientRetry: true },
+      headers: {
+        ...(requestKey ? { 'Idempotency-Key': requestKey } : {}),
+        ...(region ? { 'X-Region-Code': region } : {}),
+      },
+    }),
 
   getBusinessById: (id: string, options?: { view?: 'summary' | 'full' }) =>
     apiClient.get<{ success: boolean; data: Business }>(

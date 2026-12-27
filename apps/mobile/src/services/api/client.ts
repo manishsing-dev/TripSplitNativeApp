@@ -413,7 +413,12 @@ class ApiClient {
     error: AxiosError,
     reqConfig?: AxiosRequestConfig & { _retryCount?: number },
   ): boolean {
-    if (!reqConfig) return false;
+    if (
+      !reqConfig ||
+      (reqConfig as AxiosRequestConfig & { _skipTransientRetry?: boolean })
+        ._skipTransientRetry
+    )
+      return false;
     const attempt = reqConfig._retryCount ?? 0;
     if (attempt >= this.maxTransientRetries) return false;
     if (

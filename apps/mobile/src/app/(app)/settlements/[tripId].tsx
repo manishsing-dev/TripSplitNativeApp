@@ -1,3 +1,9 @@
+import {
+  contributionNotice,
+  exactHistoryAmount,
+  settlementContributionBreakdown,
+  type ContributionBreakdown,
+} from '../../../utils/settlementContributionLinks';
 import { LocalSettlementPreview } from '../../../components/trips/LocalSettlementPreview';
 // app/(app)/settlements.tsx
 import React, { useState, useMemo, useCallback } from 'react';
@@ -53,12 +59,11 @@ import { showToast } from '../../../utils/toast';
 import {
   isOutstandingSettlement,
   canRevertSettlement,
-  reviewedRevertTransaction,
+  reviewedActorRevertTransaction,
   reviewedPayerTransaction,
   isVerifiedSettlementSnapshot,
   type SettlementPayerReview,
   matchesSettlementParticipant,
-  settlementIdentity,
 } from '../../../utils/settlementState';
 import { getSessionEpoch, onSyncAccountChange } from '../../../db/sessionEpoch';
 import {
@@ -282,8 +287,6 @@ export default function SettlementScreen() {
     [user],
   );
 
-  const getParticipantId = (p: unknown): string => settlementIdentity(p) || '';
-
   const isToMe = useCallback(
     (t: any) => matchesSettlementParticipant(t.to, currentUids),
     [currentUids],
@@ -327,67 +330,16 @@ export default function SettlementScreen() {
     (t: any) => t.status === 'confirmed',
   );
 
-  const isTripAdmin = useMemo(() => {
-    if (!trip || !currentUids.size) return false;
-    const currentMember = trip.members?.find((m: any) =>
-      matchesSettlementParticipant(m.userId, currentUids),
-    );
-    return (
-      currentMember?.role === 'admin' ||
-      matchesSettlementParticipant(trip.createdBy, currentUids)
-    );
-  }, [trip, currentUids]);
-
   // Breakdown mapping
-  const breakdownsByTxnKey = useMemo(() => {
-    const map = new Map<
-      string,
-      Array<{
-        title: string;
-        category: string;
-        amount: number;
-        date: string;
-        stopName: string;
-      }>
-    >();
-    if (!allExpenses.length || !transactions.length) return map;
-
-    for (const txn of transactions) {
-      const list = allExpenses
-        .filter((exp: any) => {
-          const toId = getParticipantId(txn.to);
-          const fromId = getParticipantId(txn.from);
-          const isPayer = getParticipantId(exp.paidBy) === toId;
-          const isDebtor = exp.splits?.some(
-            (s: any) => getParticipantId(s.userId) === fromId && !s.isPaid,
-          );
-          return isPayer && isDebtor;
-        })
-        .map((exp: any) => {
-          const fromId = getParticipantId(txn.from);
-          const split = exp.splits?.find(
-            (s: any) => getParticipantId(s.userId) === fromId,
-          );
-          const stop = trip?.stops?.find((s: any) => s._id === exp.stopId);
-          return {
-            title: exp.title,
-            category: exp.category,
-            amount: split?.amountBase || 0,
-            date: exp.date,
-            stopName: stop?.name || '',
-          };
-        });
-      map.set(`${txn.from}:${txn.to}`, list);
-    }
-    return map;
-  }, [allExpenses, transactions, trip?.stops]);
-
-  const getBreakdown = useCallback(
-    (txn: any) => {
-      return breakdownsByTxnKey.get(`${txn.from}:${txn.to}`) || [];
-    },
-    [breakdownsByTxnKey],
-  );
+  const getBreakdown = (txn: any) =>
+    settlementContributionBreakdown(
+      isVerifiedSettlementSnapshot(settlement, actionTripId)
+        ? txn.settledExpenseIds
+        : undefined,
+      allExpenses,
+      trip?.stops || [],
+      txn.baseCurrency,
+    );
 
   // Actions
   const handleCalculate = () => {
@@ -735,8 +687,9 @@ export default function SettlementScreen() {
       ? 'This will reset this disputed transfer back to pending status for a fresh payment or calculation.'
       : 'This withdraws your unconfirmed payment claim and resets the transfer back to pending.';
 
-    const expected = reviewedRevertTransaction(
+    const expected = reviewedActorRevertTransaction(
       transactions.find((t: any) => t._id === txnId),
+      currentUids,
     );
     if (!expected) {
       showToast.info(
@@ -748,11 +701,15 @@ export default function SettlementScreen() {
     const epoch = getSessionEpoch();
     const execute = async () => {
       const result = await refetchSettlement();
-      if (epoch !== getSessionEpoch()) return;
+      if (
+        epoch !== getSessionEpoch() ||
+        currentPaymentTrip.current !== actionTripId
+      )
+        return;
       const latest = result.data?.settlement?.transactions?.find(
         (t: any) => t._id === txnId,
       );
-      const review = reviewedRevertTransaction(latest);
+      const review = reviewedActorRevertTransaction(latest, currentUids);
       if (
         result.isError ||
         result.data?.canonicalTripId !== actionTripId ||
@@ -1032,6 +989,8 @@ export default function SettlementScreen() {
 
           <View style={styles.headerActions}>
             <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Settlement history"
               onPress={() => setShowHistory(true)}
               style={({ pressed }) => [
                 styles.iconBtn,
@@ -1429,7 +1388,7 @@ export default function SettlementScreen() {
                         onReject={() => {}}
                         onRemind={() => {}}
                         onRevert={
-                          reviewedRevertTransaction(txn)
+                          reviewedActorRevertTransaction(txn, currentUids)
                             ? () => handleRevertPayment(txn._id, txn.status)
                             : undefined
                         }
@@ -1474,7 +1433,7 @@ export default function SettlementScreen() {
                         onReject={() => promptReject(txn._id, txn.claimId)}
                         onRemind={() => handleRemind(txn._id)}
                         onRevert={
-                          reviewedRevertTransaction(txn)
+                          reviewedActorRevertTransaction(txn, currentUids)
                             ? () => handleRevertPayment(txn._id, txn.status)
                             : undefined
                         }
@@ -1575,29 +1534,6 @@ export default function SettlementScreen() {
                               {txn.status === 'initiated' ? 'Sent' : txn.status}
                             </Text>
                           </View>
-                          {isTripAdmin && !!reviewedRevertTransaction(txn) && (
-                            <Pressable
-                              onPress={() =>
-                                handleRevertPayment(txn._id, txn.status)
-                              }
-                              hitSlop={8}
-                              style={({ pressed }) => [
-                                {
-                                  padding: 4,
-                                  borderRadius: 6,
-                                  backgroundColor: theme.colors.background,
-                                  marginLeft: 6,
-                                },
-                                pressed && { opacity: 0.6 },
-                              ]}
-                            >
-                              <AppIcon
-                                name="rotate-ccw"
-                                size={12}
-                                color={theme.colors.textSecondary}
-                              />
-                            </Pressable>
-                          )}
                         </View>
                       </View>
                     ))}
@@ -1902,17 +1838,16 @@ export default function SettlementScreen() {
                         >
                           {actionLabel}
                         </Text>
-                        {h.amount ? (
+                        {exactHistoryAmount(h.amount) !== null || isReverted ? (
                           <Text
                             style={[
                               styles.timelineAmountText,
                               { color: iconColor },
                             ]}
                           >
-                            {formatCurrency(
-                              Number(h.amount) || 0,
-                              baseCurrency,
-                            )}
+                            {exactHistoryAmount(h.amount) === null
+                              ? 'Amount unavailable'
+                              : formatCurrency(h.amount, baseCurrency)}
                           </Text>
                         ) : null}
                       </View>
@@ -1952,7 +1887,18 @@ export default function SettlementScreen() {
         title="Send payment claim"
         description={
           paymentClaim
-            ? `Only report a payment you have already made to ${paymentClaim.recipient}. The reviewed balance is ${paymentClaim.currency} ${paymentClaim.balance.toLocaleString('en-IN', { minimumFractionDigits: paymentClaim.exponent, maximumFractionDigits: paymentClaim.exponent })}. The recipient must confirm receipt.${paymentClaim.receiptLocked ? ' A previous reviewed request is saved; retry only that exact amount.' : ''}`
+            ? `Only report a payment you have already made to ${
+                paymentClaim.recipient
+              }. The reviewed balance is ${
+                paymentClaim.currency
+              } ${paymentClaim.balance.toLocaleString('en-IN', {
+                minimumFractionDigits: paymentClaim.exponent,
+                maximumFractionDigits: paymentClaim.exponent,
+              })}. The recipient must confirm receipt.${
+                paymentClaim.receiptLocked
+                  ? ' A previous reviewed request is saved; retry only that exact amount.'
+                  : ''
+              }`
             : undefined
         }
         primaryAction={{
@@ -1971,7 +1917,9 @@ export default function SettlementScreen() {
         testID="settlement-payment-claim"
       >
         <TextInput
-          accessibilityLabel={`Payment amount (${paymentClaim?.currency || baseCurrency})`}
+          accessibilityLabel={`Payment amount (${
+            paymentClaim?.currency || baseCurrency
+          })`}
           placeholder="Leave blank for the full balance"
           placeholderTextColor={theme.colors.textTertiary}
           keyboardType="decimal-pad"
@@ -2084,7 +2032,7 @@ function BentoPaymentCard({
 }: {
   txn: any;
   type: 'pay' | 'receive';
-  breakdown: any[];
+  breakdown: ContributionBreakdown;
   expanded: boolean;
   onToggle: () => void;
   onPay: () => void;
@@ -2119,7 +2067,13 @@ function BentoPaymentCard({
       ]}
     >
       {/* Top Main Row */}
-      <Pressable onPress={onToggle} style={styles.paymentCardHeader}>
+      <Pressable
+        testID={`settlement-breakdown-${txn._id}`}
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+        onPress={onToggle}
+        style={styles.paymentCardHeader}
+      >
         <View style={styles.payerLeftGroup}>
           <Avatar
             fallback={personName ? personName.charAt(0).toUpperCase() : '?'}
@@ -2211,28 +2165,26 @@ function BentoPaymentCard({
             </Text>
           ) : null}
 
-          {breakdown.length > 0 && (
-            <View
+          <View
+            style={[
+              styles.detailChevronPill,
+              { backgroundColor: theme.colors.background },
+            ]}
+          >
+            <Text
               style={[
-                styles.detailChevronPill,
-                { backgroundColor: theme.colors.background },
+                styles.detailChevronText,
+                { color: theme.colors.textSecondary },
               ]}
             >
-              <Text
-                style={[
-                  styles.detailChevronText,
-                  { color: theme.colors.textSecondary },
-                ]}
-              >
-                {expanded ? 'Hide Details' : 'View Split'}
-              </Text>
-              <AppIcon
-                name={expanded ? 'chevron-up' : 'chevron-down'}
-                size={11}
-                color={theme.colors.textSecondary}
-              />
-            </View>
-          )}
+              {expanded ? 'Hide Details' : 'Expense Links'}
+            </Text>
+            <AppIcon
+              name={expanded ? 'chevron-up' : 'chevron-down'}
+              size={11}
+              color={theme.colors.textSecondary}
+            />
+          </View>
         </View>
       </Pressable>
 
@@ -2595,7 +2547,7 @@ function BentoPaymentCard({
       )}
 
       {/* Expanded Expense Breakdown */}
-      {expanded && breakdown.length > 0 && (
+      {expanded && (
         <View
           style={[
             styles.breakdownCard,
@@ -2610,8 +2562,13 @@ function BentoPaymentCard({
           >
             LINKED EXPENSE BREAKDOWN
           </Text>
-          {breakdown.map((item, i) => (
-            <View key={i} style={styles.breakdownRow}>
+          {contributionNotice(breakdown) && (
+            <Text style={{ color: theme.colors.textSecondary }}>
+              {contributionNotice(breakdown)}
+            </Text>
+          )}
+          {breakdown.rows.map(item => (
+            <View key={item.id} style={styles.breakdownRow}>
               <View
                 style={[
                   styles.breakdownIconWrap,
@@ -2641,7 +2598,9 @@ function BentoPaymentCard({
                   ]}
                 >
                   {item.stopName ? `${item.stopName} · ` : ''}
-                  {format(new Date(item.date), 'MMM d')}
+                  {item.date
+                    ? format(new Date(item.date), 'MMM d')
+                    : 'Date unavailable'}
                 </Text>
               </View>
               <Text
@@ -2650,7 +2609,12 @@ function BentoPaymentCard({
                   { color: theme.colors.textPrimary },
                 ]}
               >
-                {formatCurrency(item.amount, txn.baseCurrency || baseCurrency)}
+                {item.amount == null
+                  ? 'Amount unavailable'
+                  : formatCurrency(
+                      item.amount,
+                      txn.baseCurrency || baseCurrency,
+                    ) + ' total'}
               </Text>
             </View>
           ))}

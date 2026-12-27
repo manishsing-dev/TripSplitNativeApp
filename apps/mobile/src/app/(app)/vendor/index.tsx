@@ -21,7 +21,7 @@ import { haptics } from '../../../utils/haptics';
 import {
   useAllVendorBookingRequests,
   useUpdateBookingRequestStatus,
-  useVendorBusinessesSummary,
+  useVendorBusinessesDirectory,
   useActivateBusinessMode,
   useVendorDashboardSummary,
   useVendorOrganization,
@@ -55,16 +55,12 @@ function VendorDashboardInner() {
   const {
     data: sessionData,
     isLoading: isSessionLoading,
+    isError: sessionError,
     refetch: refetchSession,
   } = useVendorSession();
 
   const hasVendor = !!(sessionData?.hasVendorAccount && sessionData?.vendor);
   const profile = sessionData?.vendor;
-
-  const [bizPage, setBizPage] = React.useState(1);
-  const [accumulatedBusinesses, setAccumulatedBusinesses] = React.useState<
-    Business[]
-  >([]);
 
   const {
     data: businessesPageData,
@@ -72,35 +68,18 @@ function VendorDashboardInner() {
     isFetching: isBizFetching,
     error: bizError,
     refetch: refetchBiz,
-  } = useVendorBusinessesSummary({
-    page: bizPage,
+    hasNextPage: hasMoreBusinesses,
+    fetchNextPage,
+  } = useVendorBusinessesDirectory({
     limit: 20,
     enabled: hasVendor,
+    vendorId: profile?.id,
   });
-
-  React.useEffect(() => {
-    const items = businessesPageData?.items;
-    if (!Array.isArray(items)) return;
-    setAccumulatedBusinesses(prev => {
-      if (bizPage <= 1) return items;
-      const seen = new Set(prev.map(b => b.id));
-      const merged = [...prev];
-      for (const item of items) {
-        if (!seen.has(item.id)) {
-          seen.add(item.id);
-          merged.push(item);
-        }
-      }
-      return merged;
-    });
-  }, [businessesPageData, bizPage]);
-
-  const rawBusinesses = accumulatedBusinesses;
-  const hasMoreBusinesses = Boolean(businessesPageData?.pagination?.hasMore);
-
+  const rawBusinesses = businessesPageData?.items ?? [];
   const { data: dashboardStats, refetch: refetchDash } =
     useVendorDashboardSummary(hasVendor);
-  const { data: organization, refetch: refetchOrg } = useVendorOrganization();
+  const { data: organization, refetch: refetchOrg } =
+    useVendorOrganization(hasVendor);
   const { data: payoutsData, refetch: refetchPayouts } =
     useVendorPayouts(hasVendor);
   const { data: rawBookings = [], refetch: refetchBookings } =
@@ -124,22 +103,28 @@ function VendorDashboardInner() {
     'ALL' | 'VERIFIED' | 'PENDING'
   >('ALL');
 
-  // Telemetry counts (prefer full server summary counts, fall back to loaded rows)
+  // A loaded page is not the complete directory. Prefer explicit counts.
+  const totalBusinessesCount =
+    dashboardStats?.businessesCount ?? businessesPageData?.pagination.total;
+  const complete = Boolean(
+    businessesPageData &&
+    !hasMoreBusinesses &&
+    businesses.length === businessesPageData.pagination.total,
+  );
   const verifiedCount =
     dashboardStats?.verifiedCount ??
-    businesses.filter(b => b.verificationStatus?.toUpperCase() === 'VERIFIED')
-      .length;
-
+    (complete
+      ? businesses.filter(
+          b => b.verificationStatus.toLowerCase() === 'verified',
+        ).length
+      : undefined);
   const pendingCount =
     dashboardStats?.underReviewCount ??
-    businesses.filter(
-      b =>
-        !b.verificationStatus ||
-        b.verificationStatus.toUpperCase() === 'PENDING',
-    ).length;
-
-  const totalBusinessesCount =
-    dashboardStats?.businessesCount ?? businesses.length;
+    (complete
+      ? businesses.filter(
+          b => b.verificationStatus.toLowerCase() !== 'verified',
+        ).length
+      : undefined);
 
   const filteredBusinesses = useMemo(() => {
     return businesses.filter(b => {
@@ -171,7 +156,6 @@ function VendorDashboardInner() {
   };
 
   const handleRefresh = () => {
-    setBizPage(1);
     refetchSession();
     if (hasVendor) {
       refetchBiz();
@@ -260,12 +244,32 @@ function VendorDashboardInner() {
           showsVerticalScrollIndicator={false}
         >
           {/* State 1: User hasn't activated Business Mode yet */}
-          {!hasVendor && !isSessionLoading ? (
+          {sessionError || (!isSessionLoading && !sessionData) ? (
+            <EmptyState
+              icon="alert-circle"
+              title="Could not verify business session"
+              description="Retry to verify your current partner account."
+              actionLabel="Retry"
+              onAction={handleRefresh}
+            />
+          ) : !hasVendor && sessionData?.hasVendorAccount === false ? (
             <VendorActivationCard
               displayName={user?.displayName}
               email={user?.email}
               isActivating={activateBusinessMode.isPending}
               onActivate={handleActivate}
+            />
+          ) : !hasVendor || isLoading ? (
+            <Text style={{ color: theme.colors.textSecondary }}>
+              Checking current business account…
+            </Text>
+          ) : bizError ? (
+            <EmptyState
+              icon="alert-circle"
+              title="Could not load businesses"
+              description="Retry to verify the listing directory."
+              actionLabel="Retry"
+              onAction={handleRefresh}
             />
           ) : (
             <>
@@ -353,8 +357,11 @@ function VendorDashboardInner() {
                       { color: theme.colors.textSecondary },
                     ]}
                   >
-                    {totalBusinessesCount} registered business
-                    {totalBusinessesCount === 1 ? '' : 'es'}
+                    {totalBusinessesCount === undefined
+                      ? 'Listing count unavailable'
+                      : `${totalBusinessesCount} registered business${
+                          totalBusinessesCount === 1 ? '' : 'es'
+                        }`}
                   </Text>
                 </View>
 
@@ -422,7 +429,7 @@ function VendorDashboardInner() {
                         },
                       ]}
                     >
-                      All ({totalBusinessesCount})
+                      All ({totalBusinessesCount ?? '—'})
                     </Text>
                   </TouchableOpacity>
 
@@ -456,7 +463,7 @@ function VendorDashboardInner() {
                         },
                       ]}
                     >
-                      Verified ({verifiedCount})
+                      Verified ({verifiedCount ?? '—'})
                     </Text>
                   </TouchableOpacity>
 
@@ -490,7 +497,7 @@ function VendorDashboardInner() {
                         },
                       ]}
                     >
-                      Pending ({pendingCount})
+                      Not verified ({pendingCount ?? '—'})
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -547,7 +554,7 @@ function VendorDashboardInner() {
                   })}
                   {hasMoreBusinesses && (
                     <TouchableOpacity
-                      onPress={() => setBizPage(p => p + 1)}
+                      onPress={() => void fetchNextPage()}
                       disabled={isBizFetching}
                       style={[
                         styles.bizFilterPill,

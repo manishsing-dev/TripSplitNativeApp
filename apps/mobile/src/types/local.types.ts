@@ -325,6 +325,8 @@ export interface VendorOrganizationSummary {
 
 export interface VendorOrganizationPortfolio extends VendorOrganizationSummary {
   regionCode: string;
+  kycState?: string;
+  reliabilityScore?: number | null;
   logoUrl?: string | null;
   bio?: string | null;
   businessesCount: number;

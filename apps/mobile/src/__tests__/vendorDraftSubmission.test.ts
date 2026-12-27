@@ -126,3 +126,152 @@ it('permits retry only after explicit pre-write validation rejection', async () 
   });
   expect(t.getReceipt()).toBeNull();
 });
+
+it('reuses an exact versioned UUID after the server commits but response is lost, without replaying children', async () => {
+  const t = make();
+  const authority = { vendorId: 'vendor-a', draftReceiptsVersion: 1 };
+  const listing = { businessName: 'Synthetic listing', category: 'hotel' };
+  const create = jest.fn(
+    async (_body: Record<string, unknown>, key?: string) => ({
+      success: true,
+      draftRequestKey: key,
+      replayed: true,
+      data: {
+        id: 'test-listing',
+        vendorId: 'vendor-a',
+        regionCode: 'IN',
+        ...listing,
+        status: 'draft',
+        verificationStatus: 'pending',
+        kycState: 'DRAFT',
+      },
+    }),
+  );
+  create.mockRejectedValueOnce(new Error('lost committed receipt'));
+  const input = { ...t.input, authority, listing, create };
+  expect(await savePrivateVendorDraft(input)).toEqual({
+    kind: 'review_required',
+  });
+  const stored = t.getReceipt();
+  expect(stored).toMatchObject({
+    phase: 'creating',
+    version: 1,
+    vendorId: 'vendor-a',
+    key: expect.any(String),
+    fingerprint: expect.stringMatching(/^[0-9a-f]{64}$/),
+  });
+  expect(JSON.stringify(stored)).not.toContain('Synthetic listing');
+  expect(
+    await savePrivateVendorDraft({
+      ...input,
+      existing: stored,
+      listing: { ...listing, businessName: 'Changed' },
+    }),
+  ).toEqual({ kind: 'review_required' });
+  expect(
+    await savePrivateVendorDraft({
+      ...input,
+      existing: stored,
+      authority: { ...authority, vendorId: 'vendor-b' },
+    }),
+  ).toEqual({ kind: 'review_required' });
+  expect(
+    await savePrivateVendorDraft({
+      ...input,
+      existing: stored,
+      authority: { vendorId: 'vendor-a' },
+    }),
+  ).toEqual({ kind: 'review_required' });
+  expect(
+    await savePrivateVendorDraft({
+      ...input,
+      existing: stored,
+      coverUrl: 'https://example.test/changed.jpg',
+    }),
+  ).toEqual({ kind: 'review_required' });
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(
+    await savePrivateVendorDraft({ ...input, existing: stored }),
+  ).toMatchObject({
+    kind: 'saved',
+    receipt: {
+      businessId: 'test-listing',
+      complete: false,
+      mediaSaved: 0,
+      servicesSaved: 0,
+    },
+  });
+  expect(create.mock.calls[0]?.[1]).toEqual(create.mock.calls[1]?.[1]);
+  expect(t.addMedia).not.toHaveBeenCalled();
+  expect(t.addService).not.toHaveBeenCalled();
+});
+
+it('does not clear an uncertain keyed receipt on replay validation error or accept mismatched server proof', async () => {
+  const t = make();
+  const authority = { vendorId: 'vendor-a', draftReceiptsVersion: 1 };
+  const listing = { businessName: 'Synthetic listing', category: 'hotel' };
+  const create = jest.fn(
+    async (_body: Record<string, unknown>, _key?: string) => ({
+      success: true,
+      draftRequestKey: 'wrong-key',
+      replayed: true,
+      data: {
+        id: 'test-listing',
+        vendorId: 'vendor-a',
+        regionCode: 'IN',
+        ...listing,
+        status: 'draft',
+        verificationStatus: 'pending',
+        kycState: 'DRAFT',
+      },
+    }),
+  );
+  const input = { ...t.input, authority, listing, create };
+  create.mockRejectedValueOnce(new Error('timeout'));
+  await savePrivateVendorDraft(input);
+  const stored = t.getReceipt();
+  create.mockRejectedValueOnce({ code: 'VALIDATION_ERROR', statusCode: 422 });
+  expect(await savePrivateVendorDraft({ ...input, existing: stored })).toEqual({
+    kind: 'review_required',
+  });
+  expect(t.getReceipt()).toEqual(stored);
+  expect(await savePrivateVendorDraft({ ...input, existing: stored })).toEqual({
+    kind: 'review_required',
+  });
+  expect(t.getReceipt()).toEqual(stored);
+  expect(t.addMedia).not.toHaveBeenCalled();
+});
+
+it('requires exact private listing proof on supported fresh create and confirms each child only once', async () => {
+  const t = make();
+  const listing = { businessName: 'Synthetic listing', category: 'hotel' };
+  const create = jest.fn(
+    async (_body: Record<string, unknown>, key?: string) => ({
+      success: true,
+      draftRequestKey: key,
+      replayed: false,
+      data: {
+        id: 'test-listing',
+        vendorId: 'vendor-a',
+        regionCode: 'IN',
+        ...listing,
+        status: 'draft',
+        verificationStatus: 'pending',
+        kycState: 'DRAFT',
+      },
+    }),
+  );
+  const input = {
+    ...t.input,
+    listing,
+    authority: { vendorId: 'vendor-a', draftReceiptsVersion: 1 },
+    create,
+  };
+  expect(await savePrivateVendorDraft(input)).toMatchObject({
+    kind: 'saved',
+    receipt: { complete: true, mediaSaved: 1, servicesSaved: 1 },
+  });
+  await savePrivateVendorDraft({ ...input, existing: t.getReceipt() });
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(t.addService).toHaveBeenCalledTimes(1);
+});

@@ -230,11 +230,21 @@ function VendorOrganizationInner() {
             <StatCard
               icon="shield"
               title="Reliability"
-              amount={`${Math.round(org?.reliabilityScore ?? 100)}%`}
+              amount={
+                typeof org?.reliabilityScore === 'number' &&
+                Number.isFinite(org.reliabilityScore)
+                  ? `${Math.round(org.reliabilityScore)}%`
+                  : '—'
+              }
               currency=""
-              subtitle="Fulfillment score"
+              subtitle={
+                typeof org?.reliabilityScore === 'number' &&
+                Number.isFinite(org.reliabilityScore)
+                  ? 'Fulfillment score'
+                  : 'Score unavailable'
+              }
               variant={
-                (org?.reliabilityScore ?? 100) >= 85 ? 'success' : 'warning'
+                (org?.reliabilityScore ?? -1) >= 85 ? 'success' : 'warning'
               }
               style={{ flex: 1 }}
             />
@@ -258,7 +268,9 @@ function VendorOrganizationInner() {
               <ChecklistRow
                 completed={isVerified}
                 label={`Public Operator Page: /org/${org.slug}`}
-                subtitle={`${linkedBusinesses.length} linked propert${linkedBusinesses.length === 1 ? 'y' : 'ies'} · Region ${org.regionCode || 'IN'}`}
+                subtitle={`${linkedBusinesses.length} linked propert${
+                  linkedBusinesses.length === 1 ? 'y' : 'ies'
+                } · Region ${org.regionCode || 'IN'}`}
                 actionLabel="Preview"
                 onPress={() => {
                   haptics.light();
@@ -432,7 +444,10 @@ function VendorOrganizationInner() {
                     String(biz.kycState || '').toUpperCase() === 'APPROVED_LIVE'
                   }
                   label={biz.businessName}
-                  subtitle={`${(biz.category || 'business').replace(/_/g, ' ')} · ${biz.city || 'Location unset'}`}
+                  subtitle={`${(biz.category || 'business').replace(
+                    /_/g,
+                    ' ',
+                  )} · ${biz.city || 'Location unset'}`}
                   actionLabel="Manage"
                   onPress={() =>
                     router.push(`/(app)/vendor/business/${biz.id}` as any)

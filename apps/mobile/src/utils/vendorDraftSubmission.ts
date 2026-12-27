@@ -2,15 +2,54 @@
  * Mobile onboarding is intentionally private: no KYC request, publication,
  * booking or payment action belongs to saving a listing draft.
  *
- * The current create endpoint has no server operation key. Persist an attempt
- * before dispatch and never repeat a write after an ambiguous response.
+ * Persist an attempt before dispatch. Only a versioned server receipt allows
+ * explicit replay of the exact same private listing; never replay children.
  */
 import type { WizardDraftService } from './onboardingWizard';
 import { verifyDraftVendorPrice } from './vendorServicePrice';
 import { explicitInventory } from './vendorServiceCatalog';
+import { settlementBodyFingerprint } from './settlementBodyFingerprint';
+import { generateUUID } from './uuid';
+
+type KeyedDraftAttempt = {
+  phase: 'creating';
+  version: 1;
+  key: string;
+  fingerprint: string;
+  vendorId: string;
+};
+const UUID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+export function isKeyedDraftAttempt(
+  value: unknown,
+): value is KeyedDraftAttempt {
+  const item = object(value);
+  return (
+    item?.phase === 'creating' &&
+    item.version === 1 &&
+    typeof item.key === 'string' &&
+    UUID.test(item.key) &&
+    typeof item.fingerprint === 'string' &&
+    /^[0-9a-f]{64}$/.test(item.fingerprint) &&
+    canonicalId(item.vendorId) !== null
+  );
+}
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  const item = object(value);
+  return item
+    ? Object.fromEntries(
+        Object.keys(item)
+          .sort()
+          .filter(k => item[k] !== undefined)
+          .map(k => [k, canonical(item[k])]),
+      )
+    : value;
+}
 
 export type VendorDraftReceipt =
   | { phase: 'creating' }
+  | KeyedDraftAttempt
   | {
       phase: 'saved';
       businessId: string;
@@ -19,7 +58,12 @@ export type VendorDraftReceipt =
       complete: boolean;
     };
 
-type Response = { success?: unknown; data?: unknown };
+type Response = {
+  success?: unknown;
+  data?: unknown;
+  draftRequestKey?: unknown;
+  replayed?: unknown;
+};
 const object = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -35,7 +79,8 @@ export function isVendorDraftReceipt(
 ): value is VendorDraftReceipt {
   const item = object(value);
   if (!item) return false;
-  if (item.phase === 'creating') return true;
+  if (item.phase === 'creating')
+    return Object.keys(item).length === 1 || isKeyedDraftAttempt(item);
   return (
     item.phase === 'saved' &&
     canonicalId(item.businessId) !== null &&
@@ -52,11 +97,28 @@ export function isVendorDraftReceipt(
 export function verifiedPrivateListingId(
   response: Response,
   expectedRegion: string,
+  authority?: {
+    vendorId: string;
+    listing: Record<string, unknown>;
+    key?: string;
+  },
 ): string | null {
   const data = object(response?.data);
   if (response?.success !== true || !data || data.status !== 'draft')
     return null;
   if (data.regionCode !== expectedRegion) return null;
+  if (
+    authority &&
+    (data.vendorId !== authority.vendorId ||
+      data.businessName !== authority.listing.businessName ||
+      data.category !== authority.listing.category ||
+      data.verificationStatus !== 'pending' ||
+      data.kycState !== 'DRAFT' ||
+      (authority.key &&
+        (response.draftRequestKey !== authority.key ||
+          typeof response.replayed !== 'boolean')))
+  )
+    return null;
   return canonicalId(data.id);
 }
 
@@ -129,7 +191,11 @@ interface DraftSubmissionOptions {
   services: WizardDraftService[];
   isCurrent: () => boolean;
   persist: (receipt: VendorDraftReceipt | null) => boolean;
-  create: (data: Record<string, unknown>) => Promise<Response>;
+  authority?: { vendorId: string; draftReceiptsVersion?: number };
+  create: (
+    data: Record<string, unknown>,
+    requestKey?: string,
+  ) => Promise<Response>;
   addMedia: (
     id: string,
     data: {
@@ -155,7 +221,8 @@ export async function savePrivateVendorDraft(
   const { existing, isCurrent, persist, create, addMedia, addService } =
     options;
   if (!isCurrent()) return { kind: 'account_changed' };
-  if (existing?.phase === 'creating') return { kind: 'review_required' };
+  if (existing?.phase === 'creating' && !isKeyedDraftAttempt(existing))
+    return { kind: 'review_required' };
   if (existing?.phase === 'saved') return { kind: 'saved', receipt: existing };
   // Build and validate every service before dispatching the listing create.
   let services: ReturnType<typeof privateServicePayload>[];
@@ -164,17 +231,62 @@ export async function savePrivateVendorDraft(
   } catch (error) {
     return { kind: 'rejected', error };
   }
-  if (!persist({ phase: 'creating' })) return { kind: 'not_sent' };
+  const supported =
+    options.authority?.draftReceiptsVersion === 1 &&
+    canonicalId(options.authority.vendorId) !== null;
+  const fingerprint = settlementBodyFingerprint(
+    JSON.stringify(
+      canonical({
+        listing: options.listing,
+        cover: options.coverUrl,
+        gallery: options.galleryUrls,
+        services,
+      }),
+    ),
+  );
+  const prior = isKeyedDraftAttempt(existing) ? existing : null;
+  if (
+    prior &&
+    (!supported ||
+      prior.vendorId !== options.authority?.vendorId ||
+      prior.fingerprint !== fingerprint)
+  )
+    return { kind: 'review_required' };
+  const attempt: VendorDraftReceipt =
+    prior ||
+    (supported
+      ? {
+          phase: 'creating',
+          version: 1,
+          key: generateUUID(),
+          fingerprint,
+          vendorId: options.authority!.vendorId,
+        }
+      : { phase: 'creating' });
+  if (!persist(attempt)) return { kind: 'not_sent' };
+  const key = isKeyedDraftAttempt(attempt) ? attempt.key : undefined;
   if (!isCurrent()) return { kind: 'account_changed' };
   let id: string | null = null;
+  let replayed = false;
   try {
+    const response = key
+      ? await create(options.listing, key)
+      : await create(options.listing);
     id = verifiedPrivateListingId(
-      await create(options.listing),
+      response,
       options.region,
+      options.authority
+        ? {
+            vendorId: options.authority.vendorId,
+            listing: options.listing,
+            key,
+          }
+        : undefined,
     );
+    replayed = response.replayed === true;
   } catch (error) {
     if (!isCurrent()) return { kind: 'account_changed' };
-    if (definiteDraftRejection(error) && persist(null))
+    if (!prior && definiteDraftRejection(error) && persist(null))
       return { kind: 'rejected', error };
     return { kind: 'review_required' };
   }
@@ -190,6 +302,8 @@ export async function savePrivateVendorDraft(
   // Saving the identity before children is the replay boundary. A crash or
   // incomplete child result may require review, never a duplicate listing.
   if (!persist(receipt)) return { kind: 'saved', receipt };
+  // A replay confirms only the listing. Do not infer child-write outcomes.
+  if (prior || replayed) return { kind: 'saved', receipt };
   const photos = [
     ...(options.coverUrl.trim()
       ? [

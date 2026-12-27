@@ -119,6 +119,30 @@ export function reviewedRevertTransaction(
     : null;
 }
 
+/** Only the current payer can withdraw a reported claim; either exact
+ * participant may clear a dispute only when its claim ID is explicitly null. */
+export function reviewedActorRevertTransaction(
+  value: unknown,
+  aliases: ReadonlySet<string>,
+): SettlementRevertReview | null {
+  const review = reviewedRevertTransaction(value);
+  if (!review || !value || typeof value !== 'object') return null;
+  const row = value as Record<string, unknown>;
+  if (
+    typeof row.from !== 'string' ||
+    typeof row.to !== 'string' ||
+    row.from === row.to
+  )
+    return null;
+  const payer = aliases.has(row.from);
+  const recipient = aliases.has(row.to);
+  if (!payer && !recipient) return null;
+  if (review.claimId !== null && !/^claim_[A-Za-z0-9_-]+$/.test(review.claimId))
+    return null;
+  if (row.status === 'disputed' && review.claimId === null) return review;
+  return payer ? review : null;
+}
+
 export interface SettlementPayerReview extends SettlementRevertReview {
   currency: string;
   balance: number;

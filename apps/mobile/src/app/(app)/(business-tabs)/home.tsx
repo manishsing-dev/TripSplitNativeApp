@@ -49,6 +49,7 @@ export default function BusinessHomeTabScreen() {
   const {
     data: sessionData,
     isLoading: isSessionLoading,
+    isError: sessionError,
     refetch: refetchSession,
   } = useVendorSession();
   const hasVendor = !!(sessionData?.hasVendorAccount && sessionData?.vendor);
@@ -64,11 +65,18 @@ export default function BusinessHomeTabScreen() {
   const {
     data: businessesPageData,
     isLoading: isBizLoading,
+    error: businessError,
     isRefetching: isBizRefetching,
     refetch: refetchBusinesses,
-  } = useVendorBusinessesSummary({ page: 1, limit: 20, enabled: hasVendor });
+  } = useVendorBusinessesSummary({
+    page: 1,
+    limit: 20,
+    enabled: hasVendor,
+    vendorId: sessionData?.vendor?.id,
+  });
 
-  const { data: organization, refetch: refetchOrg } = useVendorOrganization();
+  const { data: organization, refetch: refetchOrg } =
+    useVendorOrganization(hasVendor);
   const { data: payoutsData, refetch: refetchPayouts } =
     useVendorPayouts(hasVendor);
   const { data: rawBookings = [], refetch: refetchBookings } =
@@ -109,7 +117,9 @@ export default function BusinessHomeTabScreen() {
       items.push({
         id: 'att-pending-req',
         type: 'pending_requests',
-        title: `${dashboard!.pendingRequestsTotal} pending booking request${dashboard!.pendingRequestsTotal === 1 ? '' : 's'}`,
+        title: `${dashboard!.pendingRequestsTotal} pending booking request${
+          dashboard!.pendingRequestsTotal === 1 ? '' : 's'
+        }`,
         subtitle: 'Tap to review and respond to travelers',
       });
     }
@@ -117,7 +127,9 @@ export default function BusinessHomeTabScreen() {
       items.push({
         id: 'att-unread-msg',
         type: 'unread_messages',
-        title: `${dashboard!.unreadMessages} unread customer message${dashboard!.unreadMessages === 1 ? '' : 's'}`,
+        title: `${dashboard!.unreadMessages} unread customer message${
+          dashboard!.unreadMessages === 1 ? '' : 's'
+        }`,
         subtitle: 'Reply quickly to boost response score',
       });
     }
@@ -181,7 +193,13 @@ export default function BusinessHomeTabScreen() {
         }
         showsVerticalScrollIndicator={false}
       >
-        {isLoading && !dashboard ? (
+        {sessionError || (!isSessionLoading && !sessionData) ? (
+          <RetryErrorState
+            title="Could not verify business session"
+            message="Retry to verify your current partner account."
+            onRetry={handleRefresh}
+          />
+        ) : isLoading && !dashboard ? (
           <View style={styles.skeletonCol}>
             <View style={styles.kpiRow}>
               <Skeleton width="48%" height={116} borderRadius={18} />
@@ -193,11 +211,11 @@ export default function BusinessHomeTabScreen() {
             </View>
             <Skeleton height={160} borderRadius={18} />
           </View>
-        ) : dashError && !dashboard ? (
+        ) : dashError || businessError ? (
           <RetryErrorState
             title="Could not load business dashboard"
             message={
-              (dashError as any)?.message ||
+              ((dashError || businessError) as any)?.message ||
               'Please check your connection and try again.'
             }
             onRetry={handleRefresh}
@@ -215,7 +233,9 @@ export default function BusinessHomeTabScreen() {
           <>
             <SectionHeader
               title="Today & This Month"
-              subtitle={`${businesses.length} business${businesses.length === 1 ? '' : 'es'} · ${dashboard?.verifiedCount ?? 0} verified`}
+              subtitle={`${businesses.length} business${
+                businesses.length === 1 ? '' : 'es'
+              } · ${dashboard?.verifiedCount ?? 0} verified`}
               actionLabel="All Businesses"
               onActionPress={() =>
                 router.navigate('/(app)/(business-tabs)/businesses' as any)
@@ -341,7 +361,11 @@ export default function BusinessHomeTabScreen() {
                       key={b.id}
                       completed={comp.score >= 100}
                       label={b.businessName}
-                      subtitle={`${counts.services} service${counts.services === 1 ? '' : 's'} · ${counts.photos} photo${counts.photos === 1 ? '' : 's'} · ${comp.score}% complete · ${status.label}`}
+                      subtitle={`${counts.services} service${
+                        counts.services === 1 ? '' : 's'
+                      } · ${counts.photos} photo${
+                        counts.photos === 1 ? '' : 's'
+                      } · ${comp.score}% complete · ${status.label}`}
                       actionLabel="Open"
                       onPress={() =>
                         router.push(`/(app)/vendor/business/${b.id}` as any)
