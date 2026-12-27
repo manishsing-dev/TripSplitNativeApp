@@ -11,7 +11,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useTheme } from '../../../providers/ThemeProvider';
 import AppIcon from '../../common/AppIcon';
 import { ITravelPlan } from '../../../types/travelPlan.types';
-import { format } from 'date-fns';
+import { format, isValid } from 'date-fns';
 import {
   getTripCoverImage,
   GUARANTEED_FALLBACK_COVER,
@@ -34,7 +34,29 @@ export function TripHero({
 }: TripHeroProps) {
   const theme = useTheme();
 
-  const progress = plan.planningProgress?.overall || 25;
+  const suppliedProgress = plan.planningProgress?.overall;
+  const progress =
+    typeof suppliedProgress === 'number' &&
+    Number.isFinite(suppliedProgress) &&
+    suppliedProgress >= 0 &&
+    suppliedProgress <= 100
+      ? suppliedProgress
+      : null;
+  const verifiedDate = (value: string | undefined, pattern: string) => {
+    if (!value) return null;
+    const date = new Date(value);
+    return isValid(date) ? format(date, pattern) : null;
+  };
+  const startLabel = verifiedDate(startDate, 'MMM d');
+  const endLabel = verifiedDate(endDate, 'MMM d, yyyy');
+  const dateLabel =
+    startLabel && endLabel
+      ? `${startLabel} – ${endLabel}`
+      : startLabel
+        ? `Start ${verifiedDate(startDate, 'MMM d, yyyy')} · End unavailable`
+        : endLabel
+          ? `Start unavailable · End ${endLabel}`
+          : 'Dates unavailable';
   const heroImage =
     getTripCoverImage({ title: tripName, coverImage, _id: plan.tripId }) ||
     GUARANTEED_FALLBACK_COVER;
@@ -100,13 +122,7 @@ export function TripHero({
                   size={13}
                   color="rgba(255,255,255,0.8)"
                 />
-                <Text style={styles.tripDates}>
-                  {startDate ? format(new Date(startDate), 'MMM d') : 'Aug 28'}{' '}
-                  –{' '}
-                  {endDate
-                    ? format(new Date(endDate), 'MMM d, yyyy')
-                    : 'Sep 4, 2026'}
-                </Text>
+                <Text style={styles.tripDates}>{dateLabel}</Text>
               </View>
             </View>
 
@@ -114,19 +130,23 @@ export function TripHero({
             <View style={styles.healthCard}>
               <View style={styles.healthHeader}>
                 <Text style={styles.healthLabel}>Plan Ready</Text>
-                <Text style={styles.healthValue}>{progress}%</Text>
+                <Text style={styles.healthValue}>
+                  {progress === null ? 'Unavailable' : `${progress}%`}
+                </Text>
               </View>
-              <View style={styles.healthTrack}>
-                <View
-                  style={[
-                    styles.healthFill,
-                    {
-                      width: `${progress}%`,
-                      backgroundColor: theme.colors.accent,
-                    },
-                  ]}
-                />
-              </View>
+              {progress !== null && (
+                <View style={styles.healthTrack}>
+                  <View
+                    style={[
+                      styles.healthFill,
+                      {
+                        width: `${progress}%`,
+                        backgroundColor: theme.colors.accent,
+                      },
+                    ]}
+                  />
+                </View>
+              )}
             </View>
           </View>
         </View>
