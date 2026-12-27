@@ -22,7 +22,10 @@ import {
   useCompareBusinesses,
   useDestinationBusinesses,
 } from '../../../hooks/useLocal';
-import { formatAmount } from '../../../utils/formatters';
+import {
+  reviewBusinessListingPrice,
+  formatListingPrice,
+} from '../../../utils/listingPrice';
 
 export default function CompareScreen() {
   const params = useLocalSearchParams<{ ids?: string }>();
@@ -291,9 +294,7 @@ export default function CompareScreen() {
                       weight="bold"
                       style={{ color: theme.colors.primary }}
                     >
-                      {b.priceMinor
-                        ? formatAmount(b.priceMinor / 100, b.currency || 'INR')
-                        : 'On request'}
+                      {formatListingPrice(reviewBusinessListingPrice(b))}
                     </Typography>
                   </View>
 

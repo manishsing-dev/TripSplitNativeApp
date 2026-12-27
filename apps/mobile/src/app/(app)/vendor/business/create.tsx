@@ -1521,6 +1521,7 @@ function CreateBusinessWizardInner() {
               serviceName={svcName || draft.initialServices[0]?.serviceName}
               serviceType={svcType || draft.initialServices[0]?.serviceType}
               basePriceMajor={svcPrice || draft.initialServices[0]?.price || 0}
+              currency={regionMeta.currency}
               priceUnit={svcUnit || draft.initialServices[0]?.priceUnit}
               attributes={
                 showServiceForm

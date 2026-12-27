@@ -931,6 +931,20 @@ describe('Phase 5 Editorial UI, Offline Vault & Vendor Controls', () => {
     expect(previewTree.getByText('Live Traveler Card Preview')).toBeTruthy();
     expect(previewTree.getByText('Pinewood Attic Room')).toBeTruthy();
     expect(previewTree.getByText('New Listing')).toBeTruthy();
+    expect(previewTree.getByText('Price unavailable')).toBeTruthy();
+    previewTree.rerender(
+      <LiveListingPreviewBanner
+        businessName="Mountain Hearth Retreat"
+        category="homestay"
+        city="Manali"
+        reviewCount={0}
+        serviceName="Pinewood Attic Room"
+        basePriceMajor="12.345"
+        currency="KWD"
+        priceUnit="per night"
+      />,
+    );
+    expect(previewTree.getByText('KWD 12.345')).toBeTruthy();
     expect(previewTree.getByText('/per night')).toBeTruthy();
   });
 

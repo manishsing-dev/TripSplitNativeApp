@@ -5,6 +5,11 @@ import AppIcon from '../common/AppIcon';
 import { UniversalServiceCard } from '../local/UniversalServiceCard';
 import { Typography } from '../ui/Typography';
 import { haptics } from '../../utils/haptics';
+import {
+  bookingSnapshotMoney,
+  serverCurrencyExponent,
+} from '../../utils/bookingSnapshotMoney';
+import { exactMinorV1 } from '../../utils/money/exactExpenseV1';
 
 export interface LiveListingPreviewBannerProps {
   businessName?: string;
@@ -17,6 +22,7 @@ export interface LiveListingPreviewBannerProps {
   serviceName?: string;
   serviceType?: string;
   basePriceMajor?: number | string;
+  currency?: string;
   priceUnit?: string;
   attributes?: Record<string, any>;
   defaultExpanded?: boolean;
@@ -39,6 +45,7 @@ export function LiveListingPreviewBanner({
   serviceName,
   serviceType,
   basePriceMajor,
+  currency,
   priceUnit,
   attributes,
   defaultExpanded = true,
@@ -47,13 +54,13 @@ export function LiveListingPreviewBanner({
   const theme = useTheme();
   const [expanded, setExpanded] = useState(defaultExpanded);
 
-  const numericPriceMajor = Number(
-    String(basePriceMajor ?? '0').replace(/[^0-9.]/g, ''),
-  );
-  const priceMinor =
-    Number.isFinite(numericPriceMajor) && numericPriceMajor > 0
-      ? Math.round(numericPriceMajor * 100)
-      : 0;
+  const rawPrice = String(basePriceMajor ?? '').trim();
+  const exponent = serverCurrencyExponent(currency);
+  const exactMinor =
+    exponent !== null && /^\d+(?:\.\d+)?$/.test(rawPrice)
+      ? exactMinorV1(Number(rawPrice), exponent)
+      : null;
+  const price = bookingSnapshotMoney(exactMinor, currency);
 
   const syntheticBusiness = useMemo(
     () =>
@@ -86,11 +93,19 @@ export function LiveListingPreviewBanner({
         id: 'draft-service-preview',
         serviceName: serviceName?.trim() || 'Signature Experience',
         serviceType: serviceType || 'package',
-        basePriceMinor: priceMinor,
+        basePriceMinor: price?.minor,
+        currency: price?.currency,
         priceUnit: priceUnit || 'per unit',
         attributes: attributes || {},
       }) as any,
-    [attributes, priceMinor, priceUnit, serviceName, serviceType],
+    [
+      attributes,
+      price?.minor,
+      price?.currency,
+      priceUnit,
+      serviceName,
+      serviceType,
+    ],
   );
 
   return (

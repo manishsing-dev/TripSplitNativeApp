@@ -17,7 +17,11 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { motion, tabularNumbersStyle } from '@tripsplit/design-system';
 import { useTheme } from '../../providers/ThemeProvider';
 import AppIcon from '../common/AppIcon';
-import { formatAmount } from '../../utils/formatters';
+import {
+  reviewBusinessListingPrice,
+  reviewServiceListingPrice,
+  formatListingShare,
+} from '../../utils/listingPrice';
 import { haptics } from '../../utils/haptics';
 import { useWishlistStore } from '../../stores/wishlist.store';
 import type {
@@ -266,39 +270,24 @@ export function UniversalServiceCard({
     service?.name ||
     business?.businessName ||
     'Verified Sanctuary';
-  const currency = service?.currency || business?.currency || 'INR';
-  const rawPriceMinor =
-    service?.basePriceMinor ??
-    service?.priceMinor ??
-    business?.priceMinor ??
-    business?.services?.find(s => (s.basePriceMinor ?? s.priceMinor ?? 0) > 0)
-      ?.basePriceMinor ??
-    0;
+  const price = service
+    ? reviewServiceListingPrice(service)
+    : reviewBusinessListingPrice(business);
   const effectiveSplitDivisor =
-    showPerPerson && splitCount > 1 ? splitCount : 1;
-  const displayPriceMinor =
-    effectiveSplitDivisor > 1
-      ? Math.round(rawPriceMinor / effectiveSplitDivisor)
-      : rawPriceMinor;
-  const priceText =
-    displayPriceMinor > 0
-      ? formatAmount(Math.round(displayPriceMinor / 100), currency)
-      : 'Quote';
-  const priceUnit =
-    service?.priceUnit ||
-    (vertical === 'STAY'
-      ? '/night'
-      : vertical === 'TAXI'
-        ? '/trip'
-        : vertical === 'RENTAL'
-          ? '/day'
-          : '/person');
-  const baseFormattedUnit = priceUnit.startsWith('/')
-    ? priceUnit
-    : `/${priceUnit}`;
-  const formattedUnit =
-    effectiveSplitDivisor > 1
-      ? `/person · split ${effectiveSplitDivisor} ways`
+    showPerPerson && Number.isSafeInteger(splitCount) && splitCount > 1
+      ? splitCount
+      : 1;
+  const priceText = formatListingShare(price, effectiveSplitDivisor);
+  const priceUnit = price?.unit;
+  const baseFormattedUnit = priceUnit
+    ? priceUnit.startsWith('/')
+      ? priceUnit
+      : '/' + priceUnit
+    : '';
+  const formattedUnit = !price
+    ? ''
+    : effectiveSplitDivisor > 1
+      ? '/person · estimated split ' + effectiveSplitDivisor + ' ways'
       : baseFormattedUnit;
 
   const rating = typeof business?.rating === 'number' ? business.rating : 4.8;
