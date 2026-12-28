@@ -1,30 +1,60 @@
-// hooks/useInvitations.ts
-
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { invitationsApi } from '../services/api/invitations.api';
-import { Alert } from 'react-native';
 import { showToast } from '../utils/toast';
+import {
+  currentCollaborationScope,
+  useCollaborationScope,
+} from './useCollaborationScope';
+import {
+  assertDecisionReceipt,
+  inboxId,
+  inboxTripId,
+  readInboxRows,
+  readInvitationDetail,
+  reviewInboxRow,
+  sameInboxScope,
+  verifyFreshInvitation,
+  type InboxReview,
+} from '../utils/collaborationInbox';
 
-export function usePendingInvitations() {
-  return useQuery({
-    queryKey: ['invitations', 'pending'],
+function useInvitationRows(kind: 'pending' | 'sent', enabled = true) {
+  const scope = useCollaborationScope(),
+    active = scope.userId !== 'anon' && enabled;
+  const query = useQuery({
+    queryKey: ['invitations', kind, scope],
+    enabled: active,
+    staleTime: 0,
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: true,
+    retry: false,
     queryFn: async () => {
-      const response = await invitationsApi.getPending();
-
-      // Handle ALL possible response formats
-      if (Array.isArray(response)) return response;
-      if (response?.data?.invitations) return response.data.invitations;
-      if (Array.isArray(response?.data)) return response.data;
-      if (response?.invitations) return response.invitations;
-
-      return [];
+      const result = await (kind === 'pending'
+        ? invitationsApi.getPending()
+        : invitationsApi.getSent());
+      if (!sameInboxScope(scope, currentCollaborationScope()))
+        throw new Error('Account or region changed.');
+      return readInboxRows<any>(result, 'invitations', scope);
     },
-    staleTime: 10000,
   });
+  return {
+    ...query,
+    data:
+      active &&
+      sameInboxScope(scope, currentCollaborationScope()) &&
+      query.isSuccess &&
+      !query.isFetching
+        ? query.data
+        : undefined,
+    isLoading: active && (query.isLoading || query.isFetching),
+  };
 }
+export const usePendingInvitations = () => useInvitationRows('pending');
+export const useSentInvitations = (options?: { enabled?: boolean }) =>
+  useInvitationRows('sent', options?.enabled ?? true);
 
 export function useSendInvitation() {
-  const queryClient = useQueryClient();
+  const queryClient = useQueryClient(),
+    scope = useCollaborationScope();
   return useMutation({
     mutationFn: async ({
       tripId,
@@ -37,108 +67,94 @@ export function useSendInvitation() {
       email?: string;
       message?: string;
     }) => {
+      if (!sameInboxScope(scope, currentCollaborationScope()))
+        throw new Error('Account or region changed.');
       const response = await invitationsApi.send({
         tripId,
         toUserId,
         email,
         message,
       });
-      return response.data?.invitation || response?.invitation;
+      if (!sameInboxScope(scope, currentCollaborationScope()))
+        throw new Error(
+          'Account or region changed. Refresh the original account.',
+        );
+      assertDecisionReceipt(response);
+      if (
+        !inboxId(response.data?.invitation?._id) ||
+        inboxTripId(response.data?.invitation?.tripId) !== tripId
+      )
+        throw new Error(
+          'The server did not confirm the reviewed invitation. Refresh before retrying.',
+        );
+      return response.data?.invitation;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['invitations'] });
     },
   });
 }
-
-export function useAcceptInvitation() {
-  const queryClient = useQueryClient();
-
+type DecisionInput = string | InboxReview;
+function useInvitationDecision(action: 'accept' | 'decline' | 'cancel') {
+  const queryClient = useQueryClient(),
+    scope = useCollaborationScope();
   return useMutation({
-    mutationFn: async (invitationId: string) => {
-      console.log('📤 Accepting invitation:', invitationId);
-      const response = await invitationsApi.accept(invitationId);
-      console.log('✅ Accept response:', response);
-      return response;
+    mutationFn: async (input: DecisionInput) => {
+      const id = typeof input === 'string' ? input : input.id;
+      const reviewedScope = typeof input === 'string' ? scope : input.scope;
+      if (
+        !inboxId(id) ||
+        !sameInboxScope(reviewedScope, currentCollaborationScope())
+      )
+        throw new Error('Account or region changed. Reopen the invitation.');
+      const response = await invitationsApi.getById(id);
+      if (!sameInboxScope(reviewedScope, currentCollaborationScope()))
+        throw new Error('Account or region changed.');
+      const row = readInvitationDetail<unknown>(response, id);
+      const reviewed =
+        typeof input === 'string' ? reviewInboxRow(row, reviewedScope) : input;
+      if (!reviewed)
+        throw new Error(
+          'Invitation is no longer pending. Refresh and review again.',
+        );
+      const fresh = verifyFreshInvitation(
+        row,
+        reviewed,
+        currentCollaborationScope(),
+      );
+      const result = await invitationsApi[action](fresh.id, fresh.updatedAt);
+      if (!sameInboxScope(reviewedScope, currentCollaborationScope()))
+        throw new Error(
+          'Account or region changed. Check the original inbox before retrying.',
+        );
+      assertDecisionReceipt(
+        result,
+        action === 'accept' ? fresh.tripId : undefined,
+      );
+      return result;
     },
     onSuccess: () => {
-      showToast.success('Invitation Accepted! 🎉', 'You have joined the trip.');
-      queryClient.invalidateQueries({ queryKey: ['invitations'] });
-      queryClient.invalidateQueries({ queryKey: ['invitations', 'pending'] });
-      queryClient.invalidateQueries({ queryKey: ['trips'] });
-      queryClient.invalidateQueries({ queryKey: ['notifications'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-      queryClient.invalidateQueries({ queryKey: ['balances'] });
-      queryClient.invalidateQueries({ queryKey: ['settlements'] });
+      if (action === 'accept')
+        showToast.success('Invitation Accepted', 'You have joined the trip.');
+      else
+        showToast.info(
+          action === 'decline' ? 'Invitation Declined' : 'Invitation Cancelled',
+        );
+      for (const key of [
+        'invitations',
+        'notifications',
+        'dashboard',
+        ...(action === 'accept' ? ['trips', 'balances', 'settlements'] : []),
+      ])
+        queryClient.invalidateQueries({ queryKey: [key] });
     },
-    onError: (error: any) => {
-      console.error('❌ Accept error:', error);
-      showToast.fromError(error, 'Failed to Accept Invitation');
+    onError: error => {
+      showToast.fromError(error, 'Could not confirm invitation decision');
       queryClient.invalidateQueries({ queryKey: ['invitations'] });
-      queryClient.invalidateQueries({ queryKey: ['invitations', 'pending'] });
-      queryClient.invalidateQueries({ queryKey: ['notifications'] });
-    },
-  });
-}
-
-export function useDeclineInvitation() {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: async (invitationId: string) => {
-      console.log('📤 Declining invitation:', invitationId);
-      const response = await invitationsApi.decline(invitationId);
-      console.log('✅ Decline response:', response);
-      return response;
-    },
-    onSuccess: () => {
-      showToast.info('Invitation Declined');
-      queryClient.invalidateQueries({ queryKey: ['invitations'] });
-      queryClient.invalidateQueries({ queryKey: ['invitations', 'pending'] });
-      queryClient.invalidateQueries({ queryKey: ['notifications'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-    },
-    onError: (error: any) => {
-      console.error('❌ Decline error:', error);
-      showToast.fromError(error, 'Failed to Decline Invitation');
-      queryClient.invalidateQueries({ queryKey: ['invitations'] });
-      queryClient.invalidateQueries({ queryKey: ['invitations', 'pending'] });
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
     },
   });
 }
-
-export function useSentInvitations(options?: { enabled?: boolean }) {
-  return useQuery({
-    queryKey: ['invitations', 'sent'],
-    queryFn: async () => {
-      const response = await invitationsApi.getSent();
-      if (Array.isArray(response)) return response;
-      if (response?.data?.invitations) return response.data.invitations;
-      if (Array.isArray(response?.data)) return response.data;
-      if (response?.invitations) return response.invitations;
-      return [];
-    },
-    staleTime: 10000,
-    enabled: options?.enabled ?? true,
-  });
-}
-
-export function useCancelInvitation() {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: async (invitationId: string) => {
-      return await invitationsApi.cancel(invitationId);
-    },
-    onSuccess: () => {
-      showToast.success('Invitation Cancelled', 'The invitation was revoked.');
-      queryClient.invalidateQueries({ queryKey: ['invitations'] });
-      queryClient.invalidateQueries({ queryKey: ['invitations', 'sent'] });
-    },
-    onError: (error: any) => {
-      showToast.fromError(error, 'Failed to Cancel Invitation');
-      queryClient.invalidateQueries({ queryKey: ['invitations'] });
-    },
-  });
-}
+export const useAcceptInvitation = () => useInvitationDecision('accept');
+export const useDeclineInvitation = () => useInvitationDecision('decline');
+export const useCancelInvitation = () => useInvitationDecision('cancel');

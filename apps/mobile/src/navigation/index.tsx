@@ -55,6 +55,7 @@ const linking: LinkingOptions<any> = {
       CommunityPlans: 'community',
       CommunityBlueprintDetail: 'blueprint/:slug',
       ExpenseCreate: 'expenses/create',
+      TravelSearch: 'search',
       ExpenseDetails: 'expenses/:id',
       SettlementsList: 'settlements',
       SettlementDetails: 'settlements/:tripId',

@@ -1,12 +1,13 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import {
   View,
+  AppState,
   StyleSheet,
   useWindowDimensions,
   Platform,
   Pressable,
 } from 'react-native';
-import { Stack, useSegments, usePathname, router } from 'expo-router';
+import { Stack, Redirect, useSegments, usePathname } from 'expo-router';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { BottomSheetModalProvider } from '@gorhom/bottom-sheet';
 import Animated from 'react-native-reanimated';
@@ -18,6 +19,9 @@ import { useTheme } from '../../providers/ThemeProvider';
 import { useThemeStore } from '../../stores/theme.store';
 import { useAuthStore } from '../../stores/auth.store';
 import { authApi } from '../../services/api';
+import apiClient from '../../services/api/client';
+import { tokenLooksExpired } from '../../services/api/authSessionFailure';
+import { getSessionEpoch } from '../../db/sessionEpoch';
 import { widgetService } from '../../services/widget/widgetService';
 
 import { AppSidebar } from '../../components/ui/AppSidebar';
@@ -79,10 +83,21 @@ export default function AppLayout() {
   }, [isDesktop]);
 
   useEffect(() => {
-    if (isInitialized && !isAuthenticated) {
-      router.replace('/(auth)/login');
-    }
-  }, [isAuthenticated, isInitialized]);
+    if (!isInitialized || !isAuthenticated) return;
+    let previous = AppState.currentState;
+    const subscription = AppState.addEventListener('change', next => {
+      const resumed = next === 'active' && previous !== 'active';
+      previous = next;
+      if (!resumed) return;
+      const current = useAuthStore.getState(),
+        token = current.tokens?.accessToken;
+      if (current.isAuthenticated && token && tokenLooksExpired(token))
+        apiClient
+          .refreshSocketSession(token, getSessionEpoch())
+          .catch(() => {});
+    });
+    return () => subscription.remove();
+  }, [isInitialized, isAuthenticated]);
 
   useEffect(() => {
     const fetchPreferences = async () => {
@@ -114,7 +129,9 @@ export default function AppLayout() {
   }, [hydrateFromBackend, isInitialized, isAuthenticated]);
 
   // ── GATING: Initialization & Biometric Lock ──────────────
-  if (!isInitialized || !isAuthenticated || !isLockReady) {
+  if (isInitialized && !isAuthenticated)
+    return <Redirect href="/(auth)/login" />;
+  if (!isInitialized || !isLockReady) {
     return (
       <GlobalBackground>
         <View style={styles.gate}>
@@ -209,6 +226,7 @@ export default function AppLayout() {
     currentPath.includes('/quick-actions') ||
     currentPath.includes('/join');
   const isDedicatedScreen =
+    currentPath.includes('/search') ||
     currentPath.includes('business') ||
     currentPath.includes('vendor') ||
     currentPath.includes('admin') ||
@@ -438,6 +456,10 @@ function AppShellContent({
                 headerShown: false,
                 animation: 'slide_from_right',
               }}
+            />
+            <Stack.Screen
+              name="search"
+              options={{ headerShown: false, animation: 'slide_from_right' }}
             />
             <Stack.Screen
               name="quick-actions"

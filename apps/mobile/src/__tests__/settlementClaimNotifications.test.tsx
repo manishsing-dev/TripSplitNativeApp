@@ -4,6 +4,18 @@ import { act, renderHook, waitFor } from '@testing-library/react-native';
 import { createTestQueryClient } from '../../test-utils/queryClient';
 import { bindSyncAccount, getSessionEpoch } from '../db/sessionEpoch';
 import { queryKeys } from '../hooks/queryKeys';
+import { currentNotificationScope } from '../hooks/useNotifications';
+import {
+  notificationListKey,
+  notificationUnreadKey,
+} from '../utils/notificationReview';
+const scopedList = (filters?: Record<string, unknown>) =>
+  notificationListKey(currentNotificationScope(), {
+    page: 1,
+    limit: 50,
+    ...filters,
+  });
+const scopedUnread = () => notificationUnreadKey(currentNotificationScope());
 import { useNotifications, useUnreadCount } from '../hooks/useNotifications';
 import {
   useRejectPayment,
@@ -23,6 +35,14 @@ import {
   isOutstandingSettlement,
 } from '../utils/settlementState';
 
+jest.mock('../stores/region.store', () => {
+  const state = { regionCode: 'IN', regionRevision: 0 };
+  return {
+    useRegionStore: Object.assign((selector: any) => selector(state), {
+      getState: () => state,
+    }),
+  };
+});
 jest.mock('../services/api', () => ({
   notificationsApi: { getNotifications: jest.fn(), getUnreadCount: jest.fn() },
   settlementsApi: { rejectPayment: jest.fn(), revertPayment: jest.fn() },
@@ -36,6 +56,8 @@ const tripId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
 const claim = { tripId, transactionId: 'txn-1', claimId: 'claim-first' };
 const active = (claimId: string, id: string) => ({
   _id: id,
+  userId: 'alice',
+  createdAt: '2026-12-26T10:00:00Z',
   type: 'SETTLEMENT_REQUEST',
   title: 'Payment claim',
   message: 'Check receipt',
@@ -56,6 +78,13 @@ const other = {
 const list = (...notifications: any[]) => ({
   notifications,
   unreadCount: notifications.filter(n => !n.isRead).length,
+  pagination: {
+    total: notifications.length,
+    page: 1,
+    limit: 50,
+    pages: notifications.length ? 1 : 0,
+    hasMore: false,
+  },
 });
 const client = createTestQueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -102,7 +131,7 @@ it('WAK-13 withdrawal closes only the exact original claim, masks later stale fe
   expect(result.current.data?.unreadCount).toBe(2);
   await act(async () => {
     const fresh = await result.current.refetch();
-    expect(fresh.data.unreadCount).toBe(2);
+    expect(fresh.data?.unreadCount).toBe(2);
   });
   const resolved = reconcileClaimNotifications(client, list(old, newer, other));
   expect(resolved.notifications[0]).toMatchObject({
@@ -117,12 +146,9 @@ it('WAK-13 withdrawal closes only the exact original claim, masks later stale fe
 });
 
 it('WAK-13 a successful rejection prevents a pre-action in-flight list read from restoring buttons and decrements unread once across variants', async () => {
-  const keys = [
-    queryKeys.notifications.all(),
-    queryKeys.notifications.all({ type: 'SETTLEMENT_REQUEST' }),
-  ];
+  const keys = [scopedList(), scopedList({ type: 'SETTLEMENT_REQUEST' })];
   for (const key of keys) client.setQueryData(key, list(old, newer, other));
-  client.setQueryData(queryKeys.notifications.unreadCount, 3);
+  client.setQueryData(scopedUnread(), 3);
   let complete!: (value: any) => void;
   let started!: () => void;
   const began = new Promise<void>(resolve => {
@@ -177,14 +203,14 @@ it('WAK-13 a successful rejection prevents a pre-action in-flight list read from
     expect(isCurrentPaymentClaim(data.notifications[1], client)).toBe(true);
     expect(isCurrentPaymentClaim(data.notifications[2], client)).toBe(true);
   }
-  expect(client.getQueryData(queryKeys.notifications.unreadCount)).toBe(2);
+  expect(client.getQueryData(scopedUnread())).toBe(2);
   await closeKnownNotificationClaim(
     client,
     claim,
     'rejected',
     getSessionEpoch(),
   );
-  expect(client.getQueryData(queryKeys.notifications.unreadCount)).toBe(2);
+  expect(client.getQueryData(scopedUnread())).toBe(2);
   expect(settlementsApi.rejectPayment).toHaveBeenCalledWith(
     tripId,
     'txn-1',
@@ -194,7 +220,7 @@ it('WAK-13 a successful rejection prevents a pre-action in-flight list read from
 });
 
 it('does not treat a failed claim action as confirmed resolution', async () => {
-  client.setQueryData(queryKeys.notifications.all(), list(old, newer));
+  client.setQueryData(scopedList(), list(old, newer));
   jest
     .mocked(settlementsApi.rejectPayment)
     .mockResolvedValueOnce({ success: false, message: 'Unavailable' } as any);
@@ -205,9 +231,7 @@ it('does not treat a failed claim action as confirmed resolution', async () => {
     ).rejects.toThrow('Unavailable');
   });
   expect(isCurrentPaymentClaim(old, client)).toBe(true);
-  expect(
-    client.getQueryData<any>(queryKeys.notifications.all()).unreadCount,
-  ).toBe(2);
+  expect(client.getQueryData<any>(scopedList()).unreadCount).toBe(2);
 });
 
 it('does not carry exact claim closures or delayed unread count into another account', async () => {
@@ -372,8 +396,8 @@ it('WAK-13 never relabels an exact terminal withdrawn claim from a contradictory
 });
 
 it('WAK13 reviewed reversal closes only committed exact nonnull claim, mismatch is not inferred', async () => {
-  client.setQueryData(queryKeys.notifications.all(), list(old, newer));
-  client.setQueryData(queryKeys.notifications.unreadCount, 2);
+  client.setQueryData(scopedList(), list(old, newer));
+  client.setQueryData(scopedUnread(), 2);
   const reviewed = { ...claim, version: 5 };
   const answer = {
     success: true,
@@ -420,13 +444,11 @@ it('WAK13 reviewed reversal closes only committed exact nonnull claim, mismatch 
     { claimId: 'claim-first', version: 5 },
     undefined,
   );
-  const rows = client.getQueryData<any>(
-    queryKeys.notifications.all(),
-  ).notifications;
+  const rows = client.getQueryData<any>(scopedList()).notifications;
   expect(rows[0]).toMatchObject({
     isActionable: false,
     data: { claimStatus: 'withdrawn' },
   });
   expect(isCurrentPaymentClaim(rows[1], client)).toBe(true);
-  expect(client.getQueryData(queryKeys.notifications.unreadCount)).toBe(1);
+  expect(client.getQueryData(scopedUnread())).toBe(1);
 });

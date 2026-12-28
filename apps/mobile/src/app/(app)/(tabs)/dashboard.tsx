@@ -21,6 +21,9 @@ import Animated, { FadeInDown, FadeInUp } from 'react-native-reanimated';
 import { useQueryClient } from '@tanstack/react-query';
 import GlobalLoader from '../../../components/common/GlobalLoader';
 import { useDashboard } from '../../../hooks/useDashboard';
+import { ActionCenterPreview } from '../../../components/dashboard/ActionCenterPreview';
+import { currentCollaborationScope } from '../../../hooks/useCollaborationScope';
+import { sameNotificationScope } from '../../../utils/notificationReview';
 import { dashboardApi } from '../../../services/api/dashboard.api';
 import { queryKeys } from '../../../hooks/queryKeys';
 import { useTheme } from '../../../providers/ThemeProvider';
@@ -946,19 +949,26 @@ export default function DashboardScreen() {
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     haptics.light();
+    const reviewedScope = currentCollaborationScope();
     try {
       const response = await dashboardApi.getDashboard({
         ...CONSOLIDATED_DASHBOARD_PARAMS,
         refresh: '1',
       });
-      if (response?.data !== undefined) {
-        queryClient.setQueryData(
-          queryKeys.dashboard.full(CONSOLIDATED_DASHBOARD_PARAMS),
-          response.data,
-        );
-        queryClient.setQueryData(queryKeys.dashboard.full(), response.data);
-      }
+      if (!sameNotificationScope(reviewedScope, currentCollaborationScope()))
+        return;
+      if (
+        response?.success === true &&
+        response.data &&
+        typeof response.data === 'object' &&
+        Number.isSafeInteger(response.data.quickStats?.totalTrips) &&
+        response.data.quickStats.totalTrips >= 0
+      ) {
+        queryClient.setQueryData(dashboardQuery.queryKey, response.data);
+      } else throw new Error('Dashboard response unavailable');
       await Promise.allSettled([
+        queryClient.invalidateQueries({ queryKey: ['notifications'] }),
+        queryClient.invalidateQueries({ queryKey: ['reminders'] }),
         queryClient.refetchQueries({
           queryKey: queryKeys.trips.all,
           type: 'active',
@@ -973,7 +983,8 @@ export default function DashboardScreen() {
         }),
       ]);
     } catch {
-      await dashboardQuery.refetch();
+      if (sameNotificationScope(reviewedScope, currentCollaborationScope()))
+        await dashboardQuery.refetch();
     } finally {
       setRefreshing(false);
     }
@@ -1252,6 +1263,7 @@ export default function DashboardScreen() {
             </View>
           ) : (
             <>
+              <ActionCenterPreview />
               {/* ── PENDING ACTIONS ALERT ──────────── */}
               <PendingActions actions={pendingActions} />
 

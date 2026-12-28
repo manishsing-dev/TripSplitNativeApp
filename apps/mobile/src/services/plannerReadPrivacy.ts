@@ -10,6 +10,11 @@ import {
 import { MMKVStorage } from '../core/storage/MMKVStorage';
 import { generateUUID } from '../utils/uuid';
 import { successfulPlannerResponse } from '../utils/plannerItineraryReview';
+import {
+  filterPlannerDocuments,
+  plannerDocumentOwners,
+} from '../utils/plannerDocumentPrivacy';
+import { filterPackingPlan } from '../utils/plannerPackingScope';
 import type { ITravelPlan } from '../types/travelPlan.types';
 
 const object = (v: unknown): Record<string, any> | null =>
@@ -73,8 +78,10 @@ const metadata = [
   'purpose',
   'travelStyle',
   'groupSize',
+  'packingScopeVersion',
   'planningProgress',
   'version',
+  'itineraryRevisionProtocol',
   'createdAt',
   'updatedAt',
   'tripStatus',
@@ -122,6 +129,45 @@ export function validatePlannerSnapshot(
     if (plan[key] !== undefined) result[key] = plan[key];
   return result as unknown as ITravelPlan;
 }
+function stripUnownedPlannerDocuments(plan: ITravelPlan): ITravelPlan {
+  if (!Array.isArray(plan.documents)) return plan;
+  const documents = filterPlannerDocuments(
+    plan.documents,
+    plannerDocumentOwners(),
+  );
+  const essential = documents.filter(doc =>
+    ['passport', 'visa', 'insurance'].includes(doc.type),
+  );
+  const progress = plan.planningProgress;
+  const documentProgress = documents.length
+    ? Math.round(
+        (documents.filter(doc => doc.verified === true).length * 100) /
+          documents.length,
+      )
+    : 0;
+  return {
+    ...plan,
+    documents,
+    essentialDocumentsVerified:
+      essential.length > 0 && essential.every(doc => doc.verified === true),
+    ...(progress
+      ? {
+          planningProgress: {
+            ...progress,
+            documents: documentProgress,
+            overall: Math.round(
+              (progress.checklist +
+                progress.packing +
+                progress.bookings +
+                documentProgress) /
+                4,
+            ),
+          },
+        }
+      : {}),
+  };
+}
+
 let revision = 0;
 const listeners = new Set<() => void>();
 const memoryTokens = new Map<string, string>();
@@ -240,8 +286,12 @@ export async function readScopedPlanner(
   try {
     const raw = await read();
     assertPlannerReadScope(scope, token);
-    const data = validatePlannerSnapshot(raw, scope.tripId, selection);
-    if (!data) throw new Error('Planner information unavailable.');
+    const validated = validatePlannerSnapshot(raw, scope.tripId, selection);
+    if (!validated) throw new Error('Planner information unavailable.');
+    const data = filterPackingPlan(
+      stripUnownedPlannerDocuments(validated),
+      plannerDocumentOwners(),
+    );
     await withTripAccessLock(scope.epoch, canonical, async () => {
       await authorizedTrip(scope, token);
       assertPlannerReadScope(scope, token);
@@ -300,7 +350,14 @@ export async function readScopedPlanner(
       );
       if (!data) throw new Error('Planner information unavailable offline.');
       assertPlannerReadScope(scope, token);
-      return { data, token, offline: true };
+      return {
+        data: filterPackingPlan(
+          stripUnownedPlannerDocuments(data),
+          plannerDocumentOwners(),
+        ),
+        token,
+        offline: true,
+      };
     });
   }
 }

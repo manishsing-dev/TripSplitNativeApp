@@ -9,11 +9,13 @@ export const storage = {
     accessToken: string;
     refreshToken?: string;
     ownerId?: string;
+    refreshAttempted?: boolean;
   }): Promise<void> {
     await SecureStorage.saveTokens({
       accessToken: tokens.accessToken,
       refreshToken: tokens.refreshToken,
       ...(tokens.ownerId ? { ownerId: tokens.ownerId } : {}),
+      ...(tokens.refreshAttempted === true ? { refreshAttempted: true } : {}),
     });
   },
 
@@ -21,9 +23,13 @@ export const storage = {
     accessToken: string;
     refreshToken?: string;
     ownerId?: string;
+    refreshAttempted?: boolean;
   } | null> {
     return SecureStorage.getTokens();
   },
+
+  beginTokenRefresh: SecureStorage.beginTokenRefresh,
+  commitTokenRefresh: SecureStorage.commitTokenRefresh,
 
   async clearTokens(): Promise<void> {
     await SecureStorage.clearTokens();

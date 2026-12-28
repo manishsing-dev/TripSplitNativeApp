@@ -9,6 +9,10 @@ import { FieldConfig } from '../WizardForms';
 import { useTheme } from '../../../../providers/ThemeProvider';
 import { Theme } from '../../../../theme';
 import { IContact } from '../../../../types/travelPlan.types';
+import {
+  contactPhoneHref,
+  contactEmailHref,
+} from '../../../../utils/plannerContactLinks';
 import { haptics } from '../../../../utils/haptics';
 import AppIcon from '../../../common/AppIcon';
 import { Card } from '../../../ui';
@@ -294,16 +298,14 @@ export function ContactCard({
   const theme = useTheme();
   const color = getContactColor(contact.type, theme);
 
+  const phoneHref = contactPhoneHref(contact.phone);
+  const emailHref = contactEmailHref(contact.email);
   const handleCall = () => {
-    if (contact.phone && contact.phone !== 'Not provided') {
-      Linking.openURL(`tel:${contact.phone}`).catch(() => {});
-    }
+    if (phoneHref) Linking.openURL(phoneHref).catch(() => {});
   };
 
   const handleEmail = () => {
-    if (contact.email) {
-      Linking.openURL(`mailto:${contact.email}`).catch(() => {});
-    }
+    if (emailHref) Linking.openURL(emailHref).catch(() => {});
   };
 
   return (
@@ -429,10 +431,7 @@ export function ContactCard({
         </View>
 
         {/* Contact Links Strip */}
-        {(contact.phone ||
-          contact.email ||
-          contact.address ||
-          contact.policyNo) && (
+        {(phoneHref || emailHref || contact.address || contact.policyNo) && (
           <View
             style={[
               contactStyles(theme).detailsStrip,
@@ -443,7 +442,7 @@ export function ContactCard({
               },
             ]}
           >
-            {!!contact.phone && contact.phone !== 'Not provided' && (
+            {!!phoneHref && (
               <Pressable
                 onPress={handleCall}
                 style={contactStyles(theme).linkPill}
@@ -464,7 +463,7 @@ export function ContactCard({
               </Pressable>
             )}
 
-            {!!contact.email && (
+            {!!emailHref && (
               <Pressable
                 onPress={handleEmail}
                 style={contactStyles(theme).linkPill}

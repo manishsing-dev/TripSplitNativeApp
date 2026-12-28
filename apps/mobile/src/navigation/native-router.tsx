@@ -98,6 +98,8 @@ export function usePathname(): string {
         return '/community';
       case 'CommunityBlueprintDetail':
         return '/blueprint';
+      case 'TravelSearch':
+        return '/search';
       case 'ExpenseCreate':
         return '/expenses/create';
       case 'VendorOrganization':

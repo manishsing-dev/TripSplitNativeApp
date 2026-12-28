@@ -39,6 +39,11 @@ import { Card } from '../../components/ui/Card';
 import { TripTabs } from '../../components/ui/TripTabs';
 import { Avatar } from '../../components/ui/Avatar';
 import { EmptyState } from '../../components/ui/EmptyState';
+import {
+  captureInvitationReview,
+  currentCollaborationScope,
+} from '../../hooks/useCollaborationScope';
+import { sameInboxScope } from '../../utils/collaborationInbox';
 import { typeScale, radius } from '@tripsplit/design-system';
 import AppIcon from '../../components/common/AppIcon';
 import GlobalLoader from '../../components/common/GlobalLoader';
@@ -47,6 +52,8 @@ import type { Theme } from '../../theme';
 // ─── Types ───────────────────────────────────────────────────
 interface Invitation {
   _id: string;
+  updatedAt?: string;
+  status?: string;
   tripTitle?: string;
   fromName?: string;
   message?: string;
@@ -56,6 +63,8 @@ interface Invitation {
 
 interface JoinRequest {
   _id: string;
+  updatedAt?: string;
+  status?: string;
   tripId: string | { _id: string; title?: string };
   tripTitle?: string;
   userName?: string;
@@ -560,6 +569,7 @@ export default function RequestsScreen() {
   const {
     data: invitationsData,
     isLoading: loadingInv,
+    isError: errorInv,
     isRefetching: refetchingInv,
     refetch: refetchInv,
   } = usePendingInvitations();
@@ -572,6 +582,7 @@ export default function RequestsScreen() {
   const {
     data: requestsData,
     isLoading: loadingReq,
+    isError: errorReq,
     isRefetching: refetchingReq,
     refetch: refetchReq,
   } = useAdminJoinRequests();
@@ -580,6 +591,7 @@ export default function RequestsScreen() {
   const {
     data: sentData,
     isLoading: loadingSent,
+    isError: errorSent,
     isRefetching: refetchingSent,
     refetch: refetchSent,
   } = useSentInvitations({
@@ -628,35 +640,50 @@ export default function RequestsScreen() {
   const handleAcceptInvite = useCallback(
     (id: string) => {
       haptics.medium();
-      acceptInv(id);
+      const review = captureInvitationReview(
+        invitations.find(inv => inv._id === id),
+      );
+      if (review) acceptInv(review);
     },
-    [acceptInv],
+    [acceptInv, invitations],
   );
 
   const handleDeclineInvite = useCallback(
     (id: string) => {
       haptics.light();
+      const review = captureInvitationReview(
+        invitations.find(inv => inv._id === id),
+      );
+      if (!review) return;
       if (WEB) {
-        if (window.confirm('Decline this invitation?')) declineInv(id);
+        if (window.confirm('Decline this invitation?')) declineInv(review);
       } else {
         showConfirmDialog({
           title: 'Decline Invitation',
           message: 'Are you sure you want to decline?',
           confirmLabel: 'Decline',
           destructive: true,
-          onConfirm: () => declineInv(id),
+          onConfirm: () => {
+            if (sameInboxScope(review.scope, currentCollaborationScope()))
+              declineInv(review);
+          },
         });
       }
     },
-    [declineInv],
+    [declineInv, invitations],
   );
 
   const handleRevokeInvite = useCallback(
     (id: string) => {
       haptics.warning();
+      const review = captureInvitationReview(
+        sentInvitations.find(inv => inv._id === id),
+      );
+      if (!review) return;
       const execute = () => {
+        if (!sameInboxScope(review.scope, currentCollaborationScope())) return;
         setRevokingId(id);
-        cancelInv(id, {
+        cancelInv(review, {
           onSettled: () => setRevokingId(null),
         });
       };
@@ -674,10 +701,23 @@ export default function RequestsScreen() {
         });
       }
     },
-    [cancelInv],
+    [cancelInv, sentInvitations],
   );
 
-  if (isLoading && !isRefreshing) {
+  const inboxError = activeTab === 'sent' ? errorSent : errorInv || errorReq;
+  if (inboxError)
+    return (
+      <GlobalBackground>
+        <EmptyState
+          icon="alert-circle"
+          title="Current requests unavailable"
+          description="Refresh the authorized inbox before taking action."
+          actionLabel="Retry"
+          onAction={handleRefresh}
+        />
+      </GlobalBackground>
+    );
+  if (isLoading) {
     return (
       <GlobalBackground>
         <View style={styles.loadingContainer}>
@@ -1149,28 +1189,34 @@ function JoinRequestItemContainer({
   const handleApprove = useCallback(
     (id: string) => {
       haptics.medium();
-      approveReq(id);
+      const review = captureInvitationReview(request);
+      if (review && review.id === id) approveReq(review);
     },
-    [approveReq],
+    [approveReq, request],
   );
 
   const handleReject = useCallback(
     (id: string) => {
       haptics.light();
+      const review = captureInvitationReview(request);
+      if (!review || review.id !== id) return;
       if (WEB) {
         if (
           window.confirm(
             `Reject ${request.userName || request.fromName || 'traveler'}?`,
           )
         )
-          rejectReq(id);
+          rejectReq(review);
       } else {
         showConfirmDialog({
           title: 'Reject Request',
           message: `Reject ${request.userName || request.fromName || 'traveler'}?`,
           confirmLabel: 'Reject',
           destructive: true,
-          onConfirm: () => rejectReq(id),
+          onConfirm: () => {
+            if (sameInboxScope(review.scope, currentCollaborationScope()))
+              rejectReq(review);
+          },
         });
       }
     },

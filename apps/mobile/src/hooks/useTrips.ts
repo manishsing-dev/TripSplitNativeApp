@@ -8,11 +8,8 @@ import {
   AccountSessionChangedError,
   assertSessionEpoch,
   getSessionEpoch,
-  getSyncAccountId,
-  onSyncAccountChange,
 } from '../db/sessionEpoch';
 import { tripsApi } from '../services/api';
-import { useSyncExternalStore } from 'react';
 import { getPassportTrip } from '../components/trips/detail/passportModel';
 import { queryKeys } from './queryKeys';
 import { showToast } from '../utils/toast';
@@ -440,24 +437,39 @@ function useStoryIdentity(tripId: string) {
     require('../stores/auth.store') as typeof import('../stores/auth.store');
   const user = useAuthStore(state => state.user);
   const authenticated = useAuthStore(state => state.isAuthenticated);
-  const epoch = useSyncExternalStore(
-    onSyncAccountChange,
-    getSessionEpoch,
-    getSessionEpoch,
-  );
-  const owner = getSyncAccountId();
+  const { useCollaborationScope, currentCollaborationScope } =
+    require('./useCollaborationScope') as typeof import('./useCollaborationScope');
+  const scope = useCollaborationScope();
+  const owner = scope.userId;
+  const epoch = scope.revision;
+  const current = () => {
+    const next = currentCollaborationScope();
+    return (
+      next.userId === owner &&
+      next.revision === epoch &&
+      next.region === scope.region &&
+      next.regionRevision === scope.regionRevision
+    );
+  };
   return {
     user,
-    owner,
     epoch,
+    current,
     active: Boolean(
       authenticated &&
       user &&
-      owner &&
+      user.isActive !== false &&
+      owner !== 'anon' &&
       tripId &&
       (user._id || (user as { id?: string }).id) === owner,
     ),
-    identityKey: `${owner ?? ''}:${user?._id ?? (user as { id?: string } | null)?.id ?? ''}:${epoch}:${tripId}`,
+    identityKey: JSON.stringify([
+      owner,
+      epoch,
+      scope.region,
+      scope.regionRevision,
+      tripId,
+    ]),
   };
 }
 
@@ -467,13 +479,17 @@ export function usePrivateTripPassport(tripId: string) {
   const q = useQuery({
     queryKey: ['trips', 'private-passport', identity.identityKey],
     enabled: identity.active,
+    refetchOnWindowFocus: true,
     refetchOnMount: 'always',
     staleTime: 0,
     gcTime: 0,
     retry: false,
     queryFn: async () => {
+      if (!identity.current()) throw new Error('Trip scope changed');
       const response = await tripsApi.getTrip(tripId);
       assertSessionEpoch(identity.epoch);
+      if (!identity.current() || response.success !== true)
+        throw new Error('Trip access could not be verified');
       return getPassportTrip(
         tripId,
         response.data?.trip as unknown as Record<string, unknown>,
@@ -484,9 +500,15 @@ export function usePrivateTripPassport(tripId: string) {
   const isChecking = identity.active && (q.isPending || q.isFetching);
   return {
     passport:
-      identity.active && !q.isError && !isChecking ? (q.data ?? null) : null,
+      identity.active && identity.current() && q.isSuccess && !isChecking
+        ? (q.data ?? null)
+        : null,
     isChecking,
-    isUnavailable: !identity.active || q.isError,
+    isUnavailable:
+      !identity.active ||
+      !identity.current() ||
+      q.isError ||
+      (q.isSuccess && !q.data),
     identityKey: identity.identityKey,
     refetch: () => (identity.active ? q.refetch() : Promise.resolve()),
   };
@@ -494,19 +516,33 @@ export function usePrivateTripPassport(tripId: string) {
 
 export function useTripStory(tripId: string) {
   const identity = useStoryIdentity(tripId);
-  return useQuery({
+  const query = useQuery({
     queryKey: [...queryKeys.trips.story(tripId), identity.identityKey],
     queryFn: async () => {
+      if (!identity.current()) throw new Error('Trip scope changed');
       const response = await tripsApi.getTripStory(tripId);
       assertSessionEpoch(identity.epoch);
+      if (!identity.current() || response.success !== true)
+        throw new Error('Story access could not be verified');
       return (response.data as { story?: any })?.story ?? null;
     },
     enabled: identity.active,
+    refetchOnWindowFocus: true,
     refetchOnMount: 'always',
     retry: false,
     staleTime: 0,
     gcTime: 0,
   });
+  return {
+    ...query,
+    data:
+      identity.active &&
+      identity.current() &&
+      query.isSuccess &&
+      !query.isFetching
+        ? query.data
+        : undefined,
+  };
 }
 
 // ============================================================

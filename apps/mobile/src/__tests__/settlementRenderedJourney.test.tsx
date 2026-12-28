@@ -1,5 +1,6 @@
 import React from 'react';
 import { View } from 'react-native';
+import { router } from 'expo-router';
 import { QueryClientProvider } from '@tanstack/react-query';
 import {
   render,
@@ -97,6 +98,14 @@ jest.mock('../hooks', () => {
       fetchNextPage: mockNoop,
     }),
     useSettlementHistory: () => ({ data: mockHistory, refetch: mockRefetch }),
+  };
+});
+jest.mock('../stores/region.store', () => {
+  const state = { regionCode: 'IN', regionRevision: 0 };
+  return {
+    useRegionStore: Object.assign((selector: any) => selector(state), {
+      getState: () => state,
+    }),
   };
 });
 jest.mock('../hooks/useReminders', () => ({
@@ -282,6 +291,7 @@ beforeEach(() => {
   mockCalculating = false;
   mockGetSettlement.mockReset();
   mockAction.mockClear();
+  jest.mocked(router.push).mockClear();
   mockReadPayerReceipt.mockReset();
   mockReadPayerReceipt.mockResolvedValue(null);
   mockReadLiveLink.mockReset();
@@ -358,6 +368,7 @@ it('WAK-36 both native entry points show only explicit contribution links and ne
   mockExpense = {
     _id: 'expense-900',
     id: 'expense-900',
+    tripId: tripId,
     title: 'Verified synthetic link',
     category: 'transport',
     amountBase: 900,
@@ -416,6 +427,13 @@ it('WAK-36 both native entry points show only explicit contribution links and ne
         '1 of 2 linked expenses loaded. Some linked details are unavailable.',
       ),
     ).toBeTruthy();
+    fireEvent.press(
+      pane(id).getByRole('link', {
+        name: 'Open linked expense Verified synthetic link',
+      }),
+    );
+    expect(router.push).toHaveBeenCalledWith('/(app)/expenses/expense-900');
+
     fireEvent.press(
       pane(id).getByRole('button', { name: 'Settlement history' }),
     );
@@ -765,5 +783,59 @@ it('current payer confirms one freshly reverified matching link only, then canno
     data.upiDeepLink,
   );
   expect(openUPIApp).toHaveBeenCalledWith(data.upiDeepLink);
+  qc.clear();
+});
+
+it('PROD-03 both settlement entry points explain a partial reported claim without recording payment', async () => {
+  const qc = client();
+  mockGetSettlement.mockResolvedValueOnce(
+    response([{ ...txn(300, 'initiated'), claimedAmountBase: 150 }]),
+  );
+  render(pair(qc));
+  await waitFor(() =>
+    expect(
+      pane('standalone').getByTestId('settlement-breakdown-txn'),
+    ).toBeTruthy(),
+  );
+  for (const id of ['embedded', 'standalone']) {
+    fireEvent.press(pane(id).getByTestId('settlement-breakdown-txn'));
+    expect(pane(id).getByText('Outstanding balance')).toBeTruthy();
+    expect(pane(id).getByText('Reported, not confirmed')).toBeTruthy();
+    expect(pane(id).getByText('Balance outside this claim')).toBeTruthy();
+    expect(pane(id).getByText('INR 300.00')).toBeTruthy();
+    expect(pane(id).getAllByText('INR 150.00')).toHaveLength(2);
+  }
+  expect(mockAction).not.toHaveBeenCalled();
+  qc.clear();
+});
+
+it('embedded reminder requires explicit confirmation for the exact outstanding transfer', async () => {
+  const qc = client();
+  mockGetSettlement.mockResolvedValueOnce(response([txn(100)]));
+  render(pair(qc));
+  await waitFor(() =>
+    expect(pane('embedded').getByText('Remind')).toBeTruthy(),
+  );
+  fireEvent.press(pane('embedded').getByText('Remind'));
+  expect(mockAction).not.toHaveBeenCalled();
+  const review = jest.mocked(showConfirmDialog).mock.calls.at(-1)![0];
+  expect(review.message).toContain('INR 100');
+  act(() => review.onConfirm!());
+  expect(mockAction).toHaveBeenCalledWith(
+    {
+      toUserId: 'member',
+      amount: 100,
+      currency: 'INR',
+      tripId,
+      transactionId: 'txn',
+    },
+    expect.any(Object),
+  );
+  mockAction.mockClear();
+  fireEvent.press(pane('embedded').getByText('Remind'));
+  const stale = jest.mocked(showConfirmDialog).mock.calls.at(-1)![0].onConfirm!;
+  act(() => bindSyncAccount('another-account', true));
+  act(() => stale());
+  expect(mockAction).not.toHaveBeenCalled();
   qc.clear();
 });

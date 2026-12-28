@@ -1,4 +1,5 @@
 import { act, renderHook } from '@testing-library/react-native';
+import { bindSyncAccount } from '../db/sessionEpoch';
 import { useTripDetails } from '../components/trips/detail/useTripDetails';
 import { usePlannerWorkspace } from '../components/trips/planner/sections/usePlannerWorkspace';
 
@@ -134,7 +135,28 @@ jest.mock('../hooks/useTravelPlan', () => ({
       : {
           itinerary: [{}],
           checklist: [{ checked: true }],
-          packingList: [{ items: [{}, {}] }],
+          packingScopeVersion: 1,
+          packingList: [
+            {
+              category: 'Essentials',
+              items: [
+                { name: 'Shared gear', scope: 'shared', checked: false },
+                {
+                  name: 'Personal gear',
+                  scope: 'personal',
+                  ownerUserId: 'member',
+                  checked: true,
+                },
+                {
+                  name: 'Other private gear',
+                  scope: 'personal',
+                  ownerUserId: 'owner',
+                  checked: false,
+                },
+                {},
+              ],
+            },
+          ],
           documents: [{}],
           importantContacts: [{}],
           notes: 'Saved',
@@ -168,6 +190,7 @@ it('retains named and numeric links, gates pending requests and confirms archive
 }, 30000);
 
 it('keeps six planner sections through loading and excludes title-only booking matches', () => {
+  bindSyncAccount('member');
   mockLoading = true;
   const view = renderHook(() =>
     usePlannerWorkspace({ tripId: 'trip-one', initialTab: 'Documents' }),
@@ -189,4 +212,6 @@ it('keeps six planner sections through loading and excludes title-only booking m
   expect(view.result.current.notesText).toBe('Saved');
   act(() => view.result.current.setActiveTab?.('Packing'));
   expect(view.result.current.activeTab).toBe('Packing');
+  view.unmount();
+  bindSyncAccount(null);
 }, 30000);

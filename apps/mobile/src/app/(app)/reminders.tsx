@@ -9,14 +9,35 @@ import {
   Pressable,
   useWindowDimensions,
   TextInput,
+  Modal,
 } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { typeScale, radius } from '@tripsplit/design-system';
 
-import { remindersApi } from '../../services/api/reminders.api';
-import { useIncomingReminders } from '../../hooks/useReminders';
+import {
+  useReminders,
+  useIncomingReminders,
+  usePauseReminder,
+  useResumeReminder,
+  useCancelReminder,
+  useCompleteReminder,
+  usePingUser,
+  useRescheduleReminder,
+} from '../../hooks/useReminders';
+import {
+  currentCollaborationScope,
+  useCollaborationScope,
+} from '../../hooks/useCollaborationScope';
+import {
+  deviceReminderZone,
+  parseReminderWallTime,
+  localReminderInput,
+  reviewedPaymentReminder,
+  reminderScopeMatches,
+  type ReminderReadScope,
+} from '../../utils/reminderReview';
+import { EmptyState } from '../../components/ui/EmptyState';
 import { useTheme } from '../../providers/ThemeProvider';
 import { appAlert, showConfirmDialog } from '../../utils/dialog';
 import { haptics } from '../../utils/haptics';
@@ -55,7 +76,14 @@ export default function RemindersScreen() {
   const theme = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const insets = useSafeAreaInsets();
-  const queryClient = useQueryClient();
+  const viewerScope = useCollaborationScope(),
+    timeZone = deviceReminderZone();
+  const [page, setPage] = useState(1);
+  const [reschedule, setReschedule] = useState<{
+    item: ReminderAPIModel;
+    value: string;
+    scope: ReminderReadScope;
+  } | null>(null);
   const { width } = useWindowDimensions();
 
   const isDesktop = width >= 860;
@@ -69,15 +97,14 @@ export default function RemindersScreen() {
   const {
     data: remindersData,
     isLoading,
+    isError: mineError,
     refetch,
-  } = useQuery({
-    queryKey: ['reminders'],
-    queryFn: () => remindersApi.getMyReminders(),
-  });
-
+    pageInfo,
+  } = useReminders({ page, limit: 50 });
   const {
     data: incomingRemindersData,
     isLoading: isLoadingIncoming,
+    isError: incomingError,
     refetch: refetchIncoming,
   } = useIncomingReminders();
 
@@ -87,50 +114,18 @@ export default function RemindersScreen() {
   }, [refetch, refetchIncoming]);
 
   const allReminders: ReminderAPIModel[] = useMemo(() => {
-    const myReminders = remindersData?.data?.reminders || [];
+    const myReminders = remindersData || [];
     const incomingReminders = incomingRemindersData || [];
     const combined = [...myReminders, ...incomingReminders];
     return Array.from(new Map(combined.map(item => [item._id, item])).values());
   }, [remindersData, incomingRemindersData]);
 
-  // Mutations
-  const pauseMutation = useMutation({
-    mutationFn: (id: string) => remindersApi.pause(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['reminders'] });
-      queryClient.invalidateQueries({ queryKey: ['notifications'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-    },
-  });
-
-  const resumeMutation = useMutation({
-    mutationFn: (id: string) => remindersApi.resume(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['reminders'] });
-      queryClient.invalidateQueries({ queryKey: ['notifications'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-    },
-  });
-
-  const cancelMutation = useMutation({
-    mutationFn: (id: string) => remindersApi.cancel(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['reminders'] });
-      queryClient.invalidateQueries({ queryKey: ['notifications'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-    },
-  });
-
-  const pingMutation = useMutation({
-    mutationFn: (data: any) => remindersApi.pingUser(data),
-    onSuccess: () => {
-      haptics.success();
-      queryClient.invalidateQueries({ queryKey: ['reminders'] });
-      queryClient.invalidateQueries({ queryKey: ['notifications'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-      appAlert('Ping Sent!', 'They have been reminded successfully.');
-    },
-  });
+  const pauseMutation = usePauseReminder();
+  const resumeMutation = useResumeReminder();
+  const cancelMutation = useCancelReminder();
+  const completeMutation = useCompleteReminder();
+  const pingMutation = usePingUser();
+  const rescheduleMutation = useRescheduleReminder();
 
   // Aggregated Counts
   const activeCount = useMemo(
@@ -157,9 +152,8 @@ export default function RemindersScreen() {
       allReminders.filter(
         r =>
           r.status === 'active' &&
-          Boolean(r.dueDate) &&
-          new Date(r.dueDate as unknown as string | number | Date).getTime() <
-            Date.now(),
+          Boolean(r.nextTriggerAt) &&
+          new Date(r.nextTriggerAt!).getTime() < Date.now(),
       ).length,
     [allReminders],
   );
@@ -219,57 +213,122 @@ export default function RemindersScreen() {
   }, [filteredReminders]);
 
   const renderItem = (item: ReminderAPIModel, index: number) => {
-    const handleCancel = () => {
+    const owner = item.userId === viewerScope.userId;
+    const review = reviewedPaymentReminder(item, viewerScope);
+    const handleCancel = () =>
       showConfirmDialog({
         title: 'Cancel Reminder',
-        message: 'Are you sure you want to cancel this reminder?',
+        message: 'Cancel the scheduled reminder?',
         confirmLabel: 'Yes, Cancel',
         cancelLabel: 'No',
         destructive: true,
-        onConfirm: () => cancelMutation.mutate(item._id),
+        onConfirm: () => {
+          if (reminderScopeMatches(viewerScope, currentCollaborationScope()))
+            cancelMutation.mutate({ reminderId: item._id });
+        },
+      });
+    const handleComplete = () =>
+      completeMutation.mutate(item._id, {
+        onSuccess: () =>
+          appAlert(
+            'Completed',
+            'Reminder marked complete. This does not record any payment.',
+          ),
+      });
+    const handlePing = () => {
+      if (!review) return;
+      showConfirmDialog({
+        title: 'Request payment reminder?',
+        message:
+          'Request a reminder for ' +
+          review.currency +
+          ' ' +
+          review.amount +
+          ' from the reviewed payer? Delivery depends on recipient preferences.',
+        confirmLabel: 'Request reminder',
+        onConfirm: () => {
+          if (reminderScopeMatches(review.scope, currentCollaborationScope()))
+            pingMutation.mutate(review, {
+              onSuccess: () =>
+                appAlert(
+                  'Reminder processed',
+                  'Delivery depends on recipient settings.',
+                ),
+            });
+        },
       });
     };
-
-    const handlePing = () => {
-      if (item.targetUserId) {
-        pingMutation.mutate({
-          targetUserId: item.targetUserId,
-          amount: 0,
-          tripName: item.tripName || 'Trip',
-          message: item.message,
-          expenseTitle: item.title,
-        });
-      }
-    };
-
-    if (item.type === 'payment' || item.type === 'settlement') {
+    if (item.type === 'payment' || item.type === 'settlement')
       return (
         <View key={item._id} style={styles.cardCol}>
           <PaymentReminderCard
             reminder={item}
             index={index}
-            onDone={() => cancelMutation.mutate(item._id)}
-            onPing={handlePing}
+            onDone={
+              ['active', 'paused'].includes(item.status)
+                ? handleComplete
+                : undefined
+            }
+            onPing={review ? handlePing : undefined}
           />
         </View>
       );
-    }
-
     return (
       <View key={item._id} style={styles.cardCol}>
         <ReminderCard
           reminder={item}
           index={index}
-          onDone={() => cancelMutation.mutate(item._id)}
-          onPause={() => pauseMutation.mutate(item._id)}
-          onResume={() => resumeMutation.mutate(item._id)}
-          onCancel={handleCancel}
+          onDone={
+            ['active', 'paused'].includes(item.status)
+              ? handleComplete
+              : undefined
+          }
+          onPause={
+            owner && item.status === 'active'
+              ? () => pauseMutation.mutate(item._id)
+              : undefined
+          }
+          onResume={
+            owner && item.status === 'paused'
+              ? () => resumeMutation.mutate(item._id)
+              : undefined
+          }
+          onCancel={
+            owner && ['active', 'paused'].includes(item.status)
+              ? handleCancel
+              : undefined
+          }
+          onReschedule={
+            owner && ['active', 'paused'].includes(item.status)
+              ? () =>
+                  setReschedule({
+                    item,
+                    value: localReminderInput(
+                      item.nextTriggerAt || '',
+                      timeZone,
+                    ),
+                    scope: viewerScope,
+                  })
+              : undefined
+          }
         />
       </View>
     );
   };
 
-  if (isLoading) {
+  if (mineError || incomingError)
+    return (
+      <GlobalBackground>
+        <EmptyState
+          icon="alert-circle"
+          title="Current reminders unavailable"
+          description="Refresh your authorized reminders before acting."
+          actionLabel="Retry"
+          onAction={handleRefetch}
+        />
+      </GlobalBackground>
+    );
+  if (isLoading || isLoadingIncoming) {
     return (
       <GlobalBackground>
         <View style={styles.loadingContainer}>
@@ -397,6 +456,28 @@ export default function RemindersScreen() {
           }
         >
           <View style={styles.mainWrapper}>
+            <Text style={{ color: theme.colors.textTertiary }}>
+              Page {page}: {remindersData?.length ?? 0} of{' '}
+              {pageInfo?.total ?? 0} personal reminders, plus current incoming.
+              Counts and search apply to this page.
+            </Text>
+            {pageInfo && (
+              <View style={{ flexDirection: 'row', gap: 16 }}>
+                <Pressable
+                  disabled={page === 1}
+                  onPress={() => setPage(p => Math.max(1, p - 1))}
+                >
+                  <Text style={{ color: theme.colors.accent }}>Previous</Text>
+                </Pressable>
+                <Pressable
+                  disabled={page * pageInfo.limit >= pageInfo.total}
+                  onPress={() => setPage(p => p + 1)}
+                >
+                  <Text style={{ color: theme.colors.accent }}>Next</Text>
+                </Pressable>
+              </View>
+            )}
+
             {/* ── UNIFIED EXECUTIVE BENTO HERO ROW ── */}
             <View
               style={[styles.heroBentoRow, !isDesktop && styles.stackLayout]}
@@ -671,7 +752,119 @@ export default function RemindersScreen() {
           />
         )}
 
+        <Modal
+          visible={!!reschedule}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setReschedule(null)}
+        >
+          <View
+            style={{
+              flex: 1,
+              backgroundColor: 'rgba(0,0,0,0.5)',
+              justifyContent: 'center',
+              padding: 20,
+            }}
+          >
+            <View
+              style={{
+                backgroundColor: theme.colors.surface,
+                borderRadius: 16,
+                padding: 20,
+                gap: 12,
+              }}
+            >
+              <Text
+                style={{
+                  color: theme.colors.textPrimary,
+                  fontWeight: '700',
+                  fontSize: 18,
+                }}
+              >
+                Reschedule personal reminder
+              </Text>
+              <Text style={{ color: theme.colors.textSecondary }}>
+                Enter a future YYYY-MM-DD HH:mm in {timeZone}. Paused reminders
+                stay paused.
+              </Text>
+              <TextInput
+                value={reschedule?.value || ''}
+                onChangeText={value =>
+                  setReschedule(old => (old ? { ...old, value } : null))
+                }
+                placeholder="YYYY-MM-DD HH:mm"
+                placeholderTextColor={theme.colors.textTertiary}
+                style={{
+                  color: theme.colors.textPrimary,
+                  borderWidth: 1,
+                  borderColor: theme.colors.border,
+                  padding: 12,
+                  borderRadius: 8,
+                }}
+              />
+              <View
+                style={{
+                  flexDirection: 'row',
+                  justifyContent: 'flex-end',
+                  gap: 20,
+                }}
+              >
+                <Pressable onPress={() => setReschedule(null)}>
+                  <Text style={{ color: theme.colors.textSecondary }}>
+                    Cancel
+                  </Text>
+                </Pressable>
+                <Pressable
+                  disabled={rescheduleMutation.isPending}
+                  onPress={() => {
+                    if (!reschedule) return;
+                    const next = parseReminderWallTime(
+                      reschedule.value,
+                      timeZone,
+                    );
+                    if (
+                      !next ||
+                      !reminderScopeMatches(
+                        reschedule.scope,
+                        currentCollaborationScope(),
+                      )
+                    ) {
+                      appAlert(
+                        'Review time',
+                        'Enter a valid future time in the current account.',
+                      );
+                      return;
+                    }
+                    rescheduleMutation.mutate(
+                      {
+                        id: reschedule.item._id,
+                        nextTriggerAt: next,
+                        timeZone,
+                        expectedUpdatedAt: reschedule.item.updatedAt,
+                        status: reschedule.item.status,
+                        scope: reschedule.scope,
+                      },
+                      {
+                        onSuccess: () => {
+                          setReschedule(null);
+                          appAlert('Rescheduled', 'Reminder time saved.');
+                        },
+                      },
+                    );
+                  }}
+                >
+                  <Text
+                    style={{ color: theme.colors.accent, fontWeight: '700' }}
+                  >
+                    Save schedule
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          </View>
+        </Modal>
         <CreateReminderModal
+          key={JSON.stringify(viewerScope)}
           visible={showCreate}
           onClose={() => setShowCreate(false)}
         />

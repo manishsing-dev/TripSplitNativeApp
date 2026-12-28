@@ -12,6 +12,8 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
+import { expenseAuditTripId } from '../../../utils/expenseAuditHistory';
+import { ExpenseAuditHistoryPanel } from '../../expenses/ExpenseAuditHistoryPanel';
 import { Typography } from '../../ui/Typography';
 import { Avatar } from '../../ui/Avatar';
 import { BottomSheet } from '../../ui/BottomSheet';
@@ -1103,6 +1105,13 @@ export function ExpenseDetailsModal({
               )}
             </ScrollView>
           </View>
+        )}
+
+        {Boolean(propExpenseId) && (
+          <ExpenseAuditHistoryPanel
+            expenseId={propExpenseId}
+            tripId={expenseAuditTripId(expense.tripId)}
+          />
         )}
 
         {/* ── 7. QUICK ACTIONS SECTION ── */}

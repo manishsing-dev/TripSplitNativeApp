@@ -18,7 +18,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="Who Owes Me?"
+            android:text="Trip balances"
             android:textColor="#FFFFFF"
             android:textSize="14sp"
             android:textStyle="bold" />
@@ -38,7 +38,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
-        android:text="₹0"
+        android:text="View in app"
         android:textColor="#34D399"
         android:textSize="24sp"
         android:textStyle="bold" />
@@ -54,6 +54,7 @@
         <!-- Debtor 1 -->
         <LinearLayout
             android:id="@+id/widget_debtor_row_1"
+            android:visibility="gone"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginVertical="3dp"
@@ -70,7 +71,7 @@
                 android:layout_weight="1"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="Friend 1"
+                android:text=""
                 android:textColor="#FFFFFF"
                 android:textSize="13sp"
                 android:textStyle="bold" />
@@ -79,7 +80,7 @@
                 android:id="@+id/widget_debtor_amount_1"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="₹0"
+                android:text=""
                 android:textColor="#34D399"
                 android:textSize="13sp"
                 android:textStyle="bold" />
@@ -88,6 +89,7 @@
         <!-- Debtor 2 -->
         <LinearLayout
             android:id="@+id/widget_debtor_row_2"
+            android:visibility="gone"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginVertical="3dp"
@@ -104,7 +106,7 @@
                 android:layout_weight="1"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="Friend 2"
+                android:text=""
                 android:textColor="#FFFFFF"
                 android:textSize="13sp"
                 android:textStyle="bold" />
@@ -113,7 +115,7 @@
                 android:id="@+id/widget_debtor_amount_2"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="₹0"
+                android:text=""
                 android:textColor="#34D399"
                 android:textSize="13sp"
                 android:textStyle="bold" />

@@ -254,7 +254,15 @@ describe('Core Traveler Remaining API Contracts & Hooks', () => {
       } as any);
       jest.spyOn(tripsApi, 'getExpiringDocuments').mockResolvedValue({
         status: 'success',
-        data: [{ _id: 'd1', name: 'Visa' }],
+        data: [
+          {
+            _id: 'd1',
+            name: 'Visa',
+            type: 'visa',
+            ownerUserId: 'planner-aux-fixture',
+            isPrivate: true,
+          },
+        ],
       } as any);
       jest.spyOn(tripsApi, 'validateTripActivation').mockResolvedValue({
         status: 'success',

@@ -8,6 +8,18 @@ import axios, {
 import config from '../../config';
 import { storage } from '../../utils/storage';
 import { appLogger } from '../logger/appLogger';
+import {
+  readRefreshResponse,
+  readVerifiedTokenPair,
+  type VerifiedTokenPair,
+} from './refreshTokenContract';
+import {
+  classifyAccessDenial,
+  isSessionEndpoint,
+  sessionTransportDenial,
+  REAUTH_MESSAGE,
+  RENEWAL_UNKNOWN_MESSAGE,
+} from './authSessionFailure';
 
 interface CachedGetEntry {
   etag?: string;
@@ -151,7 +163,26 @@ export async function reactNativeFetchAdapter(
 
   const controller =
     typeof AbortController !== 'undefined' ? new AbortController() : null;
-  if (method === 'GET' && controller) pendingReads.add(controller);
+  const callerSignal = reqConfig.signal;
+  const isRead = ['GET', 'HEAD', 'OPTIONS'].includes(method);
+  const canceled = () =>
+    new AxiosError(
+      'Request canceled',
+      AxiosError.ERR_CANCELED,
+      reqConfig as any,
+    );
+  const timeoutError = () =>
+    new AxiosError(
+      `timeout of ${timeoutMs}ms exceeded`,
+      AxiosError.ECONNABORTED,
+      reqConfig as any,
+    );
+  // Preserve caller cancellation (e.g. debounced search/navigation) in the
+  // native fetch adapter. Use our controller to combine it with the timeout.
+  if (callerSignal?.aborted) throw canceled();
+  const abortForCaller = () => controller?.abort();
+  callerSignal?.addEventListener?.('abort', abortForCaller);
+  if (isRead && controller) pendingReads.add(controller);
   let timedOut = false;
   const timer =
     controller && timeoutMs > 0
@@ -166,7 +197,7 @@ export async function reactNativeFetchAdapter(
       method,
       headers,
       body,
-      signal: controller?.signal,
+      signal: controller?.signal ?? (callerSignal as AbortSignal | undefined),
     });
 
     const blob =
@@ -175,13 +206,12 @@ export async function reactNativeFetchAdapter(
         : undefined;
     const rawText = blob ? '' : await res.text();
     assertApiSession(epoch);
-    if (controller?.signal.aborted && !timedOut) {
-      throw new AxiosError(
-        'Read canceled',
-        AxiosError.ERR_CANCELED,
-        reqConfig as any,
-      );
+    if (callerSignal?.aborted || (controller?.signal.aborted && !timedOut)) {
+      throw canceled();
     }
+    // A native fetch implementation may deliver a late response even after
+    // abort. Never accept or cache data after the caller's deadline.
+    if (timedOut) throw timeoutError();
     let parsedData: any = rawText;
     if (rawText) {
       try {
@@ -251,22 +281,17 @@ export async function reactNativeFetchAdapter(
     return axiosRes;
   } catch (err: any) {
     assertApiSession(epoch);
-    if (controller?.signal.aborted && !timedOut) {
-      throw new AxiosError(
-        'Read canceled',
-        AxiosError.ERR_CANCELED,
-        reqConfig as any,
-      );
+    if (callerSignal?.aborted || (controller?.signal.aborted && !timedOut)) {
+      throw canceled();
     }
+    // A native fetch implementation may deliver a late response even after
+    // abort. Never accept or cache data after the caller's deadline.
+    if (timedOut) throw timeoutError();
     if (err instanceof AxiosError) {
       throw err;
     }
     if (timedOut || err?.name === 'AbortError') {
-      throw new AxiosError(
-        `timeout of ${timeoutMs}ms exceeded`,
-        AxiosError.ECONNABORTED,
-        reqConfig as any,
-      );
+      throw timeoutError();
     }
     throw new AxiosError(
       `${err?.message || 'Network Error'} [${method} ${fullUrl}]`,
@@ -274,6 +299,7 @@ export async function reactNativeFetchAdapter(
       reqConfig as any,
     );
   } finally {
+    callerSignal?.removeEventListener?.('abort', abortForCaller);
     if (controller) pendingReads.delete(controller);
     if (timer) clearTimeout(timer);
   }
@@ -419,8 +445,10 @@ class ApiClient {
         ._skipTransientRetry
     )
       return false;
+    if (isSessionEndpoint(reqConfig.url ?? '')) return false;
     const attempt = reqConfig._retryCount ?? 0;
-    if (attempt >= this.maxTransientRetries) return false;
+    if (reqConfig.signal?.aborted || attempt >= this.maxTransientRetries)
+      return false;
     if (
       (error as any)?.code === 'NETWORK_OFFLINE' ||
       error.code === 'ERR_CANCELED'
@@ -436,6 +464,9 @@ class ApiClient {
     );
     const isSafeMethod = ['GET', 'HEAD', 'OPTIONS'].includes(method);
     if (!isSafeMethod && !hasIdempotencyKey) return false;
+    // Avoid nested transport/query retry storms for ordinary reads. Keep the
+    // existing idempotency-key write policy and explicit caller exclusions.
+    if (isSafeMethod && attempt >= 1) return false;
 
     const status = error.response?.status;
     if (!status) return true; // network timeout / socket reset
@@ -654,46 +685,60 @@ class ApiClient {
             setTimeout(() => resolve(), backoffMs),
           );
           assertApiSession(epoch);
+          if (originalRequest?.signal?.aborted)
+            return Promise.reject(
+              new ApiError('Request canceled', 0, 'ERR_CANCELED'),
+            );
           return this.client(originalRequest!);
         }
 
-        // Routes where a 401 means "no account/role" rather than "session expired"
-        // — logging out here would incorrectly kick the user to the login screen
-        const requestUrl =
-          `${originalRequest?.baseURL ?? ''}${originalRequest?.url ?? ''}`.toLowerCase();
-        const isRoleScoped =
-          requestUrl.includes('vendor') ||
-          requestUrl.includes('admin') ||
-          requestUrl.includes('business');
-
-        // Handle 401 Unauthorized — attempt token refresh
-        if (error.response?.status === 401 && originalRequest) {
-          // For vendor/admin scoped endpoints, don't try to refresh or logout —
-          // the user simply doesn't have that role or business account on the backend yet.
-          if (isRoleScoped) {
-            return Promise.reject(this.normalizeError(error));
+        // Use the exact token actually attached to this request. A delayed
+        // response for a replaced token must never sign out the new session.
+        const requestUrl = originalRequest?.url ?? '';
+        const sentHeader = readHeaderCaseInsensitive(
+          originalRequest?.headers as Record<string, unknown> | undefined,
+          'authorization',
+        );
+        const sentToken = sentHeader?.match(/^Bearer (.+)$/i)?.[1];
+        const skipRecovery =
+          (
+            originalRequest as
+              | (AxiosRequestConfig & { _skipSessionRecovery?: boolean })
+              | undefined
+          )?._skipSessionRecovery === true;
+        if (originalRequest && sentToken && !skipRecovery) {
+          const denial = classifyAccessDenial(
+            requestUrl,
+            sessionTransportDenial(error),
+            true,
+            !!originalRequest._retry,
+          );
+          if (denial === 'expire') {
+            this.expireLocalSession(sentToken, epoch, REAUTH_MESSAGE);
+            return Promise.reject(
+              new ApiError(REAUTH_MESSAGE, 401, 'SESSION_EXPIRED'),
+            );
           }
-
-          if (!originalRequest._retry) {
+          if (denial === 'refresh') {
             originalRequest._retry = true;
             try {
-              const newAccessToken = await this.refreshAccessToken();
+              const newAccessToken = await this.refreshAccessToken(sentToken);
               assertApiSession(epoch);
-              if (originalRequest.headers) {
+              if (originalRequest.headers)
                 originalRequest.headers.Authorization = `Bearer ${newAccessToken}`;
-              }
               return this.client(originalRequest);
             } catch (refreshError) {
-              assertApiSession(epoch);
-              getAuthStore().getState().logout();
+              // Refresh owns terminal invalidation; offline before transport is
+              // not a logout. Never call the remote logout endpoint recursively.
               return Promise.reject(refreshError);
             }
-          } else {
-            // Already retried with fresh token; reject without killing global session
-            return Promise.reject(this.normalizeError(error));
           }
         }
 
+        if (error.code === AxiosError.ERR_CANCELED)
+          return Promise.reject(
+            new ApiError('Request canceled', 0, 'ERR_CANCELED'),
+          );
         const apiError = this.normalizeError(error);
         const rawPath = originalRequest?.url ?? '';
         const method = (originalRequest?.method ?? 'GET').toUpperCase();
@@ -724,8 +769,32 @@ class ApiClient {
   // Token Refresh
   // ============================================================
 
-  /** Socket expiry uses the same epoch-scoped single-flight refresh as
-   * ordinary HTTP, never an independent token write. */
+  private expireLocalSession(
+    expectedAccessToken: string,
+    epoch: number,
+    message = REAUTH_MESSAGE,
+  ): boolean {
+    if (getSessionEpoch() !== epoch) return false;
+    try {
+      return (
+        getAuthStore()
+          .getState()
+          .expireSession(expectedAccessToken, epoch, message) === true
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  /** Revocation is an authenticated server decision, never a second refresh. */
+  public invalidateSocketSession(
+    expectedAccessToken: string,
+    epoch: number,
+  ): boolean {
+    return this.expireLocalSession(expectedAccessToken, epoch, REAUTH_MESSAGE);
+  }
+
+  /** Socket and foreground expiry use the same one-flight renewal as HTTP. */
   public async refreshSocketSession(
     expectedAccessToken: string,
     epoch: number,
@@ -733,69 +802,136 @@ class ApiClient {
     assertApiSession(epoch);
     const stored = await storage.getTokens();
     assertApiSession(epoch);
-    if (!stored?.refreshToken || stored.accessToken !== expectedAccessToken)
-      return false;
+    if (!stored || stored.accessToken !== expectedAccessToken) return false;
     await this.refreshAccessToken(expectedAccessToken);
     assertApiSession(epoch);
     return true;
   }
 
+  /** Startup uses the same coordinator, never a second raw refresh request. */
+  public async refreshStoredSession(
+    expectedAccessToken: string,
+    epoch: number,
+  ): Promise<VerifiedTokenPair> {
+    assertApiSession(epoch);
+    await this.refreshAccessToken(expectedAccessToken);
+    assertApiSession(epoch);
+    const stored = await storage.getTokens();
+    assertApiSession(epoch);
+    const result = readVerifiedTokenPair(stored);
+    if (!result)
+      throw new ApiError(
+        'Current session renewal unavailable',
+        502,
+        'INVALID_REFRESH',
+      );
+    return result;
+  }
+
   private async refreshAccessToken(
     expectedAccessToken?: string,
   ): Promise<string> {
-    // Deduplicate concurrent refresh attempts
     const epoch = getSessionEpoch();
-    if (this.refreshPromise && this.refreshEpoch === epoch) {
+    if (this.refreshPromise && this.refreshEpoch === epoch)
       return this.refreshPromise;
-    }
-
     this.refreshEpoch = epoch;
     this.refreshPromise = (async () => {
       try {
         const tokens = await storage.getTokens();
         assertApiSession(epoch);
-        if (!tokens?.refreshToken) {
-          throw new Error('No refresh token available');
-        }
+        if (!tokens?.accessToken)
+          throw new ApiError(REAUTH_MESSAGE, 401, 'SESSION_EXPIRED');
         if (expectedAccessToken && tokens.accessToken !== expectedAccessToken)
           return tokens.accessToken;
+        const deny = (message = REAUTH_MESSAGE): never => {
+          this.expireLocalSession(tokens.accessToken, epoch, message);
+          throw new ApiError(message, 401, 'SESSION_EXPIRED');
+        };
+        if (!tokens.refreshToken) return deny();
+        if (tokens.refreshAttempted === true)
+          return deny(RENEWAL_UNKNOWN_MESSAGE);
+        const net = getNetworkStateService();
+        if (net && !net.getStatus().isOnline)
+          throw new ApiError(
+            'Session renewal requires an internet connection. Please retry when online.',
+            0,
+            'SESSION_REFRESH_OFFLINE',
+          );
 
-        const isJest =
-          typeof process !== 'undefined' &&
-          Boolean(process.env?.JEST_WORKER_ID);
-        const response = await axios.post<ApiResponse>(
-          `${config.API_URL}/auth/refresh-token`,
-          { refreshToken: tokens.refreshToken },
-          !isJest ? { adapter: reactNativeFetchAdapter } : undefined,
+        // Refresh rotation is one-use on the backend. Persist intent before
+        // transport and never automatically repeat a possibly committed request.
+        const intent = await storage.beginTokenRefresh(
+          tokens.accessToken,
+          tokens.refreshToken,
         );
-
-        const newTokens = response.data.data?.tokens;
-        if (
-          !newTokens ||
-          typeof newTokens.accessToken !== 'string' ||
-          !newTokens.accessToken ||
-          typeof newTokens.refreshToken !== 'string' ||
-          !newTokens.refreshToken
-        )
-          throw new Error('No valid token pair in response');
-
         assertApiSession(epoch);
-        await storage.saveTokens({
-          ...newTokens,
-          ...(tokens.ownerId ? { ownerId: tokens.ownerId } : {}),
-        });
-        assertApiSession(epoch);
-        try {
-          getAuthStore().setState({ tokens: newTokens });
-        } catch {
-          // Ignore if auth store is not yet initialized
+        if (intent === 'uncertain') return deny(RENEWAL_UNKNOWN_MESSAGE);
+        if (intent === 'changed') {
+          const current = await storage.getTokens();
+          assertApiSession(epoch);
+          if (
+            current?.accessToken &&
+            current.accessToken !== tokens.accessToken
+          )
+            return current.accessToken;
+          throw new ApiError(
+            'Session changed before renewal',
+            409,
+            'SESSION_CHANGED',
+          );
         }
-        return newTokens.accessToken;
+
+        let response: AxiosResponse<ApiResponse>;
+        try {
+          const isJest =
+            typeof process !== 'undefined' &&
+            Boolean(process.env?.JEST_WORKER_ID);
+          response = await axios.post<ApiResponse>(
+            `${config.API_URL}/auth/refresh-token`,
+            { refreshToken: tokens.refreshToken },
+            {
+              timeout: 15000,
+              _sessionEpoch: epoch,
+              ...(!isJest ? { adapter: reactNativeFetchAdapter } : {}),
+            } as AxiosRequestConfig,
+          );
+        } catch (error) {
+          assertApiSession(epoch);
+          const failure = sessionTransportDenial(error);
+          if (failure.status === 401 || failure.status === 403) return deny();
+          // A timeout/transport error after sending may have rotated the token.
+          // Recover via a new sign-in instead of revoking other devices by replay.
+          return deny(RENEWAL_UNKNOWN_MESSAGE);
+        }
+        assertApiSession(epoch);
+        const fresh = readRefreshResponse(response.data);
+        if (!fresh) return deny(RENEWAL_UNKNOWN_MESSAGE);
+        let saved: boolean;
+        try {
+          saved = await storage.commitTokenRefresh(
+            tokens.accessToken,
+            tokens.refreshToken,
+            fresh,
+          );
+        } catch {
+          assertApiSession(epoch);
+          return deny(RENEWAL_UNKNOWN_MESSAGE);
+        }
+        assertApiSession(epoch);
+        if (!saved)
+          throw new ApiError(
+            'Session changed during renewal',
+            409,
+            'SESSION_CHANGED',
+          );
+        try {
+          getAuthStore().setState({ tokens: fresh });
+        } catch {}
+        return fresh.accessToken;
       } finally {
         if (epoch === this.refreshEpoch) this.refreshPromise = null;
       }
     })();
-
     return this.refreshPromise;
   }
 
@@ -1003,24 +1139,64 @@ class ApiClient {
     });
 
     assertApiSession(epoch);
-    if (response.status === 401) {
+    if (response.status === 401 && tokens?.accessToken) {
+      // Peek at the exact error envelope without consuming the eventual body.
+      const raw = await response
+        .clone()
+        .text()
+        .catch(() => '');
+      let denial: unknown;
       try {
-        const newAccessToken = await this.refreshAccessToken();
+        denial = JSON.parse(raw);
+      } catch {
+        denial = { message: raw };
+      }
+      const action = classifyAccessDenial(
+        url,
+        sessionTransportDenial({ response: { status: 401, data: denial } }),
+        true,
+      );
+      if (action === 'expire') {
+        this.expireLocalSession(tokens.accessToken, epoch, REAUTH_MESSAGE);
+        throw new ApiError(REAUTH_MESSAGE, 401, 'SESSION_EXPIRED');
+      }
+      if (action === 'refresh') {
+        const newAccessToken = await this.refreshAccessToken(
+          tokens.accessToken,
+        );
         assertApiSession(epoch);
-        headers['Authorization'] = `Bearer ${newAccessToken}`;
+        headers.Authorization = `Bearer ${newAccessToken}`;
         response = await fetch(`${config.API_URL}${url}`, {
           method: 'POST',
           headers,
           body: formData,
         });
-      } catch {
         assertApiSession(epoch);
-        getAuthStore().getState().logout();
-        throw new ApiError(
-          'Session expired. Please log in again.',
-          401,
-          'UNAUTHORIZED',
-        );
+        if (response.status === 401) {
+          const retryRaw = await response
+            .clone()
+            .text()
+            .catch(() => '');
+          let retryDenial: unknown;
+          try {
+            retryDenial = JSON.parse(retryRaw);
+          } catch {
+            retryDenial = { message: retryRaw };
+          }
+          if (
+            classifyAccessDenial(
+              url,
+              sessionTransportDenial({
+                response: { status: 401, data: retryDenial },
+              }),
+              true,
+              true,
+            ) === 'expire'
+          ) {
+            this.expireLocalSession(newAccessToken, epoch, REAUTH_MESSAGE);
+            throw new ApiError(REAUTH_MESSAGE, 401, 'SESSION_EXPIRED');
+          }
+        }
       }
     }
 

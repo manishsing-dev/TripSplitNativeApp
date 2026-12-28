@@ -1,5 +1,4 @@
 import { recentExpensePanelState } from '../../../utils/reportMoney';
-import { getPassportTrip } from './passportModel';
 import GlobalLoader from '../../common/GlobalLoader';
 import AppIcon from '../../common/AppIcon';
 import React, {
@@ -23,7 +22,8 @@ import * as Clipboard from 'expo-clipboard';
 import * as Sharing from 'expo-sharing';
 import * as Print from 'expo-print';
 import { captureRef } from 'react-native-view-shot';
-import { format, differenceInCalendarDays } from 'date-fns';
+import { differenceInCalendarDays } from 'date-fns';
+import { loadTripCompletionReport } from '../../../services/report/tripReport.service';
 import { SITE_URL } from '../../../config/branding';
 import {
   useTrip,
@@ -162,9 +162,14 @@ export function useTripDetails() {
     enabled: Boolean(id && trip),
   });
 
+  const reportFocused = useRef(false);
   useFocusEffect(
     useCallback(() => {
+      reportFocused.current = true;
       refetchTrip();
+      return () => {
+        reportFocused.current = false;
+      };
     }, [refetchTrip]),
   );
 
@@ -374,169 +379,30 @@ export function useTripDetails() {
   };
 
   const handleGenerateReport = async () => {
-    if (!trip) {
-      showToast.info('Loading', 'Trip data is still loading...');
+    if (!trip || tripError || tripPlaceholder || !roomMember || !trip._id) {
+      showToast.warning(
+        'Report Unavailable',
+        'Verify your current trip membership first.',
+      );
       return;
     }
-
+    const tripId = trip._id;
     haptics.medium();
-
-    const cs = trip.baseCurrency === 'INR' ? '₹' : '';
-
-    let textReport = `*✈️ ${trip.title} - Trip Report*\n`;
-    textReport += `📅 _${format(new Date(trip.startDate), 'MMM d, yyyy')} - ${format(new Date(trip.endDate), 'MMM d, yyyy')}_\n\n`;
-    textReport += `💰 *TOTAL SPENT:* ${cs}${trip.totalSpentBase.toLocaleString()}\n`;
-    if (trip.totalBudget) {
-      textReport += `🎯 *BUDGET:* ${cs}${trip.totalBudget.toLocaleString()}\n`;
+    let report: Awaited<ReturnType<typeof loadTripCompletionReport>>;
+    try {
+      report = await loadTripCompletionReport(
+        tripId,
+        () => reportFocused.current && roomProof.current?._id === tripId,
+      );
+    } catch {
+      showToast.error(
+        'Report Unavailable',
+        'Verify your current membership and refresh the online trip.',
+      );
+      return;
     }
-
-    textReport += `\n──────────────\n*📍 STOPS BREAKDOWN*\n──────────────\n`;
-    if (trip.stops?.length > 0) {
-      trip.stops.forEach((stop: any) => {
-        textReport += `• ${stop.emoji || '📍'} *${stop.name}*\n  └ ${stop.totalSpentLocal.toLocaleString()} ${stop.currency} (${cs}${stop.totalSpentBase.toLocaleString()}) • _${stop.expenseCount} expenses_\n`;
-      });
-    } else {
-      textReport += `_No stops added._\n`;
-    }
-
-    textReport += `\n──────────────\n*👥 BALANCES*\n──────────────\n`;
-    trip.members.forEach((member: any) => {
-      const net = member.totalPaidBase - member.totalOwesBase;
-      const status =
-        net > 0
-          ? `🟢 *Gets back* ${cs}${net.toLocaleString()}`
-          : net < 0
-            ? `🔴 *Owes* ${cs}${Math.abs(net).toLocaleString()}`
-            : `✅ *Settled*`;
-      textReport += `👤 *${member.displayName}*\n  └ ${status}\n  └ _(Paid: ${cs}${member.totalPaidBase.toLocaleString()} | Share: ${cs}${member.totalOwesBase.toLocaleString()})_\n\n`;
-    });
-
-    textReport += `✨ _Generated with *Wakeru* App_ 🚀`;
-
-    // HTML for PDF
-    const stopsHtml =
-      trip.stops
-        ?.map(
-          (stop: any) => `
-            <div class="list-item">
-                <div class="item-left">
-                    <span class="item-emoji">${stop.emoji || '📍'}</span>
-                    <div>
-                        <div class="item-title">${stop.name}</div>
-                        <div class="item-subtitle">${stop.expenseCount} expenses</div>
-                    </div>
-                </div>
-                <div class="item-right">
-                    <div class="item-amount">${stop.totalSpentLocal.toLocaleString()} ${stop.currency}</div>
-                    <div class="item-subtitle">${cs}${stop.totalSpentBase.toLocaleString()}</div>
-                </div>
-            </div>
-        `,
-        )
-        .join('') ||
-      '<div class="list-item"><div class="item-title" style="color: #64748b; font-weight: 400">No stops yet</div></div>';
-
-    const membersHtml = trip.members
-      .map((member: any) => {
-        const net = member.totalPaidBase - member.totalOwesBase;
-        let badgeClass = 'settled';
-        let badgeText = 'Settled';
-        if (net > 0) {
-          badgeClass = 'gets-back';
-          badgeText = `Gets back ${cs}${net.toLocaleString()}`;
-        } else if (net < 0) {
-          badgeClass = 'owes';
-          badgeText = `Owes ${cs}${Math.abs(net).toLocaleString()}`;
-        }
-
-        return `
-            <div class="list-item">
-                <div class="item-left">
-                    <img src="${member.avatarUrl || `https://ui-avatars.com/api/?name=${member.displayName}&background=f1f5f9`}" class="avatar" />
-                    <div>
-                        <div class="item-title">${member.displayName}</div>
-                        <div class="item-subtitle">Paid: ${cs}${member.totalPaidBase.toLocaleString()} &bull; Share: ${cs}${member.totalOwesBase.toLocaleString()}</div>
-                    </div>
-                </div>
-                <div class="item-right">
-                    <span class="badge ${badgeClass}">${badgeText}</span>
-                </div>
-            </div>
-            `;
-      })
-      .join('');
-
-    const html = `
-        <!DOCTYPE html>
-        <html>
-        <head>
-          <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no" />
-          <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-          <style>
-            body { font-family: 'Inter', sans-serif; background-color: #f8fafc; color: #0f172a; padding: 30px; margin: 0; }
-            .container { max-width: 800px; margin: 0 auto; }
-            .header { text-align: center; margin-bottom: 30px; background: linear-gradient(135deg, ${theme.colors.primary}, ${theme.colors.secondary}); color: white; padding: 40px 30px; border-radius: 20px; box-shadow: 0 10px 15px -3px rgba(234, 88, 12, 0.3); }
-            .title { font-size: 32px; font-weight: 800; margin: 0 0 10px 0; letter-spacing: -0.02em; }
-            .date { font-size: 16px; opacity: 0.9; font-weight: 500; }
-            .card { background: white; border-radius: 16px; padding: 24px; margin-bottom: 24px; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -1px rgba(0, 0, 0, 0.03); border: 1px solid #f1f5f9; }
-            .section-title { font-size: 20px; font-weight: 700; color: #0f172a; margin-top: 0; margin-bottom: 20px; border-bottom: 2px solid #f1f5f9; padding-bottom: 12px; }
-            .summary-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 24px; }
-            .stat-box { background: #f8fafc; padding: 20px; border-radius: 12px; text-align: center; border: 1px solid #e2e8f0; }
-            .stat-label { font-size: 12px; color: #64748b; text-transform: uppercase; font-weight: 700; letter-spacing: 0.05em; margin-bottom: 8px; }
-            .stat-value { font-size: 28px; font-weight: 800; color: #0f172a; letter-spacing: -0.02em; }
-            .stat-value.budget { color: ${theme.colors.secondary}; }
-            .list-item { display: flex; justify-content: space-between; align-items: center; padding: 16px 0; border-bottom: 1px solid #f1f5f9; }
-            .list-item:last-child { border-bottom: none; padding-bottom: 0; }
-            .item-left { display: flex; align-items: center; gap: 16px; }
-            .item-emoji { font-size: 28px; background: #f1f5f9; width: 48px; height: 48px; display: flex; align-items: center; justify-content: center; border-radius: 12px; }
-            .avatar { width: 48px; height: 48px; border-radius: 24px; object-fit: cover; border: 2px solid #fff; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
-            .item-title { font-weight: 700; color: #1e293b; font-size: 16px; margin-bottom: 4px; }
-            .item-subtitle { font-size: 14px; color: #64748b; font-weight: 500; }
-            .item-right { text-align: right; }
-            .item-amount { font-weight: 800; color: #0f172a; font-size: 18px; margin-bottom: 4px; }
-            .badge { display: inline-block; padding: 6px 12px; border-radius: 9999px; font-size: 13px; font-weight: 700; }
-            .badge.gets-back { background: #dcfce7; color: #166534; }
-            .badge.owes { background: #fee2e2; color: #991b1b; }
-            .badge.settled { background: #f1f5f9; color: #475569; }
-            .footer { text-align: center; margin-top: 40px; font-size: 14px; color: #94a3b8; font-weight: 500; display: flex; align-items: center; justify-content: center; gap: 8px; }
-            .footer span { color: ${theme.colors.secondary}; font-weight: 700; }
-          </style>
-        </head>
-        <body>
-          <div class="container">
-              <div class="header">
-                  <h1 class="title">${trip.title}</h1>
-                  <div class="date">${format(new Date(trip.startDate), 'MMM d, yyyy')} &bull; ${format(new Date(trip.endDate), 'MMM d, yyyy')}</div>
-              </div>
-
-              <div class="summary-grid">
-                  <div class="stat-box">
-                      <div class="stat-label">Total Spent</div>
-                      <div class="stat-value">${cs}${trip.totalSpentBase.toLocaleString()}</div>
-                  </div>
-                  <div class="stat-box">
-                      <div class="stat-label">Trip Budget</div>
-                      <div class="stat-value budget">${trip.totalBudget ? `${cs}${trip.totalBudget.toLocaleString()}` : 'Not set'}</div>
-                  </div>
-              </div>
-
-              <div class="card">
-                  <h2 class="section-title">📍 Stops Breakdown</h2>
-                  ${stopsHtml}
-              </div>
-
-              <div class="card">
-                  <h2 class="section-title">👥 Member Balances</h2>
-                  ${membersHtml}
-              </div>
-
-              <div class="footer">
-                  Generated with <span>Wakeru</span> 🚀
-              </div>
-          </div>
-        </body>
-        </html>
-        `;
+    const { text: textReport, html, current } = report;
+    if (!current()) return;
 
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
       if (
@@ -552,6 +418,10 @@ export function useTripDetails() {
             printWindow.focus();
             // Slight delay to ensure fonts/styles load before printing
             setTimeout(() => {
+              if (!current()) {
+                printWindow.close();
+                return;
+              }
               printWindow.print();
               printWindow.close();
             }, 250);
@@ -566,6 +436,7 @@ export function useTripDetails() {
         }
       } else {
         try {
+          if (!current()) return;
           await Clipboard.setStringAsync(textReport);
           showToast.success(
             'Copied to Clipboard',
@@ -585,6 +456,7 @@ export function useTripDetails() {
             label: 'Share Text',
             onPress: async () => {
               try {
+                if (!current()) return;
                 await Share.share({
                   message: textReport,
                   title: `${trip.title} Trip Report`,
@@ -598,7 +470,9 @@ export function useTripDetails() {
             label: 'Share PDF Document',
             onPress: async () => {
               try {
+                if (!current()) return;
                 const { uri } = await Print.printToFileAsync({ html });
+                if (!current()) return;
                 await Sharing.shareAsync(uri, {
                   UTI: '.pdf',
                   mimeType: 'application/pdf',
@@ -717,12 +591,6 @@ export function useTripDetails() {
     setShowMoreActionsModal,
     activeSubView,
     trip,
-    passportTrip: getPassportTrip(
-      id,
-      trip as any,
-      user as any,
-      Boolean(tripError || tripPlaceholder),
-    ),
     budget,
     isOverBudget,
     spent,

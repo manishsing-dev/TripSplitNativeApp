@@ -1,4 +1,6 @@
-export function readBudget(data: unknown, currency: string) {
+import { parseBudgetSpendingPace } from '../../../utils/budgetSpendingPace';
+
+export function readBudget(data: unknown, currency: string, tripId?: string) {
   const overview = (
     data as {
       overview?: {
@@ -16,7 +18,17 @@ export function readBudget(data: unknown, currency: string) {
   ) {
     throw new Error('Budget analysis unavailable');
   }
-  return overview;
+  const spendingPace = tripId
+    ? parseBudgetSpendingPace(
+        (data as { spendingPace?: unknown })?.spendingPace,
+        {
+          tripId,
+          currency,
+          utcDay: new Date().toISOString().slice(0, 10),
+        },
+      )
+    : undefined;
+  return { ...overview, ...(tripId ? { spendingPace } : {}) };
 }
 
 export function budgetDisplay(

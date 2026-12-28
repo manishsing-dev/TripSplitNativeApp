@@ -6,6 +6,10 @@ import { haptics } from '../../../../utils/haptics';
 import { Badge, Card } from '../../../ui';
 import { EmptyState } from '../../../ui/EmptyState';
 import { SectionHeader } from './PlannerControls';
+import {
+  ownsPlannerDocument,
+  plannerDocumentOwners,
+} from '../../../../utils/plannerDocumentPrivacy';
 import { type PlannerWorkspace } from './usePlannerWorkspace';
 
 export const PlannerDocuments = ({
@@ -91,14 +95,15 @@ export const PlannerDocuments = ({
                     variant="info"
                   />
                 </View>
-                {doc.number ? (
+                {(doc.documentNumber || doc.number) &&
+                ownsPlannerDocument(doc, plannerDocumentOwners()) ? (
                   <Text
                     style={{
                       fontSize: 12,
                       color: theme.colors.textSecondary,
                     }}
                   >
-                    Ref: {doc.number}
+                    Ref: {doc.documentNumber || doc.number}
                   </Text>
                 ) : null}
                 {doc.expiryDate ? (
@@ -115,7 +120,7 @@ export const PlannerDocuments = ({
 
               {doc.verified ? (
                 <Badge label="Verified" variant="success" />
-              ) : (
+              ) : ownsPlannerDocument(doc, plannerDocumentOwners()) ? (
                 <Pressable
                   onPress={() => {
                     if (!doc._id) return;
@@ -145,7 +150,7 @@ export const PlannerDocuments = ({
                     Verify
                   </Text>
                 </Pressable>
-              )}
+              ) : null}
             </View>
           </Card>
         ))}

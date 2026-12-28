@@ -5,8 +5,14 @@ import {
   statusCodes,
 } from '@react-native-google-signin/google-signin';
 import { authApi, usersApi } from '@/services/api';
-import { ApiError, clearApiEtagCache } from '@/services/api/client';
+import apiClient, { ApiError, clearApiEtagCache } from '@/services/api/client';
 import { readVerifiedTokenPair } from '../services/api/refreshTokenContract';
+import {
+  classifyAccessDenial,
+  sessionTransportDenial,
+  REAUTH_MESSAGE,
+  RENEWAL_UNKNOWN_MESSAGE,
+} from '../services/api/authSessionFailure';
 import { isTransientOfflineError } from '../utils/networkErrors';
 import { biometricAuth } from '@/services/biometrics/biometricAuth';
 
@@ -247,6 +253,11 @@ export interface AuthStore {
   loginWithGoogle: () => Promise<void>;
   loginWithGoogleIdToken: (idToken: string) => Promise<void>;
   logout: () => Promise<void>;
+  expireSession: (
+    expectedAccessToken: string,
+    epoch: number,
+    message?: string,
+  ) => boolean;
   logoutAll: () => Promise<void>;
   forgotPassword: (email: string) => Promise<void>;
   changePassword: (
@@ -364,7 +375,11 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
 
     try {
       set({ isLoading: true, error: null });
-      const stored = await storage.getTokens();
+      const stored = await withTimeout(
+        storage.getTokens(),
+        5000,
+        'Sign-in credential check',
+      );
       assertAuthIntent(intent);
       if (!stored?.accessToken) {
         finishSignedOut();
@@ -376,8 +391,16 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
           refreshToken: stored.refreshToken || '',
         },
       });
+      if (stored.refreshAttempted === true) {
+        get().expireSession(
+          stored.accessToken,
+          intent.epoch,
+          RENEWAL_UNKNOWN_MESSAGE,
+        );
+        return;
+      }
       try {
-        const response = await authApi.getProfile();
+        const response = await authApi.getProfile(true);
         assertAuthIntent(intent);
         if (!response.success || !response.data?.user)
           throw new ApiError('Invalid account profile', 502, 'INVALID_PROFILE');
@@ -387,28 +410,26 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         assertAuthIntent(intent);
         const status =
           profileError?.statusCode ?? profileError?.response?.status;
+        if (
+          status === 401 &&
+          classifyAccessDenial(
+            '/auth/me',
+            sessionTransportDenial(profileError),
+            true,
+          ) === 'expire'
+        ) {
+          get().expireSession(stored.accessToken, intent.epoch, REAUTH_MESSAGE);
+          return;
+        }
         if (status === 401 && stored.refreshToken) {
           try {
-            const refreshResponse = await authApi.refreshToken(
-              stored.refreshToken,
+            const tokens = await apiClient.refreshStoredSession(
+              stored.accessToken,
+              intent.epoch,
             );
             assertAuthIntent(intent);
-            const tokens = refreshResponse.success
-              ? readVerifiedTokenPair(refreshResponse.data)
-              : null;
-            if (!tokens)
-              throw new ApiError(
-                'Invalid session refresh response',
-                502,
-                'INVALID_REFRESH',
-              );
-            await storage.saveTokens({
-              ...tokens,
-              ...(stored.ownerId ? { ownerId: stored.ownerId } : {}),
-            });
-            assertAuthIntent(intent);
             set({ tokens });
-            const profileResponse = await authApi.getProfile();
+            const profileResponse = await authApi.getProfile(true);
             assertAuthIntent(intent);
             if (!profileResponse.success || !profileResponse.data?.user)
               throw new ApiError(
@@ -433,7 +454,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         )
           return;
       }
-      finishSignedOut();
+      finishSignedOut(REAUTH_MESSAGE);
     } catch {
       finishSignedOut('Failed to initialize auth');
     }
@@ -916,6 +937,50 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       });
       throw error;
     }
+  },
+
+  /** Local-first terminal recovery. The server already rejected this session,
+   * so no expired-token logout request is needed and a slow network or native
+   * signOut cannot block routing. Serialize secure credential cleanup before
+   * any later login write; reject stale responses for replaced accounts. */
+  expireSession: (expectedAccessToken, epoch, message = REAUTH_MESSAGE) => {
+    const previous = get();
+    if (
+      epoch !== getSessionEpoch() ||
+      !expectedAccessToken ||
+      previous.tokens?.accessToken !== expectedAccessToken
+    )
+      return false;
+    beginAuthIntent(true);
+    // These operations enqueue/synchronously clear old credentials and private
+    // caches before the sign-in screen can accept a new account.
+    try {
+      clearPersistedActiveMode();
+    } catch {}
+    try {
+      storage.delete('cached_user');
+    } catch {}
+    try {
+      storage.clearTokens().catch(() => {});
+    } catch {}
+    try {
+      storage.clearCachedData().catch(() => {});
+    } catch {}
+    try {
+      biometricAuth.disableForSecurityChange('logout').catch(() => {});
+    } catch {}
+    set({
+      user: null,
+      tokens: null,
+      firebaseUser: null,
+      pending2fa: null,
+      isAuthenticated: false,
+      isLoading: false,
+      isInitialized: true,
+      error: message,
+    });
+    if (!previous.isAuthenticated) notifySessionReset();
+    return true;
   },
 
   logout: async () => {
@@ -1439,9 +1504,17 @@ function offlineOwner(state: ReturnType<typeof useAuthStore.getState>) {
 
 useAuthStore.subscribe((state, previous) => {
   const owner = offlineOwner(state);
-  if (owner === offlineOwner(previous) && state.tokens === previous.tokens)
+  if (
+    owner === offlineOwner(previous) &&
+    state.tokens === previous.tokens &&
+    state.user?.firebaseUid === previous.user?.firebaseUid
+  )
     return;
-  bindSyncAccount(owner);
+  bindSyncAccount(
+    owner,
+    false,
+    owner && state.user?.firebaseUid ? [state.user.firebaseUid] : [],
+  );
   if (offlineOwner(previous) && owner !== offlineOwner(previous))
     notifySessionReset();
 });

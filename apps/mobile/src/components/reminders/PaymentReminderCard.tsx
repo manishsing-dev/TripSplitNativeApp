@@ -11,11 +11,7 @@ import { Swipeable } from 'react-native-gesture-handler';
 import { format } from 'date-fns';
 
 import { useTheme } from '../../providers/ThemeProvider';
-import {
-  ReminderAPIModel,
-  extractAmount,
-  getInitials,
-} from '../../utils/reminder.utils';
+import { ReminderAPIModel, getInitials } from '../../utils/reminder.utils';
 import AppIcon from '../common/AppIcon';
 import { Badge } from '../ui/Badge';
 import { Typography } from '../ui/Typography';
@@ -46,11 +42,19 @@ export const PaymentReminderCard = React.memo(
       isActive &&
       reminder.nextTriggerAt &&
       new Date(reminder.nextTriggerAt) < new Date();
-    const amount = extractAmount(
-      reminder.message,
-      reminder.title,
-      (reminder as any).amount,
-    );
+    const metadata = reminder.metadata;
+    const exactAmount =
+      typeof metadata?.amount === 'number' &&
+      Number.isFinite(metadata.amount) &&
+      metadata.amount > 0 &&
+      typeof metadata.currency === 'string' &&
+      /^[A-Z]{3}$/.test(metadata.currency)
+        ? metadata.currency +
+          ' ' +
+          metadata.amount.toLocaleString(undefined, {
+            maximumFractionDigits: 6,
+          })
+        : 'Amount unavailable';
 
     let color = theme.colors.accent;
     if (reminder.status === 'completed') color = theme.colors.positive;
@@ -153,7 +157,7 @@ export const PaymentReminderCard = React.memo(
                 {/* Amount & Person */}
                 <View style={styles.mainInfo}>
                   <Typography variant="h2" weight="black" color="textPrimary">
-                    ₹{amount || '0'}
+                    {exactAmount}
                   </Typography>
                   <View style={styles.personWrap}>
                     <Typography
@@ -213,50 +217,36 @@ export const PaymentReminderCard = React.memo(
                 )}
 
                 {/* Action Buttons */}
-                {isActive && (
+                {isActive && (onPing || onDone) && (
                   <View style={styles.actionsRow}>
-                    <Pressable
-                      style={[styles.primaryBtn, { backgroundColor: color }]}
-                      onPress={() => {
-                        haptics.light();
-                        onPing?.();
-                      }}
-                    >
-                      <AppIcon name="send" size={14} color={btnTextColor} />
-                      <Typography
-                        variant="bodySm"
-                        weight="bold"
-                        style={{ color: btnTextColor }}
+                    {!!onPing && (
+                      <Pressable
+                        style={[styles.primaryBtn, { backgroundColor: color }]}
+                        onPress={onPing}
                       >
-                        Send Again
-                      </Typography>
-                    </Pressable>
-                    <Pressable
-                      style={[
-                        styles.iconBtn,
-                        { borderColor: theme.colors.border },
-                      ]}
-                      onPress={() => haptics.light()}
-                    >
-                      <AppIcon
-                        name="phone"
-                        size={16}
-                        color={theme.colors.textSecondary}
-                      />
-                    </Pressable>
-                    <Pressable
-                      style={[
-                        styles.iconBtn,
-                        { borderColor: theme.colors.border },
-                      ]}
-                      onPress={() => haptics.light()}
-                    >
-                      <AppIcon
-                        name="message-circle"
-                        size={16}
-                        color={theme.colors.textSecondary}
-                      />
-                    </Pressable>
+                        <AppIcon name="send" size={14} color={btnTextColor} />
+                        <Typography
+                          variant="bodySm"
+                          weight="bold"
+                          style={{ color: btnTextColor }}
+                        >
+                          Review reminder
+                        </Typography>
+                      </Pressable>
+                    )}
+                    {!!onDone && (
+                      <Pressable
+                        style={styles.iconBtn}
+                        onPress={onDone}
+                        accessibilityLabel="Complete reminder"
+                      >
+                        <AppIcon
+                          name="check-circle"
+                          size={16}
+                          color={theme.colors.positive}
+                        />
+                      </Pressable>
+                    )}
                   </View>
                 )}
 

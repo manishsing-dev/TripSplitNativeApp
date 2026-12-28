@@ -9,6 +9,18 @@ import {
 import { type QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createTestQueryClient } from '../../test-utils/queryClient';
 
+jest.mock('../stores/region.store', () => {
+  const state = { regionCode: 'IN', regionRevision: 0 };
+  return {
+    useRegionStore: Object.assign((selector: any) => selector(state), {
+      getState: () => state,
+    }),
+  };
+});
+// The new inbox preview has its own rendered tests; isolate existing dashboard behavior here.
+jest.mock('../components/dashboard/ActionCenterPreview', () => ({
+  ActionCenterPreview: () => null,
+}));
 jest.mock('../db', () => ({
   getLocalDatabase: () => ({ getSyncMetadata: async () => null }),
 }));
@@ -289,7 +301,9 @@ function makeWrapper(client: QueryClient) {
 
 describe('TripSplitNative Dashboard Stability, Journey Classification & Web Parity', () => {
   beforeEach(() => {
+    bindSyncAccount('usr_1', true);
     jest.clearAllMocks();
+    mockGetDashboard.mockReset();
     mockStorageBooleans.clear();
     mockGetLocalTrips.mockResolvedValue([]);
     mockGetTripExpenses.mockResolvedValue([]);
@@ -302,6 +316,8 @@ describe('TripSplitNative Dashboard Stability, Journey Classification & Web Pari
       stats: { totalExpenses: 0, totalSettled: 0 },
     };
   });
+
+  afterEach(() => bindSyncAccount(null, true));
 
   it('rejects a successful delayed dashboard response after account switch without local fallback', async () => {
     bindSyncAccount('alice', true);
@@ -429,6 +445,7 @@ describe('TripSplitNative Dashboard Stability, Journey Classification & Web Pari
     ]);
     mockGetDashboard
       .mockResolvedValueOnce({
+        success: true,
         data: {
           balances: {
             totalOwed: 42,
@@ -476,6 +493,7 @@ describe('TripSplitNative Dashboard Stability, Journey Classification & Web Pari
 
     // 2. Existing user with quickStats & recentlyCompleted: shares 1 call, classifies as existing
     mockGetDashboard.mockResolvedValue({
+      success: true,
       data: {
         balances: {
           totalOwed: 0,
@@ -554,6 +572,7 @@ describe('TripSplitNative Dashboard Stability, Journey Classification & Web Pari
 
     // 2. Retry succeeds with USD Planning trip + WAK-34 ending-soon alert
     mockGetDashboard.mockResolvedValueOnce({
+      success: true,
       data: {
         balances: {
           totalOwed: 50,
@@ -617,6 +636,7 @@ describe('TripSplitNative Dashboard Stability, Journey Classification & Web Pari
 
     // Explicit Refresh button fires consolidated refresh=1 call once
     mockGetDashboard.mockResolvedValueOnce({
+      success: true,
       data: {
         balances: {
           totalOwed: 50,

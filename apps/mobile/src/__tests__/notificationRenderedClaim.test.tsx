@@ -3,12 +3,20 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, act } from '@testing-library/react-native';
 import { createTestQueryClient } from '../../test-utils/queryClient';
 import { bindSyncAccount } from '../db/sessionEpoch';
-import { queryKeys } from '../hooks/queryKeys';
+
 import NotificationsScreen from '../app/(app)/(tabs)/notifications';
 
 const mockFetch = jest.fn();
 const mockAction = jest.fn();
 const mockRef = jest.fn();
+jest.mock('../stores/region.store', () => {
+  const state = { regionCode: 'IN', regionRevision: 0 };
+  return {
+    useRegionStore: Object.assign((selector: any) => selector(state), {
+      getState: () => state,
+    }),
+  };
+});
 jest.mock('../hooks', () => {
   const { useNotifications } = require('../hooks/useNotifications');
   const mutation = () => ({ mutate: mockAction, isPending: false });
@@ -84,6 +92,7 @@ jest.mock('../components/ui/EmptyState', () => ({ EmptyState: () => null }));
 
 const active = (id: string, claimId: string, label: string) => ({
   _id: id,
+  userId: 'recipient',
   type: 'SETTLEMENT_REQUEST',
   title: `Claim ${label}`,
   message: 'Synthetic claim',
@@ -125,6 +134,13 @@ const response = (rows: any[]) => ({
   data: {
     notifications: rows,
     unreadCount: rows.filter(r => !r.isRead).length,
+    pagination: {
+      total: rows.length,
+      page: 1,
+      limit: 50,
+      pages: rows.length ? 1 : 0,
+      hasMore: false,
+    },
   },
 });
 
@@ -152,7 +168,7 @@ it('WAK-13 rendered notification original buttons disappear while authoritative 
   let pending!: Promise<unknown>;
   await act(async () => {
     pending = client.invalidateQueries({
-      queryKey: queryKeys.notifications.all(),
+      queryKey: ['notifications', 'list'],
     });
   });
   await waitFor(() => expect(complete).toBeDefined());
@@ -171,7 +187,7 @@ it('WAK-13 rendered notification original buttons disappear while authoritative 
   expect(screen.queryByText('Confirm Old')).toBeNull();
   mockFetch.mockResolvedValueOnce(response([old, newer]));
   await act(async () => {
-    await client.invalidateQueries({ queryKey: queryKeys.notifications.all() });
+    await client.invalidateQueries({ queryKey: ['notifications', 'list'] });
   });
   await waitFor(() =>
     expect(screen.getByText(/Withdrawn · Payment Claim Reversed/)).toBeTruthy(),

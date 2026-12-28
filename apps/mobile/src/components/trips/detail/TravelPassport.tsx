@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AccessibilityInfo,
   Animated,
+  Easing,
   PanResponder,
   Platform,
   Pressable,
@@ -30,7 +31,7 @@ const fill: ViewStyle = {
   left: 0,
 };
 
-/** Private local book with button navigation and optional restrained page-turn motion. */
+/** Private local book with native-driver perspective turns and no per-frame React updates. */
 export function TravelPassport({
   trip,
   isDark,
@@ -52,6 +53,54 @@ export function TravelPassport({
   const reduceMotion = useRef(true);
   const translation = useRef(new Animated.Value(0)).current;
   const previousPage = useRef(page);
+  const hinge = useMemo(
+    () =>
+      translation.interpolate({
+        inputRange: [-10, 0, 10],
+        outputRange: ['15deg', '0deg', '-15deg'],
+        extrapolate: 'clamp',
+      }),
+    [translation],
+  );
+  const bookOpacity = useMemo(
+    () =>
+      translation.interpolate({
+        inputRange: [-10, 0, 10],
+        outputRange: [0.86, 1, 0.86],
+        extrapolate: 'clamp',
+      }),
+    [translation],
+  );
+  const forwardLeaf = useMemo(
+    () => ({
+      angle: translation.interpolate({
+        inputRange: [0, 10],
+        outputRange: ['-150deg', '0deg'],
+        extrapolate: 'clamp',
+      }),
+      opacity: translation.interpolate({
+        inputRange: [-10, 0, 2, 10],
+        outputRange: [0, 0, 0.55, 1],
+        extrapolate: 'clamp',
+      }),
+    }),
+    [translation],
+  );
+  const backwardLeaf = useMemo(
+    () => ({
+      angle: translation.interpolate({
+        inputRange: [-10, 0],
+        outputRange: ['0deg', '150deg'],
+        extrapolate: 'clamp',
+      }),
+      opacity: translation.interpolate({
+        inputRange: [-10, -2, 0, 10],
+        outputRange: [1, 0.55, 0, 0],
+        extrapolate: 'clamp',
+      }),
+    }),
+    [translation],
+  );
   useEffect(() => {
     let active = true;
     let changed = false;
@@ -86,7 +135,8 @@ export function TravelPassport({
     translation.setValue(delta > 0 ? 10 : -10);
     const animation = Animated.timing(translation, {
       toValue: 0,
-      duration: 180,
+      duration: 520,
+      easing: Easing.bezier(0.16, 1, 0.3, 1),
       useNativeDriver: Platform.OS !== 'web',
       isInteraction: false,
     });
@@ -148,7 +198,7 @@ export function TravelPassport({
   const spread = [
     styles.spread,
     wide ? styles.wideSpread : styles.narrowSpread,
-    { backgroundColor: palette.cover, borderColor: palette.cover },
+    { backgroundColor: palette.cover, borderColor: palette.foil },
   ];
   return (
     <View
@@ -192,7 +242,17 @@ export function TravelPassport({
       <Animated.View
         testID="passport-swipe-surface"
         {...pan.panHandlers}
-        style={[styles.bookTray, { transform: [{ translateX: translation }] }]}
+        style={[
+          styles.bookTray,
+          {
+            opacity: bookOpacity,
+            transform: [
+              { perspective: 1200 },
+              { rotateY: hinge },
+              { translateX: translation },
+            ],
+          },
+        ]}
       >
         <View
           accessible={false}
@@ -500,6 +560,51 @@ export function TravelPassport({
             </View>
           </View>
         )}
+        {/* Decorative paper planes only: never duplicate or expose the previous private page. */}
+        <Animated.View
+          testID="passport-forward-leaf"
+          pointerEvents="none"
+          accessible={false}
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          style={[
+            styles.turnLeaf,
+            {
+              right: 0,
+              width: wide ? '50%' : '100%',
+              backgroundColor: palette.paper,
+              borderColor: palette.line,
+              opacity: forwardLeaf.opacity,
+              transformOrigin: 'left center',
+              transform: [
+                { perspective: 1200 },
+                { rotateY: forwardLeaf.angle },
+              ],
+            },
+          ]}
+        />
+        <Animated.View
+          testID="passport-backward-leaf"
+          pointerEvents="none"
+          accessible={false}
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          style={[
+            styles.turnLeaf,
+            {
+              left: 0,
+              width: wide ? '50%' : '100%',
+              backgroundColor: palette.paper,
+              borderColor: palette.line,
+              opacity: backwardLeaf.opacity,
+              transformOrigin: 'right center',
+              transform: [
+                { perspective: 1200 },
+                { rotateY: backwardLeaf.angle },
+              ],
+            },
+          ]}
+        />
       </Animated.View>
       <View style={styles.controls}>
         <Pressable
@@ -527,7 +632,7 @@ export function TravelPassport({
           onPress={() => (page === lastPage ? setPage(0) : turn(1))}
           style={[
             styles.control,
-            { backgroundColor: palette.cover, borderColor: palette.cover },
+            { backgroundColor: palette.cover, borderColor: palette.foil },
           ]}
         >
           <Text style={[styles.controlText, { color: palette.foil }]}>
@@ -635,7 +740,7 @@ const styles = StyleSheet.create({
     ...fill,
     overflow: 'hidden',
     borderRadius: 22,
-    opacity: 0.1,
+    opacity: 0.035,
   },
   gridHorizontal: {
     position: 'absolute',
@@ -654,6 +759,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingTop: 22,
     paddingBottom: 8,
+  },
+  turnLeaf: {
+    position: 'absolute',
+    top: 22,
+    bottom: 8,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    backfaceVisibility: 'hidden',
   },
   fieldTicket: {
     position: 'absolute',
@@ -716,8 +829,8 @@ const styles = StyleSheet.create({
   },
   coverFrame: {
     borderWidth: 1,
-    borderStyle: 'dashed',
-    borderRadius: 14,
+    borderStyle: 'solid',
+    borderRadius: 11,
     padding: 22,
     minHeight: 350,
     alignItems: 'center',

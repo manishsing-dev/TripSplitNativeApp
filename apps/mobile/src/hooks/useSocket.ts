@@ -281,18 +281,21 @@ export function useSocket() {
     });
 
     let refreshPending = false;
-    const stopSession = (reason: 'expired' | 'revoked') => {
+    const stopSession = (reason: 'expired' | 'revoked' | 'blocked') => {
       if (!current()) return;
       blockedToken.current = token;
       socket.disconnect();
       sent.current.clear();
       connectionCycle.current++;
-      if (reason !== 'expired' || refreshPending) return;
-      refreshPending = true;
-      // Only explicit expiry may refresh. The canonical HTTP client's
-      // existing single-flight and session guards own all credential writes.
+      // The canonical HTTP client owns recovery and the exact-account boundary.
       const { apiClient } =
         require('../services/api/client') as typeof import('../services/api/client');
+      if (reason === 'revoked') {
+        apiClient.invalidateSocketSession(token, epoch);
+        return;
+      }
+      if (reason === 'blocked' || refreshPending) return;
+      refreshPending = true;
       void apiClient.refreshSocketSession(token, epoch).catch(() => {});
     };
     on('session:invalidated', (data: { reason?: string }) => {
@@ -304,13 +307,16 @@ export function useSocket() {
       if (message.includes('jwt expired') || message.includes('token expired'))
         stopSession('expired');
       else if (
-        message.includes('invalid authentication token') ||
-        message.includes('authentication token required') ||
-        message.includes('session has expired') ||
         message.includes('revoked') ||
-        message.includes('unauthorized')
+        message.includes('session has expired')
       )
         stopSession('revoked');
+      else if (
+        message.includes('invalid authentication token') ||
+        message.includes('authentication token required') ||
+        message.includes('unauthorized')
+      )
+        stopSession('blocked');
     });
     on('trip:subscribed', (data: { tripId?: string }) => {
       const id = data?.tripId;
@@ -529,7 +535,7 @@ export function useSocket() {
       logSocket('📩 invitation:received', data.tripTitle);
       queryClient.invalidateQueries({ queryKey: ['invitations', 'pending'] });
       queryClient.invalidateQueries({
-        queryKey: queryKeys.notifications.all(),
+        queryKey: ['notifications', 'list'],
       });
       queryClient.invalidateQueries({
         queryKey: queryKeys.notifications.unreadCount,
@@ -653,7 +659,7 @@ export function useSocket() {
 
       // Invalidate notifications query so the new persistent notification shows up
       queryClient.invalidateQueries({
-        queryKey: queryKeys.notifications.all(),
+        queryKey: ['notifications', 'list'],
       });
       queryClient.invalidateQueries({
         queryKey: queryKeys.notifications.unreadCount,
@@ -684,7 +690,7 @@ export function useSocket() {
 
       // Invalidate notifications query so the ping shows up in the notification list
       queryClient.invalidateQueries({
-        queryKey: queryKeys.notifications.all(),
+        queryKey: ['notifications', 'list'],
       });
       queryClient.invalidateQueries({
         queryKey: queryKeys.notifications.unreadCount,
@@ -714,7 +720,7 @@ export function useSocket() {
         queryKey: ['local', 'vendor'],
       });
       queryClient.invalidateQueries({
-        queryKey: queryKeys.notifications.all(),
+        queryKey: ['notifications', 'list'],
       });
       queryClient.invalidateQueries({
         queryKey: queryKeys.notifications.unreadCount,
@@ -723,7 +729,7 @@ export function useSocket() {
 
     on('notification:new', () => {
       queryClient.invalidateQueries({
-        queryKey: queryKeys.notifications.all(),
+        queryKey: ['notifications', 'list'],
       });
       queryClient.invalidateQueries({
         queryKey: queryKeys.notifications.unreadCount,

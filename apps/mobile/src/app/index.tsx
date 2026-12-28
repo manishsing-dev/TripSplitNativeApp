@@ -11,7 +11,7 @@ import {
 } from '../utils/roleHelpers';
 
 export default function Index() {
-  const { isAuthenticated, isInitialized, user } = useAuthStore();
+  const { isAuthenticated, isInitialized, user, error } = useAuthStore();
 
   if (!isInitialized) {
     return (
@@ -39,5 +39,5 @@ export default function Index() {
     return <Redirect href="/(app)/(tabs)/home" />;
   }
 
-  return <Redirect href="/(auth)/onboarding" />;
+  return <Redirect href={error ? '/(auth)/login' : '/(auth)/onboarding'} />;
 }

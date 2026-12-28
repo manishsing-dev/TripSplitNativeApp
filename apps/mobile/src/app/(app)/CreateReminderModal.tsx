@@ -6,11 +6,23 @@ import {
   Pressable,
   ScrollView,
 } from 'react-native';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 
-import { remindersApi } from '../../services/api/reminders.api';
+import {
+  useCreateReminder,
+  useCreateSettlementReminder,
+} from '../../hooks/useReminders';
+import {
+  currentCollaborationScope,
+  useCollaborationScope,
+} from '../../hooks/useCollaborationScope';
+import {
+  deviceReminderZone,
+  parseReminderWallTime,
+  reminderScopeMatches,
+} from '../../utils/reminderReview';
 import { useTheme } from '../../providers/ThemeProvider';
-import { appAlert } from '../../utils/dialog';
+import { appAlert, showConfirmDialog } from '../../utils/dialog';
 import { haptics } from '../../utils/haptics';
 
 import GlobalLoader from '../../components/common/GlobalLoader';
@@ -39,7 +51,9 @@ export function CreateReminderModal({
 }: CreateReminderModalProps) {
   const theme = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
-  const queryClient = useQueryClient();
+  const scope = useCollaborationScope(),
+    timeZone = deviceReminderZone();
+  const [scheduleTime, setScheduleTime] = useState('');
 
   // ── FORM STATE ────────────────────────────────────
   const [type, setType] = useState<
@@ -50,7 +64,6 @@ export function CreateReminderModal({
   const [amount, setAmount] = useState(prefill?.amount?.toString() || '');
   const [frequency, setFrequency] = useState('daily');
   const [customDays, setCustomDays] = useState('3');
-  const [escalationInterval, setEscalationInterval] = useState('3');
 
   const [targetUserId, setTargetUserId] = useState(prefill?.targetUserId || '');
   const [targetUserName, setTargetUserName] = useState(
@@ -64,21 +77,27 @@ export function CreateReminderModal({
 
   // ── DATA ──────────────────────────────────────────
   const { data: friendsData } = useQuery({
-    queryKey: ['friends'],
+    queryKey: ['friends', 'reminder-picker', scope],
     queryFn: async () => {
       const { friendsApi } = await import('../../services/api/friends.api');
-      return friendsApi.getFriends();
+      const result = await friendsApi.getFriends();
+      if (!reminderScopeMatches(scope, currentCollaborationScope()))
+        throw new Error('Account or region changed');
+      return result;
     },
-    enabled: showUserPicker,
+    enabled: showUserPicker && scope.userId !== 'anon',
   });
 
   const { data: tripsData } = useQuery({
-    queryKey: ['active-trips'],
+    queryKey: ['active-trips', 'reminder-picker', scope],
     queryFn: async () => {
       const { tripsApi } = await import('../../services/api/trips.api');
-      return tripsApi.getMyTrips({ status: 'active' });
+      const result = await tripsApi.getMyTrips({ status: 'active' });
+      if (!reminderScopeMatches(scope, currentCollaborationScope()))
+        throw new Error('Account or region changed');
+      return result;
     },
-    enabled: showTripPicker,
+    enabled: showTripPicker && scope.userId !== 'anon',
   });
 
   const friends =
@@ -90,18 +109,25 @@ export function CreateReminderModal({
       ? tripsData.data
       : tripsData?.data?.trips) || [];
 
-  // ── MUTATION ──────────────────────────────────────
-  const createMutation = useMutation({
-    mutationFn: (data: any) => remindersApi.create(data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['reminders'] });
-      haptics.success();
-      resetForm();
-      onClose();
-    },
-    onError: (err: any) =>
-      appAlert('Error', err.message || 'Failed to create reminder'),
-  });
+  const createMutation = useCreateReminder(),
+    settlementMutation = useCreateSettlementReminder();
+  const shared = type === 'payment' || type === 'settlement';
+  const selectedTrip = trips.find(
+    (trip: any) => (trip._id || trip.id) === tripId,
+  );
+  const selectedCurrency = selectedTrip?.baseCurrency || selectedTrip?.currency;
+  const saving = createMutation.isPending || settlementMutation.isPending;
+  const closeAfterSave = () => {
+    if (!reminderScopeMatches(scope, currentCollaborationScope())) return;
+    haptics.success();
+    resetForm();
+    onClose();
+  };
+  const showError = (err: unknown) =>
+    appAlert(
+      'Could not confirm reminder',
+      err instanceof Error ? err.message : 'Refresh before retrying.',
+    );
 
   // ── HANDLERS ──────────────────────────────────────
   const resetForm = () => {
@@ -111,7 +137,7 @@ export function CreateReminderModal({
     setAmount('');
     setFrequency('daily');
     setCustomDays('3');
-    setEscalationInterval('3');
+    setScheduleTime('');
     setTargetUserId('');
     setTargetUserName('');
     setTripId('');
@@ -134,29 +160,84 @@ export function CreateReminderModal({
   };
 
   const handleSubmit = () => {
-    if (!title.trim()) {
-      appAlert('Missing Title', 'Please enter a reminder title');
+    if (!reminderScopeMatches(scope, currentCollaborationScope())) return;
+    if (shared) {
+      const numeric = Number(amount);
+      if (
+        !targetUserId ||
+        !tripId ||
+        !selectedCurrency ||
+        !selectedTrip ||
+        !Number.isFinite(numeric) ||
+        numeric <= 0
+      ) {
+        appAlert(
+          'Review payment',
+          'Choose a trip, payer and exact positive amount in that trip currency.',
+        );
+        return;
+      }
+      showConfirmDialog({
+        title: 'Schedule settlement reminder?',
+        message:
+          'Request a daily follow-up of ' +
+          selectedCurrency +
+          ' ' +
+          numeric +
+          ' from ' +
+          (targetUserName || 'the selected payer') +
+          ' in ' +
+          (tripName || 'the reviewed trip') +
+          '? The server must verify a unique outstanding transfer. Delivery depends on their preferences.',
+        confirmLabel: 'Schedule reminder',
+        onConfirm: () => {
+          if (reminderScopeMatches(scope, currentCollaborationScope()))
+            settlementMutation.mutate(
+              {
+                toUserId: targetUserId,
+                tripId,
+                amount: numeric,
+                currency: selectedCurrency,
+              },
+              { onSuccess: closeAfterSave, onError: showError },
+            );
+        },
+      });
       return;
     }
-
-    let finalMessage = message.trim();
-    if (!finalMessage && targetUserName && amount) {
-      finalMessage = `Hey! Just a reminder to settle ₹${parseInt(amount).toLocaleString()}${tripName ? ` for ${tripName}` : ''}.`;
-    } else if (!finalMessage) {
-      finalMessage = title.trim();
+    if (!title.trim()) {
+      appAlert('Missing Title', 'Enter a reminder title');
+      return;
     }
-
-    createMutation.mutate({
-      type,
-      title: title.trim(),
-      message: finalMessage,
-      targetUserId: targetUserId || undefined,
-      tripId: tripId || undefined,
-      frequency,
-      customDays:
-        frequency === 'custom_days' ? parseInt(customDays) : undefined,
-      escalationInterval: parseInt(escalationInterval) || 3,
-    });
+    const first = parseReminderWallTime(scheduleTime, timeZone),
+      every = Number(customDays);
+    if (!first) {
+      appAlert(
+        'Choose a future time',
+        'Enter a valid YYYY-MM-DD HH:mm in ' + timeZone,
+      );
+      return;
+    }
+    if (
+      frequency === 'custom_days' &&
+      (!Number.isInteger(every) || every < 1 || every > 30)
+    ) {
+      appAlert('Custom days', 'Choose 1 to 30 days.');
+      return;
+    }
+    createMutation.mutate(
+      {
+        type,
+        title: title.trim(),
+        message: message.trim() || title.trim(),
+        tripId: tripId || undefined,
+        frequency,
+        customDays: frequency === 'custom_days' ? every : undefined,
+        nextTriggerAt: first,
+        timeZone,
+      },
+      { onSuccess: closeAfterSave, onError: showError },
+    );
   };
 
   const handleTripSelectWithAutoTitle = (id: string, name: string) => {
@@ -195,9 +276,9 @@ export function CreateReminderModal({
           <Pressable
             style={[styles.modalBtn, { backgroundColor: theme.colors.accent }]}
             onPress={handleSubmit}
-            disabled={createMutation.isPending || !title.trim()}
+            disabled={saving || (!shared && !title.trim())}
           >
-            {createMutation.isPending ? (
+            {saving ? (
               <GlobalLoader
                 variant="inline"
                 color={theme.colors.accentOn}
@@ -211,7 +292,7 @@ export function CreateReminderModal({
                   weight="bold"
                   style={{ color: theme.colors.accentOn }}
                 >
-                  {targetUserId ? 'Send Reminder' : 'Create Reminder'}
+                  {shared ? 'Review & Schedule' : 'Create Reminder'}
                 </Typography>
               </>
             )}
@@ -263,6 +344,10 @@ export function CreateReminderModal({
               onPress={() => {
                 haptics.light();
                 setType(key);
+                if (key === 'custom' || key === 'budget') {
+                  setTargetUserId('');
+                  setTargetUserName('');
+                }
               }}
             >
               <AppIcon
@@ -586,7 +671,7 @@ export function CreateReminderModal({
                 weight="normal"
                 color="textTertiary"
               >
-                (optional)
+                (required exact amount)
               </Typography>
             </Typography>
             <View
@@ -601,7 +686,7 @@ export function CreateReminderModal({
                 color="textTertiary"
                 style={styles.currencySymbol}
               >
-                ₹
+                {selectedCurrency || 'Currency'}
               </Typography>
               <TextInput
                 style={styles.amountInput}
@@ -615,200 +700,184 @@ export function CreateReminderModal({
           </>
         )}
 
-        {/* ── TITLE ──────────────────────────── */}
-        <Typography
-          variant="caption"
-          weight="bold"
-          color="textSecondary"
-          style={styles.label}
-        >
-          TITLE *
-        </Typography>
-        <TextInput
-          style={[
-            styles.input,
-            {
-              color: theme.colors.textPrimary,
-              borderColor: theme.colors.border,
-            },
-          ]}
-          value={title}
-          onChangeText={setTitle}
-          placeholder={
-            tripName
-              ? `Payment for ${tripName}`
-              : 'e.g., Settle Goa trip expenses'
-          }
-          placeholderTextColor={theme.colors.textTertiary}
-        />
-
-        {/* ── MESSAGE ────────────────────────── */}
-        <Typography
-          variant="caption"
-          weight="bold"
-          color="textSecondary"
-          style={styles.label}
-        >
-          MESSAGE{' '}
-          {!message && (
-            <Typography variant="caption" weight="normal" color="textTertiary">
-              {' '}
-              (auto-generated if empty)
-            </Typography>
-          )}
-        </Typography>
-        <TextInput
-          style={[
-            styles.input,
-            styles.textArea,
-            {
-              color: theme.colors.textPrimary,
-              borderColor: theme.colors.border,
-            },
-          ]}
-          value={message}
-          onChangeText={setMessage}
-          placeholder={
-            targetUserName && amount
-              ? `Hey! Just a reminder to settle ₹${parseInt(amount).toLocaleString()}${tripName ? ` for ${tripName}` : ''}.`
-              : 'Reminder message...'
-          }
-          placeholderTextColor={theme.colors.textTertiary}
-          multiline
-        />
-
-        {/* ── FREQUENCY ──────────────────────── */}
-        <Typography
-          variant="caption"
-          weight="bold"
-          color="textSecondary"
-          style={styles.label}
-        >
-          FREQUENCY
-        </Typography>
-        <View style={styles.chipRow}>
-          {[
-            { key: 'once', label: 'Once' },
-            { key: 'daily', label: 'Daily' },
-            { key: 'weekly', label: 'Weekly' },
-            { key: 'monthly', label: 'Monthly' },
-            { key: 'custom_days', label: 'Custom' },
-          ].map(({ key, label: lbl }) => (
-            <Pressable
-              key={key}
-              style={[
-                styles.chip,
-                {
-                  backgroundColor:
-                    frequency === key
-                      ? theme.colors.accent
-                      : theme.colors.surfaceElevated,
-                  borderColor:
-                    frequency === key
-                      ? theme.colors.accent
-                      : theme.colors.border,
-                },
-              ]}
-              onPress={() => {
-                haptics.light();
-                setFrequency(key);
-              }}
-            >
-              <Typography
-                variant="caption"
-                weight="semibold"
-                style={{
-                  color:
-                    frequency === key
-                      ? theme.colors.accentOn
-                      : theme.colors.accent,
-                }}
-              >
-                {lbl}
-              </Typography>
-            </Pressable>
-          ))}
-        </View>
-
-        {frequency === 'custom_days' && (
-          <View style={styles.inlineRow}>
+        {shared ? (
+          <Typography variant="bodySm" color="textSecondary">
+            Daily follow-up for the verified outstanding transfer (up to 7
+            triggers). No arbitrary message or automatic payment is sent.
+          </Typography>
+        ) : (
+          <>
+            {/* ── TITLE ──────────────────────────── */}
             <Typography
               variant="caption"
               weight="bold"
               color="textSecondary"
               style={styles.label}
             >
-              Every
+              TITLE *
             </Typography>
             <TextInput
               style={[
-                styles.smallInput,
+                styles.input,
                 {
                   color: theme.colors.textPrimary,
                   borderColor: theme.colors.border,
                 },
               ]}
-              value={customDays}
-              onChangeText={setCustomDays}
-              keyboardType="numeric"
+              value={title}
+              onChangeText={setTitle}
+              placeholder={
+                tripName
+                  ? `Payment for ${tripName}`
+                  : 'e.g., Settle Goa trip expenses'
+              }
+              placeholderTextColor={theme.colors.textTertiary}
             />
+
+            {/* ── MESSAGE ────────────────────────── */}
             <Typography
               variant="caption"
               weight="bold"
               color="textSecondary"
               style={styles.label}
             >
-              days
+              MESSAGE{' '}
+              {!message && (
+                <Typography
+                  variant="caption"
+                  weight="normal"
+                  color="textTertiary"
+                >
+                  {' '}
+                  (auto-generated if empty)
+                </Typography>
+              )}
             </Typography>
-          </View>
-        )}
-
-        {/* ── ESCALATION ─────────────────────── */}
-        <Typography
-          variant="caption"
-          weight="bold"
-          color="textSecondary"
-          style={styles.label}
-        >
-          ESCALATION (days between reminders)
-        </Typography>
-        <View style={styles.inlineRow}>
-          {['1', '2', '3', '5', '7'].map(day => (
-            <Pressable
-              key={day}
+            <TextInput
               style={[
-                styles.chip,
+                styles.input,
+                styles.textArea,
                 {
-                  backgroundColor:
-                    escalationInterval === day
-                      ? theme.colors.accent
-                      : theme.colors.surfaceElevated,
-                  borderColor:
-                    escalationInterval === day
-                      ? theme.colors.accent
-                      : theme.colors.border,
+                  color: theme.colors.textPrimary,
+                  borderColor: theme.colors.border,
                 },
               ]}
-              onPress={() => {
-                haptics.light();
-                setEscalationInterval(day);
-              }}
+              value={message}
+              onChangeText={setMessage}
+              placeholder="Reminder message..."
+              placeholderTextColor={theme.colors.textTertiary}
+              multiline
+            />
+
+            {/* ── FREQUENCY ──────────────────────── */}
+            <Typography
+              variant="caption"
+              weight="bold"
+              color="textSecondary"
+              style={styles.label}
             >
-              <Typography
-                variant="caption"
-                weight="semibold"
-                style={{
-                  color:
-                    escalationInterval === day
-                      ? theme.colors.accentOn
-                      : theme.colors.accent,
-                }}
-              >
-                {day}d
-              </Typography>
-            </Pressable>
-          ))}
-        </View>
+              FREQUENCY
+            </Typography>
+            <View style={styles.chipRow}>
+              {[
+                { key: 'once', label: 'Once' },
+                { key: 'daily', label: 'Daily' },
+                { key: 'weekly', label: 'Weekly' },
+                { key: 'monthly', label: 'Monthly' },
+                { key: 'custom_days', label: 'Custom' },
+              ].map(({ key, label: lbl }) => (
+                <Pressable
+                  key={key}
+                  style={[
+                    styles.chip,
+                    {
+                      backgroundColor:
+                        frequency === key
+                          ? theme.colors.accent
+                          : theme.colors.surfaceElevated,
+                      borderColor:
+                        frequency === key
+                          ? theme.colors.accent
+                          : theme.colors.border,
+                    },
+                  ]}
+                  onPress={() => {
+                    haptics.light();
+                    setFrequency(key);
+                  }}
+                >
+                  <Typography
+                    variant="caption"
+                    weight="semibold"
+                    style={{
+                      color:
+                        frequency === key
+                          ? theme.colors.accentOn
+                          : theme.colors.accent,
+                    }}
+                  >
+                    {lbl}
+                  </Typography>
+                </Pressable>
+              ))}
+            </View>
+
+            {frequency === 'custom_days' && (
+              <View style={styles.inlineRow}>
+                <Typography
+                  variant="caption"
+                  weight="bold"
+                  color="textSecondary"
+                  style={styles.label}
+                >
+                  Every
+                </Typography>
+                <TextInput
+                  style={[
+                    styles.smallInput,
+                    {
+                      color: theme.colors.textPrimary,
+                      borderColor: theme.colors.border,
+                    },
+                  ]}
+                  value={customDays}
+                  onChangeText={setCustomDays}
+                  keyboardType="numeric"
+                />
+                <Typography
+                  variant="caption"
+                  weight="bold"
+                  color="textSecondary"
+                  style={styles.label}
+                >
+                  days
+                </Typography>
+              </View>
+            )}
+
+            <Typography
+              variant="caption"
+              weight="bold"
+              color="textSecondary"
+              style={styles.label}
+            >
+              {'FIRST REMINDER TIME (' + timeZone + ')'}
+            </Typography>
+            <TextInput
+              style={[
+                styles.input,
+                {
+                  color: theme.colors.textPrimary,
+                  borderColor: theme.colors.border,
+                },
+              ]}
+              value={scheduleTime}
+              onChangeText={setScheduleTime}
+              placeholder="YYYY-MM-DD HH:mm"
+              placeholderTextColor={theme.colors.textTertiary}
+            />
+          </>
+        )}
       </ScrollView>
     </BottomSheet>
   );

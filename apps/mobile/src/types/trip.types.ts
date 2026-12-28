@@ -1,5 +1,6 @@
 export type TripStatus = 'planning' | 'active' | 'completed' | 'archived';
-export type TripRole = 'admin' | 'member' | 'viewer';
+export type TripRole =
+  'owner' | 'organizer' | 'editor' | 'admin' | 'member' | 'viewer';
 export type SplitMethod =
   'equal' | 'percentage' | 'exact' | 'shares' | 'personal';
 
@@ -44,6 +45,7 @@ export interface ITrip {
   _id: string;
   title: string;
   description?: string;
+  destination?: string;
   coverImage?: string;
   startDate: string;
   endDate: string;

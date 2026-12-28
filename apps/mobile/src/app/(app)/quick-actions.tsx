@@ -343,6 +343,13 @@ export default function QuickActionsScreen() {
 
   const tools = [
     {
+      icon: 'search',
+      label: 'Search Travel',
+      sub: 'Trips and trip details',
+      testID: 'quick-tool-search',
+      onPress: () => handleAction('/search'),
+    },
+    {
       icon: 'compass',
       label: 'Community Plans',
       sub: 'Clone itineraries',

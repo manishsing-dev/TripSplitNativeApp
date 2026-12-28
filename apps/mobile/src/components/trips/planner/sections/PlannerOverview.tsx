@@ -4,6 +4,7 @@ import Animated, { FadeIn } from 'react-native-reanimated';
 import { appAlert } from '../../../../utils/dialog';
 import { PlannerProgressCard } from '../PlannerProgressCard';
 import { BudgetSummaryCard } from '../BudgetSummaryCard';
+import { BudgetSpendingGuidance } from '../BudgetSpendingGuidance';
 import AppIcon from '../../../common/AppIcon';
 import GlobalLoader from '../../../common/GlobalLoader';
 import { Badge, Card } from '../../../ui';
@@ -14,6 +15,7 @@ import { type PlannerWorkspace } from './usePlannerWorkspace';
 export const PlannerOverview = ({
   plan,
   readinessAvailable,
+  readinessProgress,
   theme,
   setShowActivationModal,
   setShowCompleteModal,
@@ -40,6 +42,7 @@ export const PlannerOverview = ({
   PlannerWorkspace,
   | 'plan'
   | 'readinessAvailable'
+  | 'readinessProgress'
   | 'theme'
   | 'setShowActivationModal'
   | 'setShowCompleteModal'
@@ -251,7 +254,7 @@ export const PlannerOverview = ({
     {/* KPI Progress Strip */}
     {readinessAvailable ? (
       <PlannerProgressCard
-        planningProgress={plan.planningProgress?.overall || 0}
+        planningProgress={readinessProgress}
         bookingsCount={bookingsCount}
         bookingsTotal={4}
         packingProgress={packProgress}
@@ -263,6 +266,8 @@ export const PlannerOverview = ({
         Readiness unavailable
       </Text>
     )}
+
+    <BudgetSpendingGuidance pace={liveBudget?.spendingPace} />
 
     {/* Budget Card */}
     {budget ? (

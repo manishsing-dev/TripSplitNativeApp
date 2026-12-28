@@ -1,4 +1,5 @@
 import apiClient, { ApiError, ApiResponse } from './client';
+import type { AxiosRequestConfig } from 'axios';
 import { readRefreshResponse } from './refreshTokenContract';
 import { IUser } from '../../types/user.types';
 
@@ -103,6 +104,11 @@ export const authApi = {
     const response = await apiClient.post<ApiResponse<{ tokens: TokenPair }>>(
       '/auth/refresh-token',
       { refreshToken },
+      {
+        _skipSessionRecovery: true,
+        _skipTransientRetry: true,
+        timeout: 15000,
+      } as AxiosRequestConfig,
     );
     const tokens = readRefreshResponse(response);
     if (!tokens)
@@ -126,8 +132,17 @@ export const authApi = {
     return apiClient.get('/auth/sessions');
   },
 
-  getProfile: async (): Promise<ApiResponse<{ user: IUser }>> => {
-    return apiClient.get('/auth/me');
+  getProfile: async (
+    startupReview = false,
+  ): Promise<ApiResponse<{ user: IUser }>> => {
+    return startupReview
+      ? apiClient.get('/auth/me', {
+          _skipSessionRecovery: true,
+          _skipTransientRetry: true,
+          _skipEtagCache: true,
+          timeout: 20000,
+        } as AxiosRequestConfig)
+      : apiClient.get('/auth/me');
   },
 
   updateProfile: async (

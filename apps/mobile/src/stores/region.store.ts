@@ -79,6 +79,7 @@ function loadInitialRegion(): MarketplaceRegionCode {
 
 interface RegionStoreState {
   regionCode: MarketplaceRegionCode;
+  regionRevision: number;
   setRegionCode: (
     next: MarketplaceRegionCode,
     queryClient?: QueryClient,
@@ -87,6 +88,7 @@ interface RegionStoreState {
 
 export const useRegionStore = create<RegionStoreState>(set => ({
   regionCode: loadInitialRegion(),
+  regionRevision: 0,
   setRegionCode: (next, queryClient) => {
     const normalized = isValidRegionCode(next) ? next : 'IN';
     apiClient.setRegionCode(normalized);
@@ -95,7 +97,11 @@ export const useRegionStore = create<RegionStoreState>(set => ({
     } catch {
       // Ignore storage write errors in non-native tests
     }
-    set({ regionCode: normalized });
+    set(state => ({
+      regionCode: normalized,
+      regionRevision:
+        state.regionRevision + (state.regionCode === normalized ? 0 : 1),
+    }));
     if (queryClient) {
       queryClient.invalidateQueries({ queryKey: ['local'] });
       queryClient.invalidateQueries({ queryKey: ['platform-config'] });

@@ -22,6 +22,7 @@ import { generateDashboardUI } from './Expenses/ExpenseMappers';
 import { SortOption } from './Expenses/ExpenseMappers';
 import { TripFinancialHero } from './Expenses/TripFinancialHero';
 import { SettlementOverview } from './Expenses/SettlementOverview';
+import { GroupFinancialTimeline } from './Expenses/GroupFinancialTimeline';
 import { CategoryFilters } from './Expenses/CategoryFilters';
 import { CategoryAnalytics } from './Expenses/CategoryAnalytics';
 import { ExpenseTimeline } from './Expenses/ExpenseTimeline';
@@ -214,6 +215,7 @@ export default function ExpensesTab({ tripId }: { tripId: string }) {
     <View style={styles.headerSection}>
       <TripFinancialHero hero={dashboard.hero} />
       <SettlementOverview settlement={dashboard.settlement} />
+      <GroupFinancialTimeline tripId={tripId} />
       {category === 'all' && dashboard.analytics.length > 0 && (
         <CategoryAnalytics analytics={dashboard.analytics} />
       )}

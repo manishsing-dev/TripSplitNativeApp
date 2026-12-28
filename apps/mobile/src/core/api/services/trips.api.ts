@@ -310,13 +310,16 @@ export const tripsApi = {
 
   generateItinerary: async (
     tripId: string,
+    expectedVersion: number,
   ): Promise<ApiResponse<{ plan: any }>> => {
-    return apiClient.post(`/trips/${tripId}/plan/itinerary/generate`);
+    return apiClient.post(`/trips/${tripId}/plan/itinerary/generate`, {
+      expectedVersion,
+    });
   },
 
   addItineraryDay: async (
     tripId: string,
-    data: any,
+    data: Record<string, unknown> & { expectedVersion: number },
   ): Promise<ApiResponse<{ plan: any }>> => {
     return apiClient.post(`/trips/${tripId}/plan/itinerary`, data);
   },
@@ -324,7 +327,7 @@ export const tripsApi = {
   updateItineraryDay: async (
     tripId: string,
     dayId: string,
-    data: any,
+    data: Record<string, unknown> & { expectedVersion: number },
   ): Promise<ApiResponse<{ plan: any }>> => {
     return apiClient.patch(`/trips/${tripId}/plan/itinerary/${dayId}`, data);
   },
@@ -332,8 +335,11 @@ export const tripsApi = {
   deleteItineraryDay: async (
     tripId: string,
     dayId: string,
+    expectedVersion: number,
   ): Promise<ApiResponse<{ plan: any }>> => {
-    return apiClient.delete(`/trips/${tripId}/plan/itinerary/${dayId}`);
+    return apiClient.delete(`/trips/${tripId}/plan/itinerary/${dayId}`, {
+      params: { expectedVersion },
+    });
   },
 
   // ───────────────────────────────────────────────────────────────────────────

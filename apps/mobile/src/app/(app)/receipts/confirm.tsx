@@ -33,6 +33,11 @@ import {
   expenseStopReview,
   expenseCurrencyExponent,
 } from '../../../utils/expenseFxReview';
+import { getSessionEpoch } from '../../../db/sessionEpoch';
+import {
+  allocateReceiptItems,
+  reviewReceiptCharges,
+} from '../../../utils/receiptItemAllocation';
 import { validateExpenseAmount } from '../../../utils/expenseFormValidation';
 import { receiptImageService } from '../../../services/image/receiptImageService';
 import {
@@ -82,6 +87,11 @@ export default function ReceiptConfirmScreen() {
   const [merchant, setMerchant] = useState<string>('');
   const [totalStr, setTotalStr] = useState<string>('0.00');
   const [taxStr, setTaxStr] = useState<string>('0.00');
+  const [tipEntry, setTipEntry] = useState<{
+    scope: string;
+    value: string;
+  } | null>(null);
+  const [confirmedItemReview, setConfirmedItemReview] = useState('');
   const [dateStr, setDateStr] = useState<string>(
     new Date().toISOString().split('T')[0],
   );
@@ -92,11 +102,18 @@ export default function ReceiptConfirmScreen() {
   const [selectedPayerId, setSelectedPayerId] = useState<string>(
     user?._id || '',
   );
-  const [splitMethod, setSplitMethod] = useState<'equal' | 'personal'>('equal');
+  const [splitMethod, setSplitMethod] = useState<
+    'equal' | 'personal' | 'itemized'
+  >('equal');
 
   // Trips & members from local database (offline-ready)
   const [trips, setTrips] = useState<LocalTrip[]>([]);
-  const [members, setMembers] = useState<LocalTripMember[]>([]);
+  const [memberRows, setMembers] = useState<LocalTripMember[]>([]);
+  const [membersTripId, setMembersTripId] = useState('');
+  const members = useMemo(
+    () => (membersTripId === selectedTripId ? memberRows : []),
+    [membersTripId, selectedTripId, memberRows],
+  );
   const [lineItems, setLineItems] = useState<ReceiptLineItem[]>([]);
   const [selectedStopId, setSelectedStopId] = useState(initialStopId || '');
   const selectedTrip = trips.find(t => t.id === selectedTripId);
@@ -123,23 +140,63 @@ export default function ReceiptConfirmScreen() {
     receiptCurrency,
     baseCurrency,
     selectedStop?.currentExchangeRate,
+    user?._id,
+    getSessionEpoch(),
   ]);
+  const tipStr = tipEntry?.scope === reviewKey ? tipEntry.value : '';
+  const setTipStr = (value: string) => setTipEntry({ scope: reviewKey, value });
+  const charges = useMemo(
+    () =>
+      reviewReceiptCharges(
+        totalStr,
+        taxStr,
+        tipStr,
+        expenseCurrencyExponent(receiptCurrency) ?? -1,
+      ),
+    [totalStr, taxStr, tipStr, receiptCurrency],
+  );
+  const itemAllocation = useMemo(
+    () =>
+      allocateReceiptItems(
+        lineItems,
+        members.map(member => member.userId),
+        charges?.total.amount ?? NaN,
+        charges?.tax.amount ?? NaN,
+        expenseCurrencyExponent(receiptCurrency) ?? -1,
+        charges?.tip.amount ?? NaN,
+      ),
+    [lineItems, members, charges, receiptCurrency],
+  );
+  const itemReviewKey = JSON.stringify([
+    reviewKey,
+    totalStr,
+    taxStr,
+    tipStr,
+    selectedPayerId,
+    members.map(member => member.userId).sort(),
+    lineItems,
+  ]);
+  const itemReviewed = confirmedItemReview === itemReviewKey;
+  const latestReviewKey = useRef(itemReviewKey);
+  latestReviewKey.current = itemReviewKey;
+  const saveLock = useRef(false);
   const [reviewedParity, setReviewedParity] = useState('');
   const fxReview = expenseStopReview(
     baseCurrency,
     selectedStop,
     reviewedParity === reviewKey,
   );
-  const receiptCurrencyRef = useRef(receiptCurrency);
-  receiptCurrencyRef.current = receiptCurrency;
+  const ocrAppliedRef = useRef<ReceiptDraft | null>(null);
+  const scanRevision = useRef(0);
   const lastInputCurrency = useRef('INR');
   useEffect(() => {
+    if (!selectedTrip) return;
     setSelectedStopId(previous =>
       availableStops.some((stop: any) => (stop._id || stop.id) === previous)
         ? previous
         : availableStops[0]?._id || availableStops[0]?.id || '',
     );
-  }, [availableStops]);
+  }, [availableStops, selectedTrip]);
   useEffect(() => {
     setReviewedParity('');
   }, [reviewKey]);
@@ -151,21 +208,54 @@ export default function ReceiptConfirmScreen() {
     lastInputCurrency.current = receiptCurrency;
     setTotalStr('');
     setTaxStr('');
+    setTipEntry(null);
+    setConfirmedItemReview('');
     setLineItems([]);
   }, [receiptCurrency]);
+
+  // OCR currently parses INR. Wait until an exact INR destination is
+  // selected; never let an asynchronous scan populate a foreign-currency form.
+  useEffect(() => {
+    if (!draft || receiptCurrency !== 'INR' || ocrAppliedRef.current === draft)
+      return;
+    ocrAppliedRef.current = draft;
+    if (draft.totalMinor && draft.totalMinor > 0)
+      setTotalStr(toMajorUnits(draft.totalMinor, 'INR').toFixed(2));
+    if (draft.taxMinor && draft.taxMinor > 0)
+      setTaxStr(toMajorUnits(draft.taxMinor, 'INR').toFixed(2));
+    if (draft.items && draft.items.length)
+      setLineItems(
+        draft.items.map((it, idx) => ({
+          id: `item_${idx}`,
+          name: it.name,
+          price: toMajorUnits(it.lineTotalMinor ?? 0, 'INR'),
+          quantity: it.quantity,
+          assignedMemberIds: [],
+        })),
+      );
+  }, [draft, receiptCurrency]);
 
   // Duplicate detection state
   const [duplicateWarning, setDuplicateWarning] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState<boolean>(false);
 
   const runOcrOnUri = async (targetUri: string) => {
+    const revision = ++scanRevision.current;
+    const epoch = getSessionEpoch();
     setIsProcessing(true);
+    setTotalStr('');
+    setTaxStr('');
+    setTipEntry(null);
+    setLineItems([]);
+    setConfirmedItemReview('');
+    setDraft(null);
     setProcessingError(null);
     try {
       const ocrService = getOcrService();
       const ocrResult = await ocrService.recognizeText(targetUri);
       const parsedDraft = receiptParser.parse(ocrResult);
-
+      if (revision !== scanRevision.current || epoch !== getSessionEpoch())
+        return;
       setDraft(parsedDraft);
       if (
         parsedDraft.merchantName &&
@@ -173,45 +263,17 @@ export default function ReceiptConfirmScreen() {
       ) {
         setMerchant(parsedDraft.merchantName);
       }
-      if (
-        (!receiptCurrencyRef.current || receiptCurrencyRef.current === 'INR') &&
-        parsedDraft.totalMinor &&
-        parsedDraft.totalMinor > 0
-      ) {
-        setTotalStr(toMajorUnits(parsedDraft.totalMinor, 'INR').toFixed(2));
-      }
-      if (
-        (!receiptCurrencyRef.current || receiptCurrencyRef.current === 'INR') &&
-        parsedDraft.taxMinor &&
-        parsedDraft.taxMinor > 0
-      ) {
-        setTaxStr(toMajorUnits(parsedDraft.taxMinor, 'INR').toFixed(2));
-      }
       if (parsedDraft.date) {
         setDateStr(parsedDraft.date);
       }
       if (parsedDraft.categorySuggestion) {
         setCategory(parsedDraft.categorySuggestion);
       }
-      if (
-        (!receiptCurrencyRef.current || receiptCurrencyRef.current === 'INR') &&
-        parsedDraft.items &&
-        parsedDraft.items.length > 0
-      ) {
-        setLineItems(
-          parsedDraft.items.map((it, idx) => ({
-            id: `item_${idx}`,
-            name: it.name,
-            price: toMajorUnits(it.lineTotalMinor ?? 0, 'INR'),
-            quantity: it.quantity,
-            assignedMemberIds: [],
-          })),
-        );
-      }
     } catch (err: any) {
       console.warn('OCR Scan Notice:', err);
     } finally {
-      setIsProcessing(false);
+      if (revision === scanRevision.current && epoch === getSessionEpoch())
+        setIsProcessing(false);
     }
   };
 
@@ -252,8 +314,6 @@ export default function ReceiptConfirmScreen() {
             : localTrips.find(t => t.status === 'active') || localTrips[0];
           if (active) {
             setSelectedTripId(active.id);
-            const tripMembers = await db.getTripMembers(active.id);
-            if (isMounted) setMembers(tripMembers);
           }
         }
 
@@ -278,29 +338,33 @@ export default function ReceiptConfirmScreen() {
     };
   }, [imageUri, initialTripId]);
 
-  // Load members when selected trip changes
+  // Only the latest selected trip can populate the member selection.
   useEffect(() => {
     if (!selectedTripId) return;
+    let disposed = false;
     getLocalDatabase()
       .getTripMembers(selectedTripId)
-      .then(m => {
-        setMembers(m);
-        if (m.length > 0) {
-          setLineItems(prev =>
-            prev.map(item => ({
-              ...item,
-              assignedMemberIds:
-                item.assignedMemberIds.length > 0
-                  ? item.assignedMemberIds
-                  : m.map(x => x.userId),
-            })),
-          );
-        }
-        if (m.length > 0 && !m.some(x => x.userId === selectedPayerId)) {
-          setSelectedPayerId(m[0].userId);
-        }
+      .then(rows => {
+        if (disposed) return;
+        const active = rows.filter(member => member.isActive !== false);
+        setMembers(active);
+        setMembersTripId(selectedTripId);
+        setLineItems(prev =>
+          prev.map(item => ({
+            ...item,
+            assignedMemberIds: active.map(member => member.userId),
+          })),
+        );
+        setSelectedPayerId(previous =>
+          active.some(member => member.userId === previous)
+            ? previous
+            : active[0]?.userId || '',
+        );
       })
       .catch(() => {});
+    return () => {
+      disposed = true;
+    };
   }, [selectedTripId]);
 
   // Check for duplicate receipt hash whenever trip or draft changes
@@ -315,7 +379,15 @@ export default function ReceiptConfirmScreen() {
       .then(existing => {
         if (existing) {
           setDuplicateWarning(
-            `A matching receipt was already added on ${new Date(existing.date).toLocaleDateString()} (${expenseCurrencyExponent(existing.currency) === null ? 'Amount unavailable' : existing.currency + ' ' + toMajorUnits(existing.amountMinor, existing.currency)} - ${existing.title}).`,
+            `A matching receipt was already added on ${new Date(
+              existing.date,
+            ).toLocaleDateString()} (${
+              expenseCurrencyExponent(existing.currency) === null
+                ? 'Amount unavailable'
+                : existing.currency +
+                  ' ' +
+                  toMajorUnits(existing.amountMinor, existing.currency)
+            } - ${existing.title}).`,
           );
         } else {
           setDuplicateWarning(null);
@@ -325,6 +397,7 @@ export default function ReceiptConfirmScreen() {
   }, [selectedTripId, draft?.receiptHash]);
 
   const handleConfirm = async () => {
+    if (saveLock.current) return;
     if (!selectedTripId) {
       appAlert('Trip Required', 'Please select a trip for this expense.');
       return;
@@ -362,10 +435,62 @@ export default function ReceiptConfirmScreen() {
       );
       return;
     }
-    const numericTotal = amountCheck.value;
+    if (!charges) {
+      appAlert(
+        'Review receipt charges',
+        'Enter an exact total, tax and optional tip in the selected currency; tax plus tip cannot exceed the total.',
+      );
+      return;
+    }
+    const numericTotal = charges.total.amount;
+    if (
+      !user?._id ||
+      !members.some(member => member.userId === user._id) ||
+      !members.some(member => member.userId === selectedPayerId)
+    ) {
+      appAlert(
+        'Review trip members',
+        'Choose a current trip member and payer.',
+      );
+      return;
+    }
+    if (
+      splitMethod === 'itemized' &&
+      (!itemAllocation.ok ||
+        !itemReviewed ||
+        !members.some(member => member.userId === selectedPayerId))
+    ) {
+      appAlert(
+        'Review item allocation',
+        itemAllocation.ok
+          ? 'Confirm the exact line totals, current member assignments, tax and optional tip before saving.'
+          : itemAllocation.reason,
+      );
+      return;
+    }
 
+    saveLock.current = true;
     try {
       setIsSaving(true);
+      // Recheck the exact local membership snapshot in the active account
+      // before handing off to the existing durable expense repository.
+      const epoch = getSessionEpoch();
+      const freshMembers = (
+        await getLocalDatabase().getTripMembers(selectedTripId)
+      ).filter(member => member.isActive !== false);
+      const originalIds = members.map(member => member.userId).sort();
+      const freshIds = freshMembers.map(member => member.userId).sort();
+      if (
+        epoch !== getSessionEpoch() ||
+        latestReviewKey.current !== itemReviewKey ||
+        JSON.stringify(originalIds) !== JSON.stringify(freshIds)
+      ) {
+        appAlert(
+          'Trip members changed',
+          'Reload and review the receipt before saving.',
+        );
+        return;
+      }
       haptics.medium();
 
       const payerMember = members.find(m => m.userId === selectedPayerId);
@@ -379,7 +504,7 @@ export default function ReceiptConfirmScreen() {
         amountLocal: numericTotal,
         currency: fxReview.localCurrency,
         expectedStopRate: fxReview,
-        paidBy: selectedPayerId || user?._id || 'user_me',
+        paidBy: selectedPayerId,
         paidByName: payerName,
         date: dateStr
           ? new Date(dateStr).toISOString()
@@ -387,13 +512,24 @@ export default function ReceiptConfirmScreen() {
         notes: draft?.receiptNumber
           ? `Receipt #${draft.receiptNumber}`
           : undefined,
-        split: {
-          method: splitMethod,
-          memberIds:
-            splitMethod === 'equal' && members.length > 0
-              ? members.map(m => m.userId)
-              : [selectedPayerId],
-        },
+        split:
+          splitMethod === 'itemized' && itemAllocation.ok
+            ? {
+                method: 'exact',
+                members: itemAllocation.shares.map(
+                  ({ userId, amountLocal }) => ({
+                    userId,
+                    amountLocal,
+                  }),
+                ),
+              }
+            : {
+                method: splitMethod,
+                memberIds:
+                  splitMethod === 'equal' && members.length > 0
+                    ? members.map(m => m.userId)
+                    : [selectedPayerId],
+              },
         receiptMetadata: {
           receiptHash: draft?.receiptHash,
           receiptNumber: draft?.receiptNumber,
@@ -409,6 +545,7 @@ export default function ReceiptConfirmScreen() {
     } catch (err: any) {
       appAlert('Save Failed', err?.message || 'Could not save expense.');
     } finally {
+      saveLock.current = false;
       setIsSaving(false);
     }
   };
@@ -909,15 +1046,19 @@ export default function ReceiptConfirmScreen() {
                 merchantName={merchant}
                 dateStr={dateStr}
                 items={lineItems}
-                taxAmount={parseFloat(taxStr) || 0}
-                totalAmount={parseFloat(totalStr) || 0}
+                taxAmount={charges?.tax.amount ?? 0}
+                tipAmount={charges?.tip.amount ?? 0}
+                totalAmount={charges?.total.amount ?? 0}
                 currency={receiptCurrency || 'INR'}
                 members={members.map(m => ({
                   id: m.userId,
                   name: m.displayName || 'Member',
                 }))}
                 confidence={draft?.confidenceLevel || 'HIGH'}
+                itemAllocation={itemAllocation}
+                itemizedSelected={splitMethod === 'itemized'}
                 onToggleItemMember={(itemId, memberId) => {
+                  setSplitMethod('itemized');
                   setLineItems(prev =>
                     prev.map(item => {
                       if (item.id !== itemId) return item;
@@ -932,6 +1073,7 @@ export default function ReceiptConfirmScreen() {
                   );
                 }}
                 onSplitAllEvenly={() => {
+                  setSplitMethod('itemized');
                   const allMemberIds = members.map(m => m.userId);
                   setLineItems(prev =>
                     prev.map(item => ({
@@ -982,7 +1124,8 @@ export default function ReceiptConfirmScreen() {
                         { color: theme.colors.textSecondary },
                       ]}
                     >
-                      Total Amount ({receiptCurrency || 'select a stop'})
+                      Total incl. tax & tip (
+                      {receiptCurrency || 'select a stop'})
                     </Text>
                     <View style={styles.currencyInputWrap}>
                       <Text
@@ -1048,6 +1191,58 @@ export default function ReceiptConfirmScreen() {
                       />
                     </View>
                   </View>
+                </View>
+
+                <View style={styles.fieldGroup}>
+                  <Text
+                    style={[
+                      styles.fieldLabel,
+                      { color: theme.colors.textSecondary },
+                    ]}
+                  >
+                    Optional tip included in total (
+                    {receiptCurrency || 'select a stop'})
+                  </Text>
+                  <TextInput
+                    accessibilityLabel="Optional tip included in total"
+                    style={[
+                      styles.input,
+                      {
+                        backgroundColor: theme.colors.surface,
+                        borderColor: theme.colors.borderLight,
+                        color: theme.colors.textPrimary,
+                      },
+                    ]}
+                    value={tipStr}
+                    onChangeText={setTipStr}
+                    keyboardType="decimal-pad"
+                    placeholder="Blank if none"
+                    placeholderTextColor={theme.colors.textTertiary}
+                    editable={Boolean(receiptCurrency)}
+                  />
+                  <Text
+                    style={{ color: theme.colors.textSecondary, fontSize: 12 }}
+                  >
+                    Tax and tip are allocated separately by reviewed line
+                    subtotals in itemized mode. Tip is review-only; the expense
+                    saves total and exact splits, not a separate tip field.
+                  </Text>
+                  {splitMethod === 'itemized' && (
+                    <Pressable
+                      accessibilityRole="checkbox"
+                      accessibilityState={{ checked: itemReviewed }}
+                      onPress={() =>
+                        setConfirmedItemReview(
+                          itemReviewed ? '' : itemReviewKey,
+                        )
+                      }
+                    >
+                      <Text style={{ color: theme.colors.textPrimary }}>
+                        {itemReviewed ? '✓ ' : '○ '}Confirm reviewed line
+                        totals, member assignments, tax and optional tip
+                      </Text>
+                    </Pressable>
+                  )}
                 </View>
 
                 {/* Date */}
@@ -1327,6 +1522,33 @@ export default function ReceiptConfirmScreen() {
                       </Text>
                     </Pressable>
                     <Pressable
+                      accessibilityRole="button"
+                      accessibilityState={{
+                        selected: splitMethod === 'itemized',
+                      }}
+                      onPress={() => setSplitMethod('itemized')}
+                      style={[
+                        styles.splitToggleBtn,
+                        splitMethod === 'itemized' && {
+                          backgroundColor: theme.colors.primary,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.splitToggleText,
+                          {
+                            color:
+                              splitMethod === 'itemized'
+                                ? '#FFF'
+                                : theme.colors.textSecondary,
+                          },
+                        ]}
+                      >
+                        By Item
+                      </Text>
+                    </Pressable>
+                    <Pressable
                       onPress={() => setSplitMethod('personal')}
                       style={[
                         styles.splitToggleBtn,
@@ -1387,7 +1609,9 @@ export default function ReceiptConfirmScreen() {
                         { color: theme.colors.accentOn },
                       ]}
                     >
-                      {`Add ${receiptCurrency || ''} ${totalStr || '0'} & Split with Trip`}
+                      {`Add ${receiptCurrency || ''} ${
+                        totalStr || '0'
+                      } & Split with Trip`}
                     </Text>
                   </>
                 )}

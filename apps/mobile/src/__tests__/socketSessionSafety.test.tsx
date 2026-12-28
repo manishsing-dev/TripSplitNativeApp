@@ -1,3 +1,4 @@
+const mockInvalidateSession = jest.fn();
 import React from 'react';
 import { Linking } from 'react-native';
 import { storage } from '../utils/storage';
@@ -68,6 +69,8 @@ jest.mock('../services/api/client', () => ({
   apiClient: {
     refreshSocketSession: (token: string, epoch: number) =>
       mockRefresh(token, epoch),
+    invalidateSocketSession: (token: string, epoch: number) =>
+      mockInvalidateSession(token, epoch),
   },
 }));
 jest.mock('../services/logger/appLogger', () => ({
@@ -254,6 +257,10 @@ it('revoked or generic invalid identity does not refresh, only explicit expiry i
   const first = sockets[0];
   act(() => first.trigger('session:invalidated', { reason: 'revoked' }));
   expect(first.disconnect).toHaveBeenCalled();
+  expect(mockInvalidateSession).toHaveBeenCalledWith(
+    'fixture-token-a',
+    getSessionEpoch(),
+  );
   expect(mockRefresh).not.toHaveBeenCalled();
   rerender({});
   expect(sockets).toHaveLength(1);

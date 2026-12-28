@@ -19,6 +19,11 @@ import { expenseRepository } from '../repositories/expense.repository';
 import { useAuthStore } from '../stores/auth.store';
 import { isTransientOfflineError } from '../utils/networkErrors';
 import { queryKeys } from './queryKeys';
+import {
+  useCollaborationScope,
+  currentCollaborationScope,
+} from './useCollaborationScope';
+import { sameNotificationScope } from '../utils/notificationReview';
 
 type ReportExpense = Awaited<
   ReturnType<typeof expenseRepository.getDashboardExpenses>
@@ -246,9 +251,12 @@ function getOfflineSnapshotKey(
   ]
     .filter((id): id is string => typeof id === 'string' && !!id)
     .sort();
+  const { region, regionRevision } = currentCollaborationScope();
   return JSON.stringify([
     epoch,
     userIds,
+    region,
+    regionRevision,
     filters.tripId ?? '',
     filters.tripStatus ?? '',
     String(filters.type ?? 'default')
@@ -341,7 +349,7 @@ async function fetchDashboardWithOfflineFallback<T>(
 function verifiedDashboardPayload(response: any, field: string) {
   const data = response?.data;
   if (
-    response?.success === false ||
+    response?.success !== true ||
     !data ||
     typeof data !== 'object' ||
     !Object.prototype.hasOwnProperty.call(data, field)
@@ -353,7 +361,9 @@ function verifiedDashboardPayload(response: any, field: string) {
   const value = data[field];
   if (
     (field === 'quickStats' &&
-      (!value || !Number.isFinite(value.totalTrips))) ||
+      (!value ||
+        !Number.isSafeInteger(value.totalTrips) ||
+        value.totalTrips < 0)) ||
     (['activeTrips', 'categories', 'pendingActions'].includes(field) &&
       !Array.isArray(value))
   ) {
@@ -370,131 +380,131 @@ function useDashboardAuthEnabled() {
   return isInitialized && isAuthenticated;
 }
 
+/** A scoped live/offline dashboard query. The existing offline fallback remains
+ * epoch/revocation guarded; account and region are also in the cache identity. */
+function useScopedDashboardQuery<T>(
+  key: readonly unknown[],
+  filters: DashboardQueryParams | undefined,
+  fetcher: () => Promise<T>,
+  projectOffline: (offline: OfflineDashboardPayload) => T,
+  staleTime: number,
+) {
+  const scope = useCollaborationScope(),
+    enabled = useDashboardAuthEnabled() && scope.userId !== 'anon';
+  const queryKey = [...key, scope] as const;
+  const query = useQuery({
+    queryKey,
+    enabled,
+    staleTime,
+    refetchOnWindowFocus: false,
+    queryFn: async () => {
+      const data = await fetchDashboardWithOfflineFallback(
+        filters,
+        fetcher,
+        projectOffline,
+      );
+      if (!sameNotificationScope(scope, currentCollaborationScope()))
+        throw new Error('Account or region changed.');
+      return data;
+    },
+  });
+  return {
+    ...query,
+    scope,
+    queryKey,
+    data:
+      enabled &&
+      sameNotificationScope(scope, currentCollaborationScope()) &&
+      query.isSuccess &&
+      !query.isError
+        ? query.data
+        : undefined,
+  };
+}
 export function useDashboard(filters?: DashboardQueryParams) {
-  const enabled = useDashboardAuthEnabled();
-
-  return useQuery({
-    queryKey: queryKeys.dashboard.full(filters),
-    enabled,
-    queryFn: () =>
-      fetchDashboardWithOfflineFallback(
-        filters,
-        async () => {
-          const response = await dashboardApi.getDashboard(filters);
-          return verifiedDashboardPayload(response, 'quickStats');
-        },
-        offline => offline,
+  return useScopedDashboardQuery(
+    queryKeys.dashboard.full(filters),
+    filters,
+    async () =>
+      verifiedDashboardPayload(
+        await dashboardApi.getDashboard(filters),
+        'quickStats',
       ),
-    staleTime: 30000,
-    refetchOnWindowFocus: false,
-  });
+    offline => offline,
+    30_000,
+  );
 }
-
 export function useDashboardSummary(filters?: DashboardQueryParams) {
-  const enabled = useDashboardAuthEnabled();
-
-  return useQuery({
-    queryKey: queryKeys.dashboard.summary(filters),
-    enabled,
-    queryFn: () =>
-      fetchDashboardWithOfflineFallback(
-        filters,
-        async () => {
-          const response = await dashboardApi.getSummary(filters);
-          return verifiedDashboardPayload(response, 'quickStats');
-        },
-        offline => ({ quickStats: offline.quickStats }),
+  return useScopedDashboardQuery(
+    queryKeys.dashboard.summary(filters),
+    filters,
+    async () =>
+      verifiedDashboardPayload(
+        await dashboardApi.getSummary(filters),
+        'quickStats',
       ),
-    staleTime: 30000,
-    refetchOnWindowFocus: false,
-  });
+    offline => ({ quickStats: offline.quickStats }),
+    30_000,
+  );
 }
-
 export function useDashboardBalances(filters?: DashboardQueryParams) {
-  const enabled = useDashboardAuthEnabled();
-
-  return useQuery({
-    queryKey: queryKeys.dashboard.balances(filters),
-    enabled,
-    queryFn: () =>
-      fetchDashboardWithOfflineFallback(
-        filters,
-        async () => {
-          const response = await dashboardApi.getBalances(filters);
-          return verifiedDashboardPayload(response, 'balances');
-        },
-        offline => ({ balances: offline.balances }),
+  return useScopedDashboardQuery(
+    queryKeys.dashboard.balances(filters),
+    filters,
+    async () =>
+      verifiedDashboardPayload(
+        await dashboardApi.getBalances(filters),
+        'balances',
       ),
-    staleTime: 25000,
-    refetchOnWindowFocus: false,
-  });
+    offline => ({ balances: offline.balances }),
+    25_000,
+  );
 }
-
 export function useDashboardTrips(filters?: DashboardQueryParams) {
-  const enabled = useDashboardAuthEnabled();
-
-  return useQuery({
-    queryKey: queryKeys.dashboard.trips(filters),
-    enabled,
-    queryFn: () =>
-      fetchDashboardWithOfflineFallback(
-        filters,
-        async () => {
-          const response = await dashboardApi.getTrips(filters);
-          return verifiedDashboardPayload(response, 'activeTrips');
-        },
-        offline => ({
-          activeTrips: offline.activeTrips,
-          upcomingTrips: offline.upcomingTrips,
-          recentlyCompleted: offline.recentlyCompleted,
-          quickStats: offline.quickStats,
-        }),
+  return useScopedDashboardQuery(
+    queryKeys.dashboard.trips(filters),
+    filters,
+    async () =>
+      verifiedDashboardPayload(
+        await dashboardApi.getTrips(filters),
+        'activeTrips',
       ),
-    staleTime: 30000,
-    refetchOnWindowFocus: false,
-  });
+    offline => ({
+      activeTrips: offline.activeTrips,
+      upcomingTrips: offline.upcomingTrips,
+      recentlyCompleted: offline.recentlyCompleted,
+      quickStats: offline.quickStats,
+    }),
+    30_000,
+  );
 }
-
 export function useDashboardAnalytics(filters?: DashboardQueryParams) {
-  const enabled = useDashboardAuthEnabled();
-
-  return useQuery({
-    queryKey: queryKeys.dashboard.analytics(filters),
-    enabled,
-    queryFn: () =>
-      fetchDashboardWithOfflineFallback(
-        filters,
-        async () => {
-          const response = await dashboardApi.getAnalytics(filters);
-          return verifiedDashboardPayload(response, 'categories');
-        },
-        offline => ({
-          monthlyTrend: offline.monthlyTrend,
-          categories: offline.categories,
-          recentExpenses: offline.recentExpenses,
-        }),
+  return useScopedDashboardQuery(
+    queryKeys.dashboard.analytics(filters),
+    filters,
+    async () =>
+      verifiedDashboardPayload(
+        await dashboardApi.getAnalytics(filters),
+        'categories',
       ),
-    staleTime: 60000,
-    refetchOnWindowFocus: false,
-  });
+    offline => ({
+      monthlyTrend: offline.monthlyTrend,
+      categories: offline.categories,
+      recentExpenses: offline.recentExpenses,
+    }),
+    60_000,
+  );
 }
-
 export function useDashboardActions(filters?: DashboardQueryParams) {
-  const enabled = useDashboardAuthEnabled();
-
-  return useQuery({
-    queryKey: queryKeys.dashboard.actions(filters),
-    enabled,
-    queryFn: () =>
-      fetchDashboardWithOfflineFallback(
-        filters,
-        async () => {
-          const response = await dashboardApi.getActions(filters);
-          return verifiedDashboardPayload(response, 'pendingActions');
-        },
-        offline => ({ pendingActions: offline.pendingActions }),
+  return useScopedDashboardQuery(
+    queryKeys.dashboard.actions(filters),
+    filters,
+    async () =>
+      verifiedDashboardPayload(
+        await dashboardApi.getActions(filters),
+        'pendingActions',
       ),
-    staleTime: 15000,
-    refetchOnWindowFocus: false,
-  });
+    offline => ({ pendingActions: offline.pendingActions }),
+    15_000,
+  );
 }

@@ -363,13 +363,16 @@ export const tripsApi = {
 
   generateItinerary: async (
     tripId: string,
+    expectedVersion: number,
   ): Promise<ApiResponse<{ plan: any }>> => {
-    return apiClient.post(`/trips/${tripId}/plan/itinerary/generate`);
+    return apiClient.post(`/trips/${tripId}/plan/itinerary/generate`, {
+      expectedVersion,
+    });
   },
 
   addItineraryDay: async (
     tripId: string,
-    data: any,
+    data: Record<string, unknown> & { expectedVersion: number },
   ): Promise<ApiResponse<{ plan: any }>> => {
     return apiClient.post(`/trips/${tripId}/plan/itinerary`, data);
   },
@@ -377,7 +380,7 @@ export const tripsApi = {
   updateItineraryDay: async (
     tripId: string,
     dayId: string,
-    data: any,
+    data: Record<string, unknown> & { expectedVersion: number },
     idempotencyKey?: string,
   ): Promise<ApiResponse<{ plan: any }>> => {
     return apiClient.patch(
@@ -390,8 +393,11 @@ export const tripsApi = {
   deleteItineraryDay: async (
     tripId: string,
     dayId: string,
+    expectedVersion: number,
   ): Promise<ApiResponse<{ plan: any }>> => {
-    return apiClient.delete(`/trips/${tripId}/plan/itinerary/${dayId}`);
+    return apiClient.delete(`/trips/${tripId}/plan/itinerary/${dayId}`, {
+      params: { expectedVersion },
+    });
   },
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -485,6 +491,18 @@ export const tripsApi = {
     data: any,
   ): Promise<ApiResponse<{ plan: ITravelPlan }>> => {
     return apiClient.post(`/trips/${tripId}/plan/packing`, data);
+  },
+
+  assignPackingItem: async (
+    tripId: string,
+    categoryId: string,
+    itemId: string,
+    data: { assignedTo: string | null; expectedAssignedTo: string | null },
+  ): Promise<ApiResponse<{ plan: ITravelPlan }>> => {
+    return apiClient.patch(
+      `/trips/${tripId}/plan/packing/${encodeURIComponent(categoryId)}/items/${encodeURIComponent(itemId)}/assignment`,
+      data,
+    );
   },
 
   togglePackingItem: async (

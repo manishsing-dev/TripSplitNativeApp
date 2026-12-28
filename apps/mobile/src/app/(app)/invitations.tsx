@@ -26,6 +26,11 @@ import {
   useAcceptInvitation,
   useDeclineInvitation,
 } from '../../hooks/useInvitations';
+import {
+  captureInvitationReview,
+  currentCollaborationScope,
+} from '../../hooks/useCollaborationScope';
+import { sameInboxScope } from '../../utils/collaborationInbox';
 import { useTheme } from '../../providers/ThemeProvider';
 import { useResponsive } from '../../hooks/useResponsive';
 import { showToast } from '../../utils/toast';
@@ -51,6 +56,7 @@ interface Invitation {
   fromUserId?: { displayName?: string; photoURL?: string; email?: string };
   fromUser?: { displayName?: string; photoURL?: string; email?: string };
   createdAt?: string;
+  updatedAt?: string;
 }
 
 export default function InvitationsScreen() {
@@ -65,6 +71,7 @@ export default function InvitationsScreen() {
   const {
     data: invitations,
     isLoading,
+    isError,
     isRefetching,
     refetch,
   } = usePendingInvitations();
@@ -82,16 +89,26 @@ export default function InvitationsScreen() {
   }, [invitations]);
 
   const handleAction = useCallback(
-    (invitationId: string, action: 'accept' | 'decline', tripId?: string) => {
+    (item: Invitation, action: 'accept' | 'decline') => {
+      const review = captureInvitationReview(item);
+      if (!review) {
+        showToast.warning(
+          'Invitation unavailable',
+          'Refresh the current inbox.',
+        );
+        return;
+      }
       haptics.medium();
 
       const confirmAction = () => {
+        if (!sameInboxScope(review.scope, currentCollaborationScope())) return;
         if (action === 'accept') {
-          acceptInv(invitationId, {
-            onSuccess: (data: any) => {
+          acceptInv(review, {
+            onSuccess: () => {
+              if (!sameInboxScope(review.scope, currentCollaborationScope()))
+                return;
               haptics.success();
-              const destTripId =
-                tripId || data?.data?.tripId || data?.data?.trip?._id;
+              const destTripId = review.tripId;
               showToast.success(
                 'Trip Joined Successfully',
                 "You're now part of this expedition",
@@ -114,7 +131,7 @@ export default function InvitationsScreen() {
             },
           });
         } else {
-          declineInv(invitationId, {
+          declineInv(review, {
             onSuccess: () => {
               haptics.success();
               showToast.info(
@@ -304,7 +321,7 @@ export default function InvitationsScreen() {
           {/* Actions */}
           <View style={styles.actionRow}>
             <Pressable
-              onPress={() => handleAction(item._id, 'accept', item.tripId?._id)}
+              onPress={() => handleAction(item, 'accept')}
               disabled={isResponding}
               style={({ pressed }) => [
                 styles.actionBtn,
@@ -317,7 +334,7 @@ export default function InvitationsScreen() {
             </Pressable>
 
             <Pressable
-              onPress={() => handleAction(item._id, 'decline')}
+              onPress={() => handleAction(item, 'decline')}
               disabled={isResponding}
               style={({ pressed }) => [
                 styles.actionBtn,
@@ -501,10 +518,32 @@ export default function InvitationsScreen() {
             <View style={styles.emptyWrap}>
               <EmptyState
                 icon="📬"
-                title="No Pending Invitations"
-                description="You are all caught up! New group trip invitations from your travel companions will appear here."
-                actionLabel="Explore Trips"
-                onAction={() => router.replace('/(app)/(tabs)/home')}
+                title={
+                  isError
+                    ? 'Invitations unavailable'
+                    : isRefetching
+                      ? 'Refreshing invitations'
+                      : 'No Pending Invitations'
+                }
+                description={
+                  isError
+                    ? 'Refresh the current account inbox before taking action.'
+                    : isRefetching
+                      ? 'Checking current invitations…'
+                      : 'You are all caught up! New group trip invitations from your travel companions will appear here.'
+                }
+                actionLabel={
+                  isError ? 'Retry' : isRefetching ? undefined : 'Explore Trips'
+                }
+                onAction={
+                  isError
+                    ? () => {
+                        refetch();
+                      }
+                    : isRefetching
+                      ? undefined
+                      : () => router.replace('/(app)/(tabs)/home')
+                }
               />
             </View>
           }

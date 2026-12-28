@@ -53,10 +53,39 @@ jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
 
-jest.mock('../stores/auth.store', () => ({
-  useAuthStore: () => ({
+jest.mock('../stores/auth.store', () => {
+  const state = {
     user: { _id: 'user_1', id: 'user_1', displayName: 'Manish' },
-  }),
+  };
+  const useAuthStore = Object.assign(
+    (selector?: (value: typeof state) => unknown) =>
+      selector ? selector(state) : state,
+    { getState: () => state },
+  );
+  return { useAuthStore };
+});
+jest.mock('../stores/region.store', () => {
+  const state = { regionCode: 'IN' };
+  const useRegionStore = Object.assign(
+    (selector: any) => (selector ? selector(state) : state),
+    { getState: () => state },
+  );
+  return { useRegionStore };
+});
+jest.mock('../db/sessionEpoch', () => ({
+  getSyncAccountId: () => 'user_1',
+  getSessionEpoch: () => 1,
+  onSyncAccountChange: () => () => {},
+}));
+const mockRecentTrip = jest.fn(),
+  mockRecentExpenses = jest.fn();
+jest.mock('../services/api/trips.api', () => ({
+  tripsApi: { getTrip: (...args: any[]) => mockRecentTrip(...args) },
+}));
+jest.mock('../services/api/expenses.api', () => ({
+  expensesApi: {
+    getTripExpenses: (...args: any[]) => mockRecentExpenses(...args),
+  },
 }));
 
 let mockTripsList: any[] = [];
@@ -481,6 +510,8 @@ describe('Add Expense Trip Selector & Quick Actions Fixes', () => {
   it('routes Quick Actions Preferences -> /appearance, Privacy -> /privacy, and Add Expense -> /expenses/create', () => {
     const { getByTestId } = renderWithQuery(<QuickActionsScreen />);
 
+    fireEvent.press(getByTestId('quick-tool-search'));
+    expect(mockRouterPush).toHaveBeenCalledWith('/search');
     fireEvent.press(getByTestId('quick-tool-preferences'));
     expect(mockRouterPush).toHaveBeenCalledWith('/appearance');
 
@@ -489,5 +520,48 @@ describe('Add Expense Trip Selector & Quick Actions Fixes', () => {
 
     fireEvent.press(getByTestId('quick-action-add-expense'));
     expect(mockRouterPush).toHaveBeenCalledWith('/expenses/create');
+  });
+  it('loads own recent expense explicitly and applies equal participants without amount or auto-submit', async () => {
+    mockRouteParams = { id: 'trip_in_1' };
+    mockRecentTrip.mockResolvedValue({
+      success: true,
+      data: {
+        trip: {
+          ...mockTripDetailsMap.trip_in_1,
+          members: mockTripDetailsMap.trip_in_1.members.map((member: any) => ({
+            ...member,
+            role: 'member',
+          })),
+        },
+      },
+    });
+    mockRecentExpenses.mockResolvedValue({
+      success: true,
+      data: {
+        expenses: [
+          {
+            _id: 'recent-expense',
+            tripId: 'trip_in_1',
+            paidBy: 'user_1',
+            title: 'Recent Dinner',
+            category: 'food',
+            date: '2026-12-26',
+            amountLocal: 999,
+            splitMethod: 'equal',
+            splits: [{ userId: 'user_1' }, { userId: 'user_2' }],
+          },
+        ],
+      },
+    });
+    const ui = renderWithQuery(<AddExpenseScreen />);
+    expect(mockRecentExpenses).not.toHaveBeenCalled();
+    fireEvent.press(ui.getByText('Show my recent entries'));
+    await ui.findByText('Recent Dinner · food');
+    fireEvent.press(ui.getByText('Also use equal split'));
+    expect(
+      ui.getByPlaceholderText('e.g., Desert Safari, Hotel Taj').props.value,
+    ).toBe('Recent Dinner');
+    expect(ui.getByPlaceholderText('0.00').props.value).toBe('');
+    expect(mockCreateExpense).not.toHaveBeenCalled();
   });
 });

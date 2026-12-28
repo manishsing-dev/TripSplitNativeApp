@@ -1,3 +1,10 @@
+import { router } from 'expo-router';
+import { SettlementExplanationPanel } from './SettlementExplanationPanel';
+import {
+  explainSettlementTransfer,
+  verifiedSettlementExpenseTotal,
+  type SettlementExplanation,
+} from '../../utils/settlementExplanation';
 import {
   contributionNotice,
   exactHistoryAmount,
@@ -59,6 +66,8 @@ import {
 import { useTheme } from '../../providers/ThemeProvider';
 import { useGlobalStyles } from '../../hooks/useGlobalStyles';
 import { useCreateSettlementReminder } from '../../hooks/useReminders';
+import { currentCollaborationScope } from '../../hooks/useCollaborationScope';
+import { reminderScopeMatches } from '../../utils/reminderReview';
 import { Card } from '../ui/Card';
 import { LocalSettlementPreview } from './LocalSettlementPreview';
 import { Badge } from '../ui/Badge';
@@ -127,6 +136,8 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
   const actionTripId = settlementData?.canonicalTripId || tripId;
   const {
     data: expensesData,
+    isPlaceholderData: expensePlaceholder,
+    isError: expenseError,
     fetchNextPage,
     hasNextPage,
   } = useInfiniteTripExpenses(tripId, { isSettled: 'false' });
@@ -259,12 +270,28 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
   const isAllSettled = pendingTxns.length === 0;
   const hasPersonalOutstanding = youPay.length > 0 || youReceive.length > 0;
 
+  const explanationCurrent =
+    !settlementError &&
+    !settlementFetching &&
+    !settlementPlaceholder &&
+    settlementFetchStatus !== 'paused' &&
+    settlement?.localPreview !== true &&
+    isVerifiedSettlementSnapshot(settlement, actionTripId);
+  const getExplanation = (txn: any) =>
+    explainSettlementTransfer(
+      settlement,
+      actionTripId,
+      txn._id,
+      explanationCurrent,
+    );
   const getBreakdown = (txn: any) =>
     settlementContributionBreakdown(
-      isVerifiedSettlementSnapshot(settlement, actionTripId)
-        ? txn.settledExpenseIds
-        : undefined,
-      allExpenses,
+      explanationCurrent ? txn.settledExpenseIds : undefined,
+      expensePlaceholder || expenseError
+        ? []
+        : allExpenses.filter(
+            (expense: any) => expense?.tripId === actionTripId,
+          ),
       trip?.stops || [],
       txn.baseCurrency,
     );
@@ -403,20 +430,58 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
   };
 
   const handlePing = (txn: any) => {
-    haptics.success();
-    createSettlementReminder(
-      {
-        toUserId: txn.from,
-        amount: txn.amountBase,
-        tripId: actionTripId,
+    const transactionId = String(txn?._id || txn?.id || '');
+    const scope = currentCollaborationScope();
+    if (
+      !transactionId ||
+      !isVerifiedSettlementSnapshot(settlement, actionTripId) ||
+      txn.status !== 'pending' ||
+      !matchesSettlementParticipant(txn.to, myAliases) ||
+      typeof txn.amountBase !== 'number' ||
+      !Number.isFinite(txn.amountBase) ||
+      txn.amountBase <= 0 ||
+      typeof txn.baseCurrency !== 'string' ||
+      !/^[A-Z]{3}$/.test(txn.baseCurrency)
+    ) {
+      appAlert(
+        'Review current transfer',
+        'Only an exact verified outstanding transfer can be used.',
+      );
+      return;
+    }
+    const reviewed = {
+      toUserId: txn.from,
+      amount: txn.amountBase,
+      currency: txn.baseCurrency,
+      tripId: actionTripId,
+      transactionId,
+    };
+    showConfirmDialog({
+      title: 'Schedule settlement reminder?',
+      message:
+        'Request a daily reminder for ' +
+        reviewed.currency +
+        ' ' +
+        reviewed.amount +
+        ' from the reviewed payer? Delivery depends on their preferences.',
+      confirmLabel: 'Schedule reminder',
+      onConfirm: () => {
+        if (
+          !reminderScopeMatches(scope, currentCollaborationScope()) ||
+          currentPaymentTrip.current !== reviewed.tripId
+        )
+          return;
+        createSettlementReminder(reviewed, {
+          onSuccess: () =>
+            appAlert(
+              'Scheduled',
+              'Reminder scheduled. No delivery or payment is guaranteed.',
+            ),
+          onError: (error: any) =>
+            appAlert('Error', error.message || 'Could not schedule reminder.'),
+        });
       },
-      {
-        onSuccess: () =>
-          appAlert('Sent!', 'Persistent settlement reminder sent.'),
-        onError: (error: any) =>
-          appAlert('Error', error.message || 'Failed to send reminder.'),
-      },
-    );
+    });
   };
 
   const handleRetry = (txnId: string) => {
@@ -756,6 +821,7 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
                     key={txn._id}
                     txn={txn}
                     breakdown={getBreakdown(txn)}
+                    explanation={getExplanation(txn)}
                     expanded={expandedTxn === txn._id}
                     onToggle={() =>
                       setExpandedTxn(expandedTxn === txn._id ? null : txn._id)
@@ -797,6 +863,7 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
                     key={txn._id}
                     txn={txn}
                     breakdown={getBreakdown(txn)}
+                    explanation={getExplanation(txn)}
                     expanded={expandedTxn === txn._id}
                     onToggle={() =>
                       setExpandedTxn(expandedTxn === txn._id ? null : txn._id)
@@ -1101,6 +1168,7 @@ export default function SettlementTab({ tripId }: { tripId: string }) {
 function PaymentRow({
   txn,
   breakdown,
+  explanation,
   expanded,
   onToggle,
   onPay,
@@ -1115,6 +1183,7 @@ function PaymentRow({
 }: {
   txn: any;
   breakdown: ContributionBreakdown;
+  explanation: SettlementExplanation;
   expanded: boolean;
   onToggle: () => void;
   onPay: () => void;
@@ -1373,13 +1442,25 @@ function PaymentRow({
               >
                 Expense Breakdown
               </Text>
+              <SettlementExplanationPanel explanation={explanation} />
               {contributionNotice(breakdown) && (
                 <Text style={{ color: theme.colors.textSecondary }}>
                   {contributionNotice(breakdown)}
                 </Text>
               )}
               {breakdown.rows.map(item => (
-                <View key={item.id} style={styles.breakRow}>
+                <Pressable
+                  key={item.id}
+                  style={styles.breakRow}
+                  accessibilityRole="link"
+                  accessibilityLabel={`Open linked expense ${item.title}`}
+                  onPress={event => {
+                    event?.stopPropagation?.();
+                    router.push(
+                      `/(app)/expenses/${encodeURIComponent(item.id)}`,
+                    );
+                  }}
+                >
                   <View
                     style={[
                       styles.breakEmojiWrap,
@@ -1424,9 +1505,15 @@ function PaymentRow({
                   >
                     {item.amount == null
                       ? 'Amount unavailable'
-                      : formatCurrency(item.amount, baseCurrency) + ' total'}
+                      : (verifiedSettlementExpenseTotal(
+                          {
+                            baseCurrency: txn.baseCurrency,
+                            amountBase: item.amount,
+                          },
+                          txn.baseCurrency,
+                        ) ?? 'Amount unavailable') + ' total'}
                   </Text>
-                </View>
+                </Pressable>
               ))}
             </View>
           )}

@@ -13,7 +13,20 @@ export const notificationsApi = {
     return apiClient.get('/notifications/stats');
   },
 
-  markAsRead: async (notificationId: string): Promise<ApiResponse<void>> => {
+  markAsRead: async (
+    notificationId: string,
+  ): Promise<
+    ApiResponse<{
+      notification: {
+        _id: string;
+        id: string;
+        notificationId?: string;
+        userId: string;
+        isRead: boolean;
+        readAt: string | null;
+      };
+    }>
+  > => {
     return apiClient.post(`/notifications/${notificationId}/read`);
   },
 

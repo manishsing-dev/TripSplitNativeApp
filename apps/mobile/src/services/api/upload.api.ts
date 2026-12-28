@@ -54,8 +54,11 @@ export const uploadApi = {
     return apiClient.get('/receipts', { params });
   },
 
-  getTripReceipts: async (tripId: string): Promise<ApiResponse<any>> => {
-    return apiClient.get(`/receipts/trip/${tripId}`);
+  getTripReceipts: async (
+    tripId: string,
+    params?: { page?: number; limit?: number; view?: 'summary' | 'full' },
+  ): Promise<ApiResponse<any>> => {
+    return apiClient.get(`/receipts/trip/${tripId}`, { params });
   },
 
   getReceipt: async (receiptId: string): Promise<ApiResponse<any>> => {

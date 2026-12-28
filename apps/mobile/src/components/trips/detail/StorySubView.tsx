@@ -9,12 +9,9 @@ import { type TripDetails } from './useTripDetails';
 
 export const StorySubView = ({
   theme,
-  cs,
-  trip,
   passportTrip,
   onBack,
-}: Pick<TripDetails, 'theme' | 'cs'> & {
-  trip: any;
+}: Pick<TripDetails, 'theme'> & {
   passportTrip: PassportTrip | null;
   onBack: () => void;
 }) => {
@@ -74,7 +71,11 @@ export const StorySubView = ({
               letterSpacing: 0.5,
             }}
           >
-            TRIP WRAPPED
+            {passportTrip?.completed
+              ? 'PRIVATE KEEPSAKE'
+              : passportTrip
+                ? 'PRIVATE PREVIEW'
+                : 'TRIP STORY'}
           </Text>
         </View>
       </View>
@@ -153,7 +154,7 @@ export const StorySubView = ({
                   letterSpacing: -0.8,
                 }}
               >
-                {trip?.title || 'Trip'} Story
+                {passportTrip.title} Story
               </Text>
               <Text
                 style={{
@@ -163,10 +164,11 @@ export const StorySubView = ({
                   lineHeight: 20,
                 }}
               >
-                {trip?.stops?.length || 0} Stops Visited •{' '}
-                {trip?.members?.length || 0} Crew Members • {cs}
-                {(trip?.totalSpentBase || 0).toLocaleString('en-IN')} Total
-                Spend Logged
+                {passportTrip.recordedStopCount ?? 'Not available'} named
+                itinerary stops •{' '}
+                {passportTrip.activeMemberCount ?? 'Not available'} active
+                membership records
+                {'\n'}Saved trip records, not proof of visits or attendance.
               </Text>
             </LinearGradient>
           )}
@@ -175,3 +177,48 @@ export const StorySubView = ({
     </View>
   );
 };
+
+/** Embedded Overview story must use the same fresh server proof as the direct route. */
+export function FreshStorySubView({
+  tripId,
+  theme,
+  onBack,
+}: Pick<TripDetails, 'theme'> & { tripId: string; onBack: () => void }) {
+  const { usePrivateTripPassport } =
+    require('../../../hooks/useTrips') as typeof import('../../../hooks/useTrips');
+  const read = usePrivateTripPassport(tripId);
+  return (
+    <View style={{ gap: 12 }}>
+      {read.isChecking ? (
+        <>
+          <Pressable accessibilityRole="button" onPress={onBack}>
+            <Text style={{ color: theme.colors.primary }}>
+              Back to Overview
+            </Text>
+          </Pressable>
+          <Text
+            accessibilityRole="alert"
+            style={{ color: theme.colors.textPrimary }}
+          >
+            Checking private trip story…
+          </Text>
+        </>
+      ) : (
+        <StorySubView
+          key={read.identityKey}
+          theme={theme}
+          passportTrip={read.isUnavailable ? null : read.passport}
+          onBack={onBack}
+        />
+      )}
+      {!read.isChecking && (read.isUnavailable || !read.passport) ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => void read.refetch()}
+        >
+          <Text style={{ color: theme.colors.primary }}>Retry</Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}

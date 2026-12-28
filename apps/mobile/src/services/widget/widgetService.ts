@@ -5,13 +5,12 @@ const { TripSplitWidgetModule } = NativeModules;
 
 class WidgetService {
   async updateAllWidgets(): Promise<boolean> {
-    if (Platform.OS !== 'android' || !TripSplitWidgetModule?.updateWidget) {
+    if (Platform.OS !== 'android' || !TripSplitWidgetModule?.reloadAllWidgets) {
       return false;
     }
     try {
       // Safely call module if present
-      await TripSplitWidgetModule.updateWidget();
-      return true;
+      return (await TripSplitWidgetModule.reloadAllWidgets()) === true;
     } catch {
       return false;
     }

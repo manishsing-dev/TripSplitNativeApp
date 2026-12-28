@@ -1,4 +1,8 @@
-import React from 'react';
+import React, { useState } from 'react';
+import {
+  packingCounts,
+  packingRowId,
+} from '../../../../utils/plannerPackingScope';
 import { View, Text, Pressable } from 'react-native';
 import Animated, {
   FadeIn,
@@ -30,6 +34,10 @@ export const PlannerPacking = ({
   toggleChecklistItem,
   deleteChecklistItem,
   packingCategories,
+  packingWritable,
+  assignablePackingItem,
+  packingAssigneeLabel,
+  openPackingAssignment,
   initializePackingList,
   togglePackingItem,
   deletePackingItem,
@@ -50,10 +58,26 @@ export const PlannerPacking = ({
   | 'toggleChecklistItem'
   | 'deleteChecklistItem'
   | 'packingCategories'
+  | 'packingWritable'
+  | 'assignablePackingItem'
+  | 'packingAssigneeLabel'
+  | 'openPackingAssignment'
   | 'initializePackingList'
   | 'togglePackingItem'
   | 'deletePackingItem'
 >) => {
+  const [packScope, setPackScope] = useState<'personal' | 'shared'>('personal');
+  const scopeCategories = packingCategories
+    .map(category => ({
+      ...category,
+      items: category.items.filter(item =>
+        packScope === 'shared'
+          ? item.scope === 'shared'
+          : item.scope !== 'shared',
+      ),
+    }))
+    .filter(category => category.items.length > 0);
+  const scopeCounts = packingCounts(scopeCategories);
   const filteredCheckItems = checkItems.filter((entry: any) => {
     if (taskFilter === 'todo') return !entry.checked;
     if (taskFilter === 'done') return !!entry.checked;
@@ -490,36 +514,39 @@ export const PlannerPacking = ({
               title="Luggage & Packing"
               icon="package"
               iconColor={theme.colors.danger}
-              count={packTotal}
+              count={scopeCounts.total}
             />
             <View style={{ flexDirection: 'row', gap: 6 }}>
-              {packingCategories.length === 0 && (
-                <Pressable
-                  onPress={() => {
-                    haptics.light();
-                    initializePackingList();
-                  }}
-                  style={[
-                    taskStyles(theme).topActionBtn,
-                    {
-                      borderColor: theme.colors.border,
-                      backgroundColor: theme.colors.surfaceElevated,
-                    },
-                  ]}
-                >
-                  <AppIcon name="zap" size={11} color={theme.colors.accent} />
-                  <Text
+              {packingWritable &&
+                packScope === 'personal' &&
+                scopeCategories.length === 0 && (
+                  <Pressable
+                    onPress={() => {
+                      haptics.light();
+                      initializePackingList();
+                    }}
                     style={[
-                      taskStyles(theme).topActionText,
-                      { color: theme.colors.accent },
+                      taskStyles(theme).topActionBtn,
+                      {
+                        borderColor: theme.colors.border,
+                        backgroundColor: theme.colors.surfaceElevated,
+                      },
                     ]}
                   >
-                    Load Defaults
-                  </Text>
-                </Pressable>
-              )}
+                    <AppIcon name="zap" size={11} color={theme.colors.accent} />
+                    <Text
+                      style={[
+                        taskStyles(theme).topActionText,
+                        { color: theme.colors.accent },
+                      ]}
+                    >
+                      Load Defaults
+                    </Text>
+                  </Pressable>
+                )}
               <Pressable
-                onPress={() => openWizard('packing')}
+                disabled={!packingWritable}
+                onPress={() => openWizard('packing', undefined, packScope)}
                 style={[
                   taskStyles(theme).topActionBtn,
                   {
@@ -541,13 +568,77 @@ export const PlannerPacking = ({
             </View>
           </View>
 
-          {packingCategories.length === 0 ? (
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            {(['personal', 'shared'] as const).map(scope => (
+              <Pressable
+                key={scope}
+                accessibilityRole="button"
+                accessibilityState={{ selected: scope === packScope }}
+                onPress={() => setPackScope(scope)}
+                style={[
+                  taskStyles(theme).topActionBtn,
+                  {
+                    flex: 1,
+                    justifyContent: 'center',
+                    borderColor:
+                      scope === packScope
+                        ? theme.colors.accent
+                        : theme.colors.border,
+                    backgroundColor:
+                      scope === packScope
+                        ? theme.colors.surfaceElevated
+                        : theme.colors.surface,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    taskStyles(theme).topActionText,
+                    {
+                      color:
+                        scope === packScope
+                          ? theme.colors.accent
+                          : theme.colors.textSecondary,
+                    },
+                  ]}
+                >
+                  {scope === 'personal' ? 'My packing' : 'Shared gear'}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>
+            {scopeCounts.done}/{scopeCounts.total} packed ·{' '}
+            {scopeCounts.essentialRemaining} essentials remaining
+          </Text>
+          {scopeCategories.length === 0 ? (
             <EmptyState
               icon="package"
-              title="Luggage Empty"
-              description="Create your luggage packing checklist or load standard travel items."
-              actionLabel="Load Default List"
-              onAction={() => initializePackingList()}
+              title={
+                packScope === 'personal'
+                  ? 'My packing is empty'
+                  : 'No shared gear'
+              }
+              description={
+                packScope === 'personal'
+                  ? 'Add private items or load your personal starter list.'
+                  : 'Add gear intended for the whole group.'
+              }
+              actionLabel={
+                packingWritable
+                  ? packScope === 'personal'
+                    ? 'Load Default List'
+                    : 'Add Shared Gear'
+                  : undefined
+              }
+              onAction={
+                packingWritable
+                  ? () =>
+                      packScope === 'personal'
+                        ? initializePackingList()
+                        : openWizard('packing', undefined, 'shared')
+                  : undefined
+              }
             />
           ) : (
             <View style={{ gap: 10 }}>
@@ -578,7 +669,7 @@ export const PlannerPacking = ({
                       { color: theme.colors.textSecondary },
                     ]}
                   >
-                    {packDone} of {packTotal} packed
+                    {scopeCounts.done} of {scopeCounts.total} packed
                   </Text>
                   <View
                     style={[
@@ -592,7 +683,7 @@ export const PlannerPacking = ({
                         { color: '#EF4444' },
                       ]}
                     >
-                      {packProgress}%
+                      {scopeCounts.percent}%
                     </Text>
                   </View>
                 </View>
@@ -611,7 +702,7 @@ export const PlannerPacking = ({
                       taskStyles(theme).progressFill,
                       {
                         backgroundColor: theme.colors.accent,
-                        width: `${Math.max(packProgress, 4)}%` as any,
+                        width: `${scopeCounts.percent}%` as any,
                       },
                     ]}
                   />
@@ -619,10 +710,10 @@ export const PlannerPacking = ({
               </View>
 
               {/* Categorized Luggage Sections */}
-              {packingCategories.map((category: any, catIndex: number) => {
+              {scopeCategories.map((category, catIndex) => {
                 const catConfig = getCategoryConfig(category.category);
                 const catItems = category.items || [];
-                const catDone = catItems.filter((i: any) => i.checked).length;
+                const catDone = catItems.filter(i => i.checked === true).length;
 
                 return (
                   <Animated.View
@@ -722,12 +813,16 @@ export const PlannerPacking = ({
                               {/* Checkbox — Direct, highly responsive press target */}
                               <Pressable
                                 hitSlop={10}
+                                disabled={
+                                  !packingWritable ||
+                                  !packingRowId(category) ||
+                                  !packingRowId(entry)
+                                }
                                 onPress={() => {
                                   haptics.selection();
                                   togglePackingItem({
-                                    categoryId:
-                                      category._id || category.category,
-                                    itemId: entry._id || entry.name,
+                                    categoryId: packingRowId(category),
+                                    itemId: packingRowId(entry),
                                   });
                                 }}
                                 style={[
@@ -764,12 +859,16 @@ export const PlannerPacking = ({
                               {/* Item Name — Clickable to toggle */}
                               <Pressable
                                 style={{ flex: 1, paddingVertical: 3 }}
+                                disabled={
+                                  !packingWritable ||
+                                  !packingRowId(category) ||
+                                  !packingRowId(entry)
+                                }
                                 onPress={() => {
                                   haptics.selection();
                                   togglePackingItem({
-                                    categoryId:
-                                      category._id || category.category,
-                                    itemId: entry._id || entry.name,
+                                    categoryId: packingRowId(category),
+                                    itemId: packingRowId(entry),
                                   });
                                 }}
                               >
@@ -832,12 +931,41 @@ export const PlannerPacking = ({
                                 </View>
                               )}
 
+                              {entry.scope === 'shared' && (
+                                <Pressable
+                                  accessibilityRole="button"
+                                  accessibilityLabel={`Assign ${entry.name}`}
+                                  disabled={
+                                    !assignablePackingItem(entry) ||
+                                    !packingRowId(category) ||
+                                    !packingRowId(entry)
+                                  }
+                                  onPress={() =>
+                                    openPackingAssignment(category, entry)
+                                  }
+                                >
+                                  <Text
+                                    style={{
+                                      color: theme.colors.accent,
+                                      fontSize: 11,
+                                      maxWidth: 80,
+                                    }}
+                                    numberOfLines={1}
+                                  >
+                                    {packingAssigneeLabel(entry.assignedTo)}
+                                  </Text>
+                                </Pressable>
+                              )}
                               <Pressable
+                                disabled={
+                                  !packingWritable ||
+                                  !packingRowId(category) ||
+                                  !packingRowId(entry)
+                                }
                                 onPress={() =>
                                   deletePackingItem({
-                                    categoryId:
-                                      category._id || category.category,
-                                    itemId: entry._id || entry.name,
+                                    categoryId: packingRowId(category),
+                                    itemId: packingRowId(entry),
                                   })
                                 }
                                 style={taskStyles(theme).actionBtn}

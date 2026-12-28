@@ -127,6 +127,8 @@ export function mapPathToRoute(
     cleanPath === 'two-factor-settings'
   )
     return { name: 'TwoFactorSettings', params: queryParams };
+  if (cleanPath === 'search' || cleanPath === '(app)/search')
+    return { name: 'TravelSearch', params: {} };
   if (cleanPath === 'quick-actions' || cleanPath === '(app)/quick-actions')
     return { name: 'QuickActions', params: queryParams };
   if (cleanPath === 'reminders' || cleanPath === '(app)/reminders')

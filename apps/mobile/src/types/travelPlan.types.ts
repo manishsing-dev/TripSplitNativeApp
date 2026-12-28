@@ -133,6 +133,11 @@ export interface ITransportDetail {
 
 export interface IPackingItem {
   _id?: string;
+  id?: string;
+  scope?: 'personal' | 'shared';
+  ownerUserId?: string;
+  isPrivate?: boolean;
+  assignedTo?: string | null;
   name: string;
   checked: boolean;
   quantity?: number;
@@ -141,6 +146,7 @@ export interface IPackingItem {
 
 export interface IPackingCategory {
   _id?: string;
+  id?: string;
   category: string;
   icon?: string;
   items: IPackingItem[];
@@ -148,9 +154,19 @@ export interface IPackingCategory {
 
 export interface IDocumentDetail {
   _id?: string;
-  type: 'passport' | 'visa' | 'insurance' | 'ticket' | 'reservation' | 'other';
+  type:
+    | 'passport'
+    | 'visa'
+    | 'insurance'
+    | 'ticket'
+    | 'reservation'
+    | 'vaccination'
+    | 'other';
   name: string;
   number?: string;
+  documentNumber?: string;
+  ownerUserId?: string;
+  isPrivate?: boolean;
   issueDate?: string;
   expiryDate?: string;
   verified: boolean;
@@ -181,12 +197,15 @@ export interface IPlanningProgress {
 export interface ITravelPlan {
   _id: string;
   tripId: string;
+  version?: number;
+  itineraryRevisionProtocol?: string;
   tripStatus?: 'planning' | 'active' | 'completed' | 'cancelled';
   tripDaysUntil?: number;
   groupSize?: number;
   purpose: string;
   travelStyle?: 'luxury' | 'comfort' | 'backpacking' | 'business';
   budgetOverview: IBudgetOverview;
+  packingScopeVersion?: 1;
   planningProgress: IPlanningProgress;
   checklist: IChecklistItem[];
   itinerary: IItineraryDay[];
@@ -195,6 +214,7 @@ export interface ITravelPlan {
   transportDetails: ITransportDetail[];
   packingList: IPackingCategory[];
   documents: IDocumentDetail[];
+  essentialDocumentsVerified?: boolean;
   importantContacts: IContact[];
   notes: string;
   travelGoals: string[];

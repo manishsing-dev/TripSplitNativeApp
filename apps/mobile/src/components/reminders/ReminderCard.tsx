@@ -30,6 +30,7 @@ interface ReminderCardProps {
   onPause?: () => void;
   onCancel?: () => void;
   onResume?: () => void;
+  onReschedule?: () => void;
 }
 
 const FREQUENCY_ICONS: Record<string, string> = {
@@ -60,6 +61,7 @@ export const ReminderCard = React.memo(
     onPause,
     onCancel,
     onResume,
+    onReschedule,
   }: ReminderCardProps) => {
     const theme = useTheme();
     const styles = useMemo(() => createStyles(theme), [theme]);
@@ -520,6 +522,26 @@ export const ReminderCard = React.memo(
                           color="accentOn"
                         >
                           Resume
+                        </Typography>
+                      </Pressable>
+                    )}
+                    {onReschedule && (
+                      <Pressable
+                        style={{
+                          padding: 8,
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 4,
+                        }}
+                        onPress={onReschedule}
+                      >
+                        <AppIcon
+                          name="clock"
+                          size={15}
+                          color={theme.colors.textSecondary}
+                        />
+                        <Typography variant="caption" color="textSecondary">
+                          Reschedule
                         </Typography>
                       </Pressable>
                     )}

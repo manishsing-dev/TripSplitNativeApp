@@ -16,7 +16,7 @@ import { getCategoryIconAndColor } from './TripControls';
 import { SummarySubView } from './SummarySubView';
 import { AnalyticsSubView } from './AnalyticsSubView';
 import { LeaderboardSubView } from './LeaderboardSubView';
-import { StorySubView } from './StorySubView';
+import { FreshStorySubView } from './StorySubView';
 import { type TripDetails } from './useTripDetails';
 
 export const TripOverviewTab = ({
@@ -31,7 +31,6 @@ export const TripOverviewTab = ({
   setShowMoreActionsModal,
   activeSubView,
   trip,
-  passportTrip,
   budget,
   isOverBudget,
   cs,
@@ -54,7 +53,6 @@ export const TripOverviewTab = ({
   | 'setShowMoreActionsModal'
   | 'activeSubView'
   | 'trip'
-  | 'passportTrip'
   | 'budget'
   | 'isOverBudget'
   | 'cs'
@@ -291,11 +289,9 @@ export const TripOverviewTab = ({
     )}
 
     {activeSubView === 'story' && (
-      <StorySubView
+      <FreshStorySubView
         theme={theme}
-        cs={cs}
-        trip={trip}
-        passportTrip={passportTrip}
+        tripId={typeof id === 'string' ? id : ''}
         onBack={() => setActiveSubView('overview')}
       />
     )}

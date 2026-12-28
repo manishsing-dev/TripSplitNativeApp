@@ -12,6 +12,7 @@ let mockStored: {
   accessToken: string;
   refreshToken?: string;
   ownerId?: string;
+  refreshAttempted?: boolean;
 } | null;
 const mockCache = new Map<string, any>();
 jest.mock('@react-native-firebase/auth', () => ({
@@ -47,6 +48,39 @@ jest.mock('../services/api/client', () => {
     default: {
       get: (...args: any[]) => mockGet(...args),
       post: (...args: any[]) => mockPost(...args),
+      refreshStoredSession: async (
+        expectedAccessToken: string,
+        epoch: number,
+      ) => {
+        const { getSessionEpoch } = require('../db/sessionEpoch');
+        const { storage } = require('../core/storage');
+        const {
+          readRefreshResponse,
+        } = require('../services/api/refreshTokenContract');
+        const stored = await storage.getTokens();
+        if (
+          getSessionEpoch() !== epoch ||
+          stored?.accessToken !== expectedAccessToken
+        )
+          throw new MockApiError('Session changed', 409, 'SESSION_CHANGED');
+        const response = await mockPost('/auth/refresh-token', {
+          refreshToken: stored.refreshToken,
+        });
+        if (getSessionEpoch() !== epoch)
+          throw new MockApiError('Session changed', 409, 'SESSION_CHANGED');
+        const tokens = readRefreshResponse(response);
+        if (!tokens)
+          throw new MockApiError(
+            'Invalid session refresh response',
+            502,
+            'INVALID_REFRESH',
+          );
+        await storage.saveTokens({
+          ...tokens,
+          ...(stored.ownerId ? { ownerId: stored.ownerId } : {}),
+        });
+        return tokens;
+      },
     },
     ApiError: MockApiError,
     clearApiEtagCache: jest.fn(),
@@ -361,4 +395,71 @@ it('modern refresh repository accepts the exact nested response and rejects malf
   await rejected;
   expect(repo.write).not.toHaveBeenCalled();
   expect(repo.clear).not.toHaveBeenCalled();
+});
+
+it('expired current session locally signs out immediately, clears account data and does not call remote logout', async () => {
+  mockGet.mockResolvedValueOnce(profile('alice'));
+  await useAuthStore.getState().initialize();
+  const epoch = getSessionEpoch(),
+    current = useAuthStore.getState().tokens!.accessToken;
+  mockPost.mockClear();
+  const result = useAuthStore
+    .getState()
+    .expireSession(current, epoch, 'Please sign in again');
+  expect(result).toBe(true);
+  expect(useAuthStore.getState()).toMatchObject({
+    user: null,
+    tokens: null,
+    isAuthenticated: false,
+    isInitialized: true,
+    isLoading: false,
+    error: 'Please sign in again',
+  });
+  expect(storage.clearTokens).toHaveBeenCalledTimes(1);
+  expect(storage.clearCachedData).toHaveBeenCalledTimes(1);
+  expect(mockPost).not.toHaveBeenCalled();
+  expect(getSessionEpoch()).not.toBe(epoch);
+});
+it('stale terminal response cannot clear credentials of a newly signed-in account', async () => {
+  mockGet.mockResolvedValueOnce(profile('alice'));
+  await useAuthStore.getState().initialize();
+  const epoch = getSessionEpoch(),
+    old = useAuthStore.getState().tokens!.accessToken;
+  mockFirebaseSignIn.mockResolvedValueOnce(firebase('bob'));
+  mockPost.mockResolvedValueOnce(login('bob'));
+  await useAuthStore.getState().loginWithEmail('bob@example.test', 'synthetic');
+  const state = useAuthStore.getState();
+  expect(state.expireSession(old, epoch, 'Old expiry')).toBe(false);
+  expect(state.user?._id).toBe('bob');
+  expect(state.isAuthenticated).toBe(true);
+  expect(storage.clearTokens).not.toHaveBeenCalled();
+});
+it('uncertain persisted rotating refresh routes to sign-in on startup without replaying the old token', async () => {
+  mockStored = { ...tokens('old'), ownerId: 'alice', refreshAttempted: true };
+  await useAuthStore.getState().initialize();
+  expect(useAuthStore.getState()).toMatchObject({
+    isAuthenticated: false,
+    isInitialized: true,
+    user: null,
+    tokens: null,
+  });
+  expect(useAuthStore.getState().error).toContain('renewed safely');
+  expect(mockGet).not.toHaveBeenCalled();
+  expect(mockPost).not.toHaveBeenCalled();
+});
+it('explicit revocation at startup never attempts refresh and routes to re-login', async () => {
+  mockGet.mockRejectedValueOnce(
+    Object.assign(
+      new Error('Session has been revoked. Please sign in again.'),
+      { statusCode: 401, code: 'SESSION_REVOKED' },
+    ),
+  );
+  await useAuthStore.getState().initialize();
+  expect(mockPost).not.toHaveBeenCalled();
+  expect(useAuthStore.getState()).toMatchObject({
+    isAuthenticated: false,
+    isInitialized: true,
+    user: null,
+  });
+  expect(useAuthStore.getState().error).toContain('sign in again');
 });

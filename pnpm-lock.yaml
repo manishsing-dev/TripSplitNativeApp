@@ -21,6 +21,9 @@ importers:
       '@commitlint/config-conventional':
         specifier: ^20.3.1
         version: 20.5.3
+      '@types/node':
+        specifier: 26.1.1
+        version: 26.1.1
       husky:
         specifier: ^9.1.7
         version: 9.1.7

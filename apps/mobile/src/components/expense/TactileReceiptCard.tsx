@@ -13,6 +13,7 @@ import AppIcon from '../common/AppIcon';
 import { Typography } from '../ui/Typography';
 import { Badge } from '../ui/Badge';
 import { haptics } from '../../utils/haptics';
+import type { ReceiptItemAllocation } from '../../utils/receiptItemAllocation';
 import { formatAmount } from '../../utils/formatters';
 
 export interface ReceiptLineItem {
@@ -35,12 +36,15 @@ export interface TactileReceiptCardProps {
   dateStr?: string;
   items: ReceiptLineItem[];
   taxAmount?: number;
+  tipAmount?: number;
   totalAmount: number;
   currency?: string;
   members: ReceiptMember[];
   onToggleItemMember: (itemId: string, memberId: string) => void;
   onSplitAllEvenly: () => void;
   confidence?: 'HIGH' | 'MEDIUM' | 'LOW';
+  itemAllocation: ReceiptItemAllocation;
+  itemizedSelected: boolean;
 }
 
 const MEMBER_COLORS = [
@@ -57,12 +61,15 @@ export function TactileReceiptCard({
   dateStr = new Date().toLocaleDateString(),
   items = [],
   taxAmount = 0,
+  tipAmount = 0,
   totalAmount,
   currency = 'INR',
   members = [],
   onToggleItemMember,
   onSplitAllEvenly,
   confidence = 'HIGH',
+  itemAllocation,
+  itemizedSelected,
 }: TactileReceiptCardProps) {
   const theme = useTheme();
 
@@ -75,45 +82,12 @@ export function TactileReceiptCard({
     return map;
   }, [members]);
 
-  // Calculate live breakdown per member
-  const memberShares = useMemo(() => {
-    const shares: Record<string, number> = {};
-    members.forEach(m => {
-      shares[m.id] = 0;
-    });
-
-    if (items.length > 0) {
-      // Sum item-by-item
-      items.forEach(item => {
-        const assigned = item.assignedMemberIds;
-        if (assigned.length > 0) {
-          const splitPrice = item.price / assigned.length;
-          assigned.forEach(mId => {
-            if (shares[mId] !== undefined) {
-              shares[mId] += splitPrice;
-            }
-          });
-        }
-      });
-
-      // Distribute tax proportionally
-      const itemsTotal = items.reduce((acc, it) => acc + it.price, 0);
-      if (taxAmount > 0 && itemsTotal > 0) {
-        members.forEach(m => {
-          const ratio = (shares[m.id] || 0) / itemsTotal;
-          shares[m.id] += taxAmount * ratio;
-        });
-      }
-    } else {
-      // If no itemized rows, split total equally
-      const equalShare = totalAmount / Math.max(1, members.length);
-      members.forEach(m => {
-        shares[m.id] = equalShare;
-      });
-    }
-
-    return shares;
-  }, [items, members, taxAmount, totalAmount]);
+  // The preview and exact split payload use the identical minor-unit allocation.
+  const memberShares = itemAllocation.ok
+    ? new Map(
+        itemAllocation.shares.map(share => [share.userId, share.amountLocal]),
+      )
+    : new Map<string, number>();
 
   return (
     <View style={styles.container}>
@@ -385,6 +359,24 @@ export function TactileReceiptCard({
             </View>
           )}
 
+          {tipAmount > 0 && (
+            <View style={styles.calcRow}>
+              <Typography
+                variant="caption"
+                style={{ color: theme.colors.textSecondary }}
+              >
+                Optional tip
+              </Typography>
+              <Typography
+                variant="caption"
+                weight="medium"
+                style={{ color: theme.colors.textPrimary }}
+              >
+                {formatAmount(tipAmount, currency)}
+              </Typography>
+            </View>
+          )}
+
           <View style={styles.finalTotalRow}>
             <Typography
               variant="h3"
@@ -410,55 +402,66 @@ export function TactileReceiptCard({
             weight="bold"
             style={{ color: theme.colors.textSecondary, marginBottom: 8 }}
           >
-            WHO PAYS WHAT FOR THIS BILL:
+            {itemizedSelected
+              ? 'ITEM SPLIT · EXACT AMOUNTS'
+              : 'ITEM SPLIT PREVIEW · SELECT BY ITEM TO USE'}
           </Typography>
 
-          <View style={styles.sharesGrid}>
-            {members.map(member => {
-              const share = memberShares[member.id] || 0;
-              const color = memberColorMap[member.id] || theme.colors.accent;
+          {!itemAllocation.ok ? (
+            <Typography
+              variant="caption"
+              style={{ color: theme.colors.textSecondary }}
+            >
+              {itemAllocation.reason}
+            </Typography>
+          ) : (
+            <View style={styles.sharesGrid}>
+              {members.map(member => {
+                const share = memberShares.get(member.id) ?? 0;
+                const color = memberColorMap[member.id] || theme.colors.accent;
 
-              return (
-                <View
-                  key={member.id}
-                  style={[
-                    styles.shareChip,
-                    {
-                      backgroundColor: theme.colors.surface,
-                      borderColor: color,
-                    },
-                  ]}
-                >
+                return (
                   <View
-                    style={[styles.shareColorBar, { backgroundColor: color }]}
-                  />
-                  <View
-                    style={{
-                      flex: 1,
-                      paddingVertical: 6,
-                      paddingHorizontal: 8,
-                    }}
+                    key={member.id}
+                    style={[
+                      styles.shareChip,
+                      {
+                        backgroundColor: theme.colors.surface,
+                        borderColor: color,
+                      },
+                    ]}
                   >
-                    <Typography
-                      variant="caption"
-                      weight="bold"
-                      style={{ color: theme.colors.textPrimary }}
-                      numberOfLines={1}
+                    <View
+                      style={[styles.shareColorBar, { backgroundColor: color }]}
+                    />
+                    <View
+                      style={{
+                        flex: 1,
+                        paddingVertical: 6,
+                        paddingHorizontal: 8,
+                      }}
                     >
-                      {member.name.split(' ')[0]}
-                    </Typography>
-                    <Typography
-                      variant="caption"
-                      weight="bold"
-                      style={{ color }}
-                    >
-                      {formatAmount(share, currency)}
-                    </Typography>
+                      <Typography
+                        variant="caption"
+                        weight="bold"
+                        style={{ color: theme.colors.textPrimary }}
+                        numberOfLines={1}
+                      >
+                        {member.name.split(' ')[0]}
+                      </Typography>
+                      <Typography
+                        variant="caption"
+                        weight="bold"
+                        style={{ color }}
+                      >
+                        {formatAmount(share, currency)}
+                      </Typography>
+                    </View>
                   </View>
-                </View>
-              );
-            })}
-          </View>
+                );
+              })}
+            </View>
+          )}
         </View>
       </View>
 

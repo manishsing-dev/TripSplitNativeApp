@@ -94,6 +94,7 @@ import InsightsScreen from '../app/(app)/insights';
 import InvitationsScreen from '../app/(app)/invitations';
 import PrivacyScreen from '../app/(app)/privacy';
 import QuickActionsScreen from '../app/(app)/quick-actions';
+import TravelSearchScreen from '../app/(app)/search';
 import PersonProfileScreen from '../app/(app)/person/[userId]';
 import BankingScreen from '../app/(app)/profile/banking';
 import ChangePasswordScreen from '../app/(app)/profile/change-password';
@@ -291,6 +292,7 @@ export function AuthenticatedNavigator() {
 
   const isDedicatedScreen = useMemo(() => {
     const dedicatedRoutes = [
+      'TravelSearch',
       'BusinessDetail',
       'TripDetails',
       'TripExpenses',
@@ -762,6 +764,7 @@ function AuthenticatedNavigatorBody({
             <Stack.Screen name="Insights" component={InsightsScreen} />
             <Stack.Screen name="Invitations" component={InvitationsScreen} />
             <Stack.Screen name="Privacy" component={PrivacyScreen} />
+            <Stack.Screen name="TravelSearch" component={TravelSearchScreen} />
             <Stack.Screen
               name="QuickActions"
               component={QuickActionsScreen}

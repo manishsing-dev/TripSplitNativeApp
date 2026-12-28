@@ -7,6 +7,7 @@ import { sanitizeOfflineSettlementRecord } from '../utils/offlineSettlementPriva
 import { revokedTripError, tripRevocationKey } from './tripRevocation';
 
 let account: string | null = null;
+let accountAliases = new Set<string>();
 let epoch = 0;
 export const getSessionEpoch = () => epoch;
 export class AccountSessionChangedError extends Error {
@@ -21,6 +22,8 @@ export function assertSessionEpoch(started: number): void {
 export const hasSyncAccount = () => account !== null;
 /** Only the authenticated, canonical offline account binding may scope private caches. */
 export const getSyncAccountId = () => account;
+export const getSyncAccountAliases = (): ReadonlySet<string> =>
+  new Set(accountAliases);
 const detach = new Set<() => void>();
 
 export function onSyncAccountChange(listener: () => void) {
@@ -30,9 +33,33 @@ export function onSyncAccountChange(listener: () => void) {
   };
 }
 
-export function bindSyncAccount(id: string | null, force = false) {
-  if (id === account && !force) return;
+export function bindSyncAccount(
+  id: string | null,
+  force = false,
+  verifiedAliases?: readonly string[],
+) {
+  const next = new Set(
+    id
+      ? [
+          id,
+          ...(verifiedAliases ?? (id === account ? accountAliases : [])),
+        ].filter(
+          alias =>
+            typeof alias === 'string' &&
+            Boolean(alias) &&
+            alias.trim() === alias,
+        )
+      : [],
+  );
+  if (
+    id === account &&
+    !force &&
+    next.size === accountAliases.size &&
+    [...next].every(alias => accountAliases.has(alias))
+  )
+    return;
   account = id;
+  accountAliases = next;
   epoch++;
   detach.forEach(release => release());
 }

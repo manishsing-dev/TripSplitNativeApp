@@ -1,6 +1,13 @@
 import type { QueryClient } from '@tanstack/react-query';
-import { assertSessionEpoch, getSessionEpoch } from '../db/sessionEpoch';
-import { queryKeys } from '../hooks/queryKeys';
+import {
+  assertSessionEpoch,
+  getSessionEpoch,
+  getSyncAccountId,
+} from '../db/sessionEpoch';
+import {
+  notificationKeyMatches,
+  type NotificationScope,
+} from './notificationReview';
 
 export type ClaimTerminalStatus = 'confirmed' | 'rejected' | 'withdrawn';
 export interface ClaimIdentity {
@@ -179,6 +186,7 @@ export async function closeKnownNotificationClaim(
   claim: ClaimIdentity,
   status: ClaimTerminalStatus,
   epoch: number,
+  reviewedScope?: NotificationScope,
 ) {
   assertSessionEpoch(epoch);
   const closed = closures(client, epoch);
@@ -187,17 +195,30 @@ export async function closeKnownNotificationClaim(
       status,
       resolvedAt: new Date().toISOString(),
     });
-  await client.cancelQueries({ queryKey: ['notifications'] });
+  const owner = getSyncAccountId();
+  const matches = (key: readonly unknown[], kind: 'list' | 'unreadCount') => {
+    if (reviewedScope) return notificationKeyMatches(key, reviewedScope, kind);
+    const tail = key[key.length - 1] as NotificationScope | undefined;
+    return (
+      !!owner &&
+      key[0] === 'notifications' &&
+      key[1] === kind &&
+      tail?.userId === owner &&
+      tail.revision === epoch
+    );
+  };
+  await client.cancelQueries({
+    predicate: q =>
+      matches(q.queryKey, 'list') || matches(q.queryKey, 'unreadCount'),
+  });
   assertSessionEpoch(epoch);
   const unread = new Set<string>();
-  client.setQueriesData({ queryKey: ['notifications', 'list'] }, data =>
+  client.setQueriesData({ predicate: q => matches(q.queryKey, 'list') }, data =>
     reconcileClaimNotifications(client, data, epoch, id => unread.add(id)),
   );
-  if (unread.size) {
-    client.setQueryData(
-      queryKeys.notifications.unreadCount,
-      (old: number | undefined) =>
-        typeof old === 'number' ? Math.max(0, old - unread.size) : old,
+  if (unread.size)
+    client.setQueriesData<number>(
+      { predicate: q => matches(q.queryKey, 'unreadCount') },
+      old => (typeof old === 'number' ? Math.max(0, old - unread.size) : old),
     );
-  }
 }

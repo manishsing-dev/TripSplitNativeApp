@@ -14,16 +14,22 @@ export const joinRequestsApi = {
   approve: async (
     tripId: string,
     requestId: string,
+    expectedUpdatedAt?: string,
   ): Promise<ApiResponse<{ trip: any }>> => {
     return apiClient.post(
       `/trips/${tripId}/join-requests/${requestId}/approve`,
+      { expectedUpdatedAt },
     );
   },
 
   reject: async (
     tripId: string,
     requestId: string,
+    expectedUpdatedAt?: string,
   ): Promise<ApiResponse<void>> => {
-    return apiClient.post(`/trips/${tripId}/join-requests/${requestId}/reject`);
+    return apiClient.post(
+      `/trips/${tripId}/join-requests/${requestId}/reject`,
+      { expectedUpdatedAt },
+    );
   },
 };

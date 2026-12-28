@@ -1,4 +1,8 @@
-import { successfulPlannerResponse } from '../utils/plannerItineraryReview';
+import {
+  filterPlannerDocuments,
+  plannerDocumentOwners,
+} from '../utils/plannerDocumentPrivacy';
+import { confirmedItineraryRevision } from '../utils/plannerItineraryReview';
 // hooks/useTravelPlan.ts
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -19,8 +23,10 @@ import {
   getPlannerAccessRevision,
   readScopedPlanner,
   readScopedPlannerAux,
+  assertPlannerReadScope,
   type PlannerReadScope,
 } from '../services/plannerReadPrivacy';
+import { scopedPackingMutationReceipt } from '../utils/plannerPackingScope';
 import { tripsApi } from '../services/api/trips.api';
 import { queryKeys } from './queryKeys';
 import { ITravelPlan, IContact } from '../types/travelPlan.types';
@@ -56,6 +62,7 @@ export function usePlannerAuxQuery<T>(
   read: () => Promise<unknown>,
   parse: (data: unknown) => T,
   enabled = true,
+  requireFresh = false,
 ) {
   const { scope, token } = usePlannerReadScope(tripId);
   const query = useQuery({
@@ -72,6 +79,13 @@ export function usePlannerAuxQuery<T>(
     },
     enabled: Boolean(scope && enabled),
     retry: false,
+    ...(requireFresh
+      ? {
+          staleTime: 0,
+          refetchOnMount: 'always' as const,
+          refetchOnWindowFocus: true,
+        }
+      : {}),
   });
   return {
     ...query,
@@ -245,13 +259,15 @@ export function useDeleteChecklistItem(tripId: string) {
 export function useAddItineraryDay(tripId: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (data: any) => {
+    mutationFn: async (
+      data: Record<string, unknown> & { expectedVersion: number },
+    ) => {
       const result = await tripsApi.addItineraryDay(tripId, data);
-      if (!successfulPlannerResponse(result, tripId))
+      if (!confirmedItineraryRevision(result, tripId, data.expectedVersion))
         throw new Error(result?.message || 'Itinerary day not verified.');
       return result;
     },
-    onSuccess: () => {
+    onSettled: () => {
       queryClient.invalidateQueries({
         queryKey: [...queryKeys.trips.detail(tripId), 'plan'],
       });
@@ -262,13 +278,19 @@ export function useAddItineraryDay(tripId: string) {
 export function useUpdateItineraryDay(tripId: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async ({ dayId, data }: { dayId: string; data: any }) => {
+    mutationFn: async ({
+      dayId,
+      data,
+    }: {
+      dayId: string;
+      data: Record<string, unknown> & { expectedVersion: number };
+    }) => {
       const result = await tripsApi.updateItineraryDay(tripId, dayId, data);
-      if (!successfulPlannerResponse(result, tripId))
+      if (!confirmedItineraryRevision(result, tripId, data.expectedVersion))
         throw new Error(result?.message || 'Itinerary change not verified.');
       return result;
     },
-    onSuccess: () => {
+    onSettled: () => {
       queryClient.invalidateQueries({
         queryKey: [...queryKeys.trips.detail(tripId), 'plan'],
       });
@@ -279,8 +301,25 @@ export function useUpdateItineraryDay(tripId: string) {
 export function useDeleteItineraryDay(tripId: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (dayId: string) => tripsApi.deleteItineraryDay(tripId, dayId),
-    onSuccess: () => {
+    mutationFn: async ({
+      dayId,
+      expectedVersion,
+    }: {
+      dayId: string;
+      expectedVersion: number;
+    }) => {
+      const result = await tripsApi.deleteItineraryDay(
+        tripId,
+        dayId,
+        expectedVersion,
+      );
+      if (!confirmedItineraryRevision(result, tripId, expectedVersion))
+        throw new Error(
+          'Itinerary deletion not verified. Refresh before retrying.',
+        );
+      return result;
+    },
+    onSettled: () => {
       queryClient.invalidateQueries({
         queryKey: [...queryKeys.trips.detail(tripId), 'plan'],
       });
@@ -291,8 +330,15 @@ export function useDeleteItineraryDay(tripId: string) {
 export function useGenerateItinerary(tripId: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: () => tripsApi.generateItinerary(tripId),
-    onSuccess: () => {
+    mutationFn: async (expectedVersion: number) => {
+      const result = await tripsApi.generateItinerary(tripId, expectedVersion);
+      if (!confirmedItineraryRevision(result, tripId, expectedVersion, true))
+        throw new Error(
+          'Generated itinerary not verified. Refresh before retrying.',
+        );
+      return result;
+    },
+    onSettled: () => {
       queryClient.invalidateQueries({
         queryKey: [...queryKeys.trips.detail(tripId), 'plan'],
       });
@@ -444,10 +490,30 @@ export function useUpdateTransport(tripId: string) {
 // PACKING LIST HOOKS
 // ───────────────────────────────────────────────────────────────────────────
 
+function useScopedPackingMutation(tripId: string) {
+  const { scope, token } = usePlannerReadScope(tripId);
+  return async (send: () => Promise<unknown>) => {
+    if (!scope || !token)
+      throw new Error('Refresh current trip packing before editing.');
+    assertPlannerReadScope(scope, token);
+    const raw = await send();
+    assertPlannerReadScope(scope, token);
+    const receipt = scopedPackingMutationReceipt(
+      raw,
+      tripId,
+      plannerDocumentOwners(),
+    );
+    if (!receipt)
+      throw new Error('Packing change unavailable; refresh before retrying.');
+    return receipt;
+  };
+}
 export function useAddPackingItem(tripId: string) {
   const queryClient = useQueryClient();
+  const reviewedMutation = useScopedPackingMutation(tripId);
   return useMutation({
-    mutationFn: (data: any) => tripsApi.addPackingItem(tripId, data),
+    mutationFn: (data: any) =>
+      reviewedMutation(() => tripsApi.addPackingItem(tripId, data)),
     onSuccess: () => {
       queryClient.invalidateQueries({
         queryKey: [...queryKeys.trips.detail(tripId), 'plan'],
@@ -456,8 +522,32 @@ export function useAddPackingItem(tripId: string) {
   });
 }
 
+export function useAssignPackingItem(tripId: string) {
+  const queryClient = useQueryClient();
+  const reviewedMutation = useScopedPackingMutation(tripId);
+  const queryKey = [...queryKeys.trips.detail(tripId), 'plan'];
+  return useMutation({
+    mutationFn: (data: {
+      categoryId: string;
+      itemId: string;
+      assignedTo: string | null;
+      expectedAssignedTo: string | null;
+    }) =>
+      reviewedMutation(() =>
+        tripsApi.assignPackingItem(tripId, data.categoryId, data.itemId, {
+          assignedTo: data.assignedTo,
+          expectedAssignedTo: data.expectedAssignedTo,
+        }),
+      ),
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey });
+    },
+  });
+}
+
 export function useTogglePackingItem(tripId: string) {
   const queryClient = useQueryClient();
+  const reviewedMutation = useScopedPackingMutation(tripId);
   const queryKey = [...queryKeys.trips.detail(tripId), 'plan'];
 
   return useMutation({
@@ -467,7 +557,10 @@ export function useTogglePackingItem(tripId: string) {
     }: {
       categoryId: string;
       itemId: string;
-    }) => tripsApi.togglePackingItem(tripId, categoryId, itemId),
+    }) =>
+      reviewedMutation(() =>
+        tripsApi.togglePackingItem(tripId, categoryId, itemId),
+      ),
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey });
     },
@@ -476,8 +569,10 @@ export function useTogglePackingItem(tripId: string) {
 
 export function useInitializePackingList(tripId: string) {
   const queryClient = useQueryClient();
+  const reviewedMutation = useScopedPackingMutation(tripId);
   return useMutation({
-    mutationFn: () => tripsApi.initializePackingList(tripId),
+    mutationFn: () =>
+      reviewedMutation(() => tripsApi.initializePackingList(tripId)),
     onSuccess: () => {
       queryClient.invalidateQueries({
         queryKey: [...queryKeys.trips.detail(tripId), 'plan'],
@@ -672,7 +767,11 @@ export function useExpiringDocuments(
     tripId,
     [...queryKeys.trips.detail(tripId), 'expiringDocuments'],
     () => tripsApi.getExpiringDocuments(tripId),
-    requirePlannerArray,
+    value =>
+      filterPlannerDocuments(
+        requirePlannerArray(value),
+        plannerDocumentOwners(),
+      ),
     options?.enabled ?? true,
   );
 }
@@ -743,6 +842,7 @@ export function useDeleteTransport(tripId: string) {
 
 export function useDeletePackingItem(tripId: string) {
   const queryClient = useQueryClient();
+  const reviewedMutation = useScopedPackingMutation(tripId);
   return useMutation({
     mutationFn: ({
       categoryId,
@@ -750,7 +850,10 @@ export function useDeletePackingItem(tripId: string) {
     }: {
       categoryId: string;
       itemId: string;
-    }) => tripsApi.deletePackingItem(tripId, categoryId, itemId),
+    }) =>
+      reviewedMutation(() =>
+        tripsApi.deletePackingItem(tripId, categoryId, itemId),
+      ),
     onSuccess: () => {
       queryClient.invalidateQueries({
         queryKey: [...queryKeys.trips.detail(tripId), 'plan'],
@@ -783,6 +886,7 @@ export function usePlanMutations(tripId: string) {
   const updateTransport = useUpdateTransport(tripId);
   const deleteTransport = useDeleteTransport(tripId);
   const addPacking = useAddPackingItem(tripId);
+  const assignPacking = useAssignPackingItem(tripId);
   const togglePacking = useTogglePackingItem(tripId);
   const deletePacking = useDeletePackingItem(tripId);
   const addContact = useAddContact(tripId);
@@ -825,6 +929,7 @@ export function usePlanMutations(tripId: string) {
 
     // Packing
     addPackingItem: addPacking.mutate,
+    assignPackingItem: assignPacking.mutateAsync,
     togglePackingItem: togglePacking.mutate,
     deletePackingItem: deletePacking.mutate,
     initializePackingList: initializePacking.mutate,
@@ -864,6 +969,7 @@ export function usePlanMutations(tripId: string) {
       updateTransport.isPending ||
       deleteTransport.isPending ||
       addPacking.isPending ||
+      assignPacking.isPending ||
       togglePacking.isPending ||
       deletePacking.isPending ||
       addDocument.isPending ||

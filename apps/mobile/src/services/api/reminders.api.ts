@@ -1,4 +1,4 @@
-import apiClient, { ApiResponse } from './client';
+import apiClient from './client';
 
 export const remindersApi = {
   getMyReminders: (params?: {
@@ -23,6 +23,8 @@ export const remindersApi = {
     message: string;
     frequency?: string;
     customDays?: number;
+    nextTriggerAt?: string;
+    timeZone?: string;
   }) => apiClient.post('/reminders', data),
 
   createSettlementReminder: (data: {
@@ -31,13 +33,33 @@ export const remindersApi = {
     currency?: string;
     tripId?: string;
     expenseId?: string;
+    transactionId?: string;
   }) => apiClient.post('/reminders/settlement', data),
 
   createBudgetReminder: (data: {
     category: string;
     spentPercent: number;
-    month?: Date;
-  }) => apiClient.post('/reminders/budget', data),
+    month?: Date | string;
+  }) =>
+    apiClient.post('/reminders/budget', {
+      ...data,
+      month:
+        data.month instanceof Date
+          ? data.month.toISOString().slice(0, 7)
+          : data.month,
+    }),
+
+  complete: (reminderId: string) =>
+    apiClient.patch(`/reminders/${reminderId}/complete`),
+
+  reschedule: (
+    reminderId: string,
+    data: {
+      nextTriggerAt: string;
+      timeZone: string;
+      expectedUpdatedAt?: string;
+    },
+  ) => apiClient.patch(`/reminders/${reminderId}/reschedule`, data),
 
   pause: (reminderId: string) =>
     apiClient.patch(`/reminders/${reminderId}/pause`),
@@ -50,8 +72,11 @@ export const remindersApi = {
 
   pingUser: (data: {
     targetUserId: string;
-    amount: number;
-    tripName: string;
+    amount?: number;
+    tripName?: string;
+    tripId?: string;
+    transactionId?: string;
+    currency?: string;
     message?: string;
     expenseTitle?: string;
   }) => apiClient.post('/reminders/ping', data),

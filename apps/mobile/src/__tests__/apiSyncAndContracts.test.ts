@@ -25,6 +25,8 @@ jest.mock('../utils/storage', () => ({
       refreshToken: 'ref-123',
     })),
     saveTokens: jest.fn(async () => {}),
+    beginTokenRefresh: jest.fn(),
+    commitTokenRefresh: jest.fn(),
   },
 }));
 
@@ -72,11 +74,33 @@ describe('Backend API sync, 304 ETag cache & contract alignment', () => {
   it('MOB-03: concurrent 401s through all client paths refresh once and replay safely', async () => {
     expect(coreApiClient).toBe(apiClient);
     expect(coreServicesClient).toBe(apiClient);
-    let tokens = { accessToken: 'expired-access', refreshToken: 'old-refresh' };
+    let tokens: {
+      accessToken: string;
+      refreshToken: string;
+      refreshAttempted?: boolean;
+    } = { accessToken: 'expired-access', refreshToken: 'old-refresh' };
     jest.spyOn(storage, 'getTokens').mockImplementation(async () => tokens);
-    jest.spyOn(storage, 'saveTokens').mockImplementation(async next => {
-      tokens = next as typeof tokens;
-    });
+    const begin = jest
+      .spyOn(storage, 'beginTokenRefresh')
+      .mockImplementation(async (access, refresh) => {
+        if (tokens.accessToken !== access || tokens.refreshToken !== refresh)
+          return 'changed';
+        if (tokens.refreshAttempted) return 'uncertain';
+        tokens = { ...tokens, refreshAttempted: true };
+        return 'started';
+      });
+    const commit = jest
+      .spyOn(storage, 'commitTokenRefresh')
+      .mockImplementation(async (access, refresh, next) => {
+        if (
+          tokens.accessToken !== access ||
+          tokens.refreshToken !== refresh ||
+          !tokens.refreshAttempted
+        )
+          return false;
+        tokens = next;
+        return true;
+      });
     const internal = (apiClient as any).client;
     const oldAdapter = internal.defaults.adapter;
     const mutationKeys = new Set<string>();
@@ -89,6 +113,7 @@ describe('Backend API sync, 304 ETag cache & contract alignment', () => {
       await allExpired;
       return {
         data: {
+          success: true,
           data: {
             tokens: { accessToken: 'new-access', refreshToken: 'new-refresh' },
           },
@@ -131,6 +156,9 @@ describe('Backend API sync, 304 ETag cache & contract alignment', () => {
         { success: true },
       ]);
       expect(post).toHaveBeenCalledTimes(1);
+      expect(begin).toHaveBeenCalledTimes(1);
+      expect(commit).toHaveBeenCalledTimes(1);
+      expect(tokens.refreshAttempted).toBeUndefined();
       expect(mutationKeys.size).toBe(3);
     } finally {
       internal.defaults.adapter = oldAdapter;

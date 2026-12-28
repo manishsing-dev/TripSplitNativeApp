@@ -5,6 +5,14 @@ import { createTestQueryClient } from '../../test-utils/queryClient';
 import { bindSyncAccount } from '../db/sessionEpoch';
 import { notifyTripRevocation } from '../db/tripRevocation';
 
+jest.mock('../stores/region.store', () => {
+  const state = { regionCode: 'IN', regionRevision: 0 };
+  return {
+    useRegionStore: Object.assign((selector: any) => selector(state), {
+      getState: () => state,
+    }),
+  };
+});
 const mockGetLocalTrips = jest.fn();
 const mockGetDashboardExpenses = jest.fn();
 const mockGetSyncMetadata = jest.fn();
@@ -173,6 +181,8 @@ describe('IMP-10: shared offline dashboard snapshot deduplication', () => {
     await waitFor(() => expect(diffFilter.result.current.isSuccess).toBe(true));
     expect(mockGetLocalTrips).toHaveBeenCalledTimes(2);
 
+    first.unmount();
+    diffFilter.unmount();
     bindSyncAccount('user-b', true);
     mockUser._id = 'user-b';
     mockUser.firebaseUid = 'fb-b';

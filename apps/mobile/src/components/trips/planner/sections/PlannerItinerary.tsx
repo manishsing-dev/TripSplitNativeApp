@@ -13,6 +13,7 @@ import { type PlannerWorkspace } from './usePlannerWorkspace';
 export const PlannerItinerary = ({
   theme,
   itinerary,
+  itineraryEditable,
   generateItinerary,
   openWizard,
   tripVendorBookings,
@@ -28,6 +29,7 @@ export const PlannerItinerary = ({
   PlannerWorkspace,
   | 'theme'
   | 'itinerary'
+  | 'itineraryEditable'
   | 'generateItinerary'
   | 'openWizard'
   | 'tripVendorBookings'
@@ -77,58 +79,65 @@ export const PlannerItinerary = ({
       </View>
 
       {/* Action Buttons */}
-      <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
-        <Pressable
-          onPress={() => {
-            haptics.light();
-            generateItinerary();
-          }}
-          style={({ pressed }) => [
-            layoutStyles(theme).aiPlanBtn,
-            {
-              borderColor: theme.colors.border,
-              backgroundColor: theme.colors.surfaceElevated,
-              opacity: pressed ? 0.8 : 1,
-            },
-          ]}
-        >
-          <AppIcon name="sparkles" size={11} color={theme.colors.accent} />
-          <Text
-            style={[
-              layoutStyles(theme).aiPlanText,
-              { color: theme.colors.accent },
+      {itineraryEditable ? (
+        <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
+          <Pressable
+            onPress={() => {
+              haptics.light();
+              generateItinerary();
+            }}
+            style={({ pressed }) => [
+              layoutStyles(theme).aiPlanBtn,
+              {
+                borderColor: theme.colors.border,
+                backgroundColor: theme.colors.surfaceElevated,
+                opacity: pressed ? 0.8 : 1,
+              },
             ]}
           >
-            AI Plan
-          </Text>
-        </Pressable>
+            <AppIcon name="sparkles" size={11} color={theme.colors.accent} />
+            <Text
+              style={[
+                layoutStyles(theme).aiPlanText,
+                { color: theme.colors.accent },
+              ]}
+            >
+              From stops
+            </Text>
+          </Pressable>
 
-        <Pressable
-          onPress={() => openWizard('day')}
-          style={({ pressed }) => [
-            layoutStyles(theme).addDayBtn,
-            {
-              backgroundColor: theme.colors.accent,
-              opacity: pressed ? 0.9 : 1,
-            },
-          ]}
-        >
-          <AppIcon name="plus" size={12} color={theme.colors.accentOn} />
-          <Text
-            style={[
-              layoutStyles(theme).addDayBtnText,
-              { color: theme.colors.accentOn },
+          <Pressable
+            onPress={() => openWizard('day')}
+            style={({ pressed }) => [
+              layoutStyles(theme).addDayBtn,
+              {
+                backgroundColor: theme.colors.accent,
+                opacity: pressed ? 0.9 : 1,
+              },
             ]}
           >
-            Add Day
-          </Text>
-        </Pressable>
-      </View>
+            <AppIcon name="plus" size={12} color={theme.colors.accentOn} />
+            <Text
+              style={[
+                layoutStyles(theme).addDayBtnText,
+                { color: theme.colors.accentOn },
+              ]}
+            >
+              Add Day
+            </Text>
+          </Pressable>
+        </View>
+      ) : (
+        <Text style={{ color: theme.colors.textSecondary }}>
+          Read-only itinerary
+        </Text>
+      )}
     </View>
 
     {/* Feed Timeline */}
     <ItineraryTimeline
       days={itinerary}
+      canEdit={itineraryEditable}
       vendorBookings={tripVendorBookings}
       tripId={tripId}
       currency={actualPlannerCurrency}

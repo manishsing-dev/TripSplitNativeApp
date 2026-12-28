@@ -61,12 +61,18 @@ const day: IItineraryDay = {
   notes: '{"morning":"Legacy note","general":"old"}',
   activities: [b, a, linked],
 };
-const get = (d: IItineraryDay, tripId = 'trip1') => ({
+const get = (d: IItineraryDay, tripId = 'trip1', version = 12) => ({
   status: 'success',
-  data: { tripId, itinerary: [d] },
+  data: {
+    tripId,
+    version,
+    itineraryRevisionProtocol: 'reviewed-v1',
+    itinerary: [d],
+  },
 });
+const revision = { version: 12, accessRevision: 1, accessToken: 'fake-token' };
 const review = (target?: IItineraryActivity) =>
-  captureItineraryDayReview(day, 'trip1', 'owner1', 1, target)!;
+  captureItineraryDayReview(day, 'trip1', 'owner1', 1, target, revision)!;
 const after = (events: IItineraryActivity[]) => ({
   ...day,
   activities: events.map((ev, i) =>
@@ -181,10 +187,10 @@ it('fresh same-day stable ID edits unsorted target and preserves linked activity
   const read = jest
     .fn()
     .mockResolvedValueOnce(get(day))
-    .mockImplementationOnce(async () => get(after(requested)));
+    .mockImplementationOnce(async () => get(after(requested), 'trip1', 13));
   const write = jest.fn(async (events: IItineraryActivity[]) => {
     requested = events;
-    return get(after(events));
+    return get(after(events), 'trip1', 13);
   });
   await applyReviewedItineraryArray(
     current,
@@ -202,7 +208,7 @@ it('fresh same-day stable ID edits unsorted target and preserves linked activity
   expect(read).toHaveBeenCalledTimes(2);
   expect(write).toHaveBeenCalledTimes(1);
   expect(
-    captureItineraryDayReview(day, 'trip1', 'owner1', 1, linked),
+    captureItineraryDayReview(day, 'trip1', 'owner1', 1, linked, revision),
   ).toBeNull();
   expect(
     captureItineraryDayReview(
@@ -213,6 +219,8 @@ it('fresh same-day stable ID edits unsorted target and preserves linked activity
       'trip1',
       'owner1',
       1,
+      undefined,
+      revision,
     ),
   ).toBeNull();
 });
@@ -266,6 +274,8 @@ it('fails before write on concurrent append, stale owner, wrong trip, missing ID
       'trip1',
       'owner1',
       1,
+      undefined,
+      revision,
     ),
   ).toBeNull();
   expect(
@@ -274,6 +284,8 @@ it('fails before write on concurrent append, stale owner, wrong trip, missing ID
       'trip1',
       'owner1',
       1,
+      undefined,
+      revision,
     ),
   ).toBeNull();
   expect(write).not.toHaveBeenCalled();
@@ -290,13 +302,13 @@ it('verified readback requires exact linked and unrelated rows, never claims suc
   let requested: IItineraryActivity[] = [];
   const write = jest.fn(async (events: IItineraryActivity[]) => {
     requested = events;
-    return get(after(events));
+    return get(after(events), 'trip1', 13);
   });
   const read = jest
     .fn()
     .mockResolvedValueOnce(get(day))
     .mockImplementationOnce(async () =>
-      get(after(requested.filter(ev => ev._id !== 'link-a'))),
+      get(after(requested.filter(ev => ev._id !== 'link-a')), 'trip1', 13),
     );
   await expect(
     applyReviewedItineraryArray(
@@ -316,7 +328,7 @@ it('verified readback requires exact linked and unrelated rows, never claims suc
   const okRead = jest
     .fn()
     .mockResolvedValueOnce(get(day))
-    .mockImplementationOnce(async () => get(after(requested)));
+    .mockImplementationOnce(async () => get(after(requested), 'trip1', 13));
   await applyReviewedItineraryArray(
     current,
     { kind: 'add', event, baseCurrency: 'JPY' },
@@ -343,4 +355,53 @@ it('known JPY/KWD groups stay separate, unknown/invalid costs unavailable, no de
   expect(
     plannerCurrency({ currency: 'JPY', baseCurrency: 'INR' }),
   ).toBeUndefined();
+});
+
+it('authoritative revision prevents a stale reviewed array even if this day did not change', async () => {
+  const write = jest.fn();
+  await expect(
+    applyReviewedItineraryArray(
+      review(a),
+      { kind: 'edit', event: a },
+      {
+        isCurrent: () => true,
+        read: async () => get(day, 'trip1', 13),
+        write,
+      },
+    ),
+  ).rejects.toThrow('changed');
+  expect(write).not.toHaveBeenCalled();
+  const oldServer = get(day);
+  delete (oldServer.data as any).itineraryRevisionProtocol;
+  await expect(
+    applyReviewedItineraryArray(
+      review(a),
+      { kind: 'edit', event: a },
+      {
+        isCurrent: () => true,
+        read: async () => oldServer,
+        write,
+      },
+    ),
+  ).rejects.toThrow('unavailable');
+  expect(write).not.toHaveBeenCalled();
+});
+
+it('passes exactly the reviewed version into the atomic write and rejects an old response', async () => {
+  const edit = { ...a, activity: 'Reviewed revised activity' };
+  const write = jest.fn(async (_events, _expectedVersion) => get(day));
+  const read = jest.fn(async () => get(day));
+  await expect(
+    applyReviewedItineraryArray(
+      review(a),
+      { kind: 'edit', event: edit },
+      {
+        isCurrent: () => true,
+        read,
+        write,
+      },
+    ),
+  ).rejects.toThrow('not verified');
+  expect(write).toHaveBeenCalledWith(expect.any(Array), 12);
+  expect(read).toHaveBeenCalledTimes(1);
 });

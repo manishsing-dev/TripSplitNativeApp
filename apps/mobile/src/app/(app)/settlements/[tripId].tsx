@@ -1,3 +1,9 @@
+import { SettlementExplanationPanel } from '../../../components/trips/SettlementExplanationPanel';
+import {
+  explainSettlementTransfer,
+  verifiedSettlementExpenseTotal,
+  type SettlementExplanation,
+} from '../../../utils/settlementExplanation';
 import {
   contributionNotice,
   exactHistoryAmount,
@@ -142,6 +148,8 @@ export default function SettlementScreen() {
   const actionTripId = settlementData?.canonicalTripId || tripId;
   const {
     data: expensesData,
+    isPlaceholderData: expensePlaceholder,
+    isError: expenseError,
     refetch: refetchExpenses,
     hasNextPage,
     fetchNextPage,
@@ -331,12 +339,28 @@ export default function SettlementScreen() {
   );
 
   // Breakdown mapping
+  const explanationCurrent =
+    !settlementError &&
+    !settlementFetching &&
+    !settlementPlaceholder &&
+    settlementFetchStatus !== 'paused' &&
+    settlement?.localPreview !== true &&
+    isVerifiedSettlementSnapshot(settlement, actionTripId);
+  const getExplanation = (txn: any) =>
+    explainSettlementTransfer(
+      settlement,
+      actionTripId,
+      txn._id,
+      explanationCurrent,
+    );
   const getBreakdown = (txn: any) =>
     settlementContributionBreakdown(
-      isVerifiedSettlementSnapshot(settlement, actionTripId)
-        ? txn.settledExpenseIds
-        : undefined,
-      allExpenses,
+      explanationCurrent ? txn.settledExpenseIds : undefined,
+      expensePlaceholder || expenseError
+        ? []
+        : allExpenses.filter(
+            (expense: any) => expense?.tripId === actionTripId,
+          ),
       trip?.stops || [],
       txn.baseCurrency,
     );
@@ -1376,6 +1400,7 @@ export default function SettlementScreen() {
                         txn={txn}
                         type="pay"
                         breakdown={getBreakdown(txn)}
+                        explanation={getExplanation(txn)}
                         expanded={expandedTxn === txn._id}
                         onToggle={() =>
                           setExpandedTxn(
@@ -1421,6 +1446,7 @@ export default function SettlementScreen() {
                         txn={txn}
                         type="receive"
                         breakdown={getBreakdown(txn)}
+                        explanation={getExplanation(txn)}
                         expanded={expandedTxn === txn._id}
                         onToggle={() =>
                           setExpandedTxn(
@@ -2016,6 +2042,7 @@ function BentoPaymentCard({
   txn,
   type,
   breakdown,
+  explanation,
   expanded,
   onToggle,
   onPay,
@@ -2033,6 +2060,7 @@ function BentoPaymentCard({
   txn: any;
   type: 'pay' | 'receive';
   breakdown: ContributionBreakdown;
+  explanation: SettlementExplanation;
   expanded: boolean;
   onToggle: () => void;
   onPay: () => void;
@@ -2562,13 +2590,23 @@ function BentoPaymentCard({
           >
             LINKED EXPENSE BREAKDOWN
           </Text>
+          <SettlementExplanationPanel explanation={explanation} />
           {contributionNotice(breakdown) && (
             <Text style={{ color: theme.colors.textSecondary }}>
               {contributionNotice(breakdown)}
             </Text>
           )}
           {breakdown.rows.map(item => (
-            <View key={item.id} style={styles.breakdownRow}>
+            <Pressable
+              key={item.id}
+              style={styles.breakdownRow}
+              accessibilityRole="link"
+              accessibilityLabel={`Open linked expense ${item.title}`}
+              onPress={event => {
+                event?.stopPropagation?.();
+                router.push(`/(app)/expenses/${encodeURIComponent(item.id)}`);
+              }}
+            >
               <View
                 style={[
                   styles.breakdownIconWrap,
@@ -2611,12 +2649,15 @@ function BentoPaymentCard({
               >
                 {item.amount == null
                   ? 'Amount unavailable'
-                  : formatCurrency(
-                      item.amount,
-                      txn.baseCurrency || baseCurrency,
-                    ) + ' total'}
+                  : (verifiedSettlementExpenseTotal(
+                      {
+                        baseCurrency: txn.baseCurrency,
+                        amountBase: item.amount,
+                      },
+                      txn.baseCurrency,
+                    ) ?? 'Amount unavailable') + ' total'}
               </Text>
-            </View>
+            </Pressable>
           ))}
         </View>
       )}

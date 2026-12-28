@@ -1,3 +1,4 @@
+import { verifiedPackingReadiness } from '../../../utils/plannerPackingScope';
 import React from 'react';
 import {
   View,
@@ -34,7 +35,7 @@ export function TripHero({
 }: TripHeroProps) {
   const theme = useTheme();
 
-  const suppliedProgress = plan.planningProgress?.overall;
+  const suppliedProgress = verifiedPackingReadiness(plan);
   const progress =
     typeof suppliedProgress === 'number' &&
     Number.isFinite(suppliedProgress) &&

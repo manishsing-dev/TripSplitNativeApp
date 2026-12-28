@@ -136,6 +136,7 @@ function getCategoryMeta(cat?: ItineraryActivityCategory) {
 
 interface ItineraryTimelineProps {
   days: IItineraryDay[];
+  canEdit?: boolean;
   vendorBookings?: any[];
   tripId?: string;
   currency?: string;
@@ -158,6 +159,7 @@ interface ItineraryTimelineProps {
 
 export function ItineraryTimeline({
   days,
+  canEdit = true,
   vendorBookings = [],
   tripId,
   onEdit,
@@ -212,7 +214,7 @@ export function ItineraryTimeline({
           Add Day 1 to organize places, dining spots, transit, and booked stays
           along a timeline.
         </Text>
-        {onAddDay ? (
+        {canEdit && onAddDay ? (
           <Pressable
             testID="itinerary-empty-add-day"
             onPress={() => {
@@ -361,7 +363,8 @@ export function ItineraryTimeline({
 
           const isLastVisible = visibleOrder === visibleDayIndices.length - 1;
           const showTrailingConnector =
-            !isLastVisible || (filterMode === 'all' && Boolean(onAddDay));
+            !isLastVisible ||
+            (filterMode === 'all' && canEdit && Boolean(onAddDay));
           const isMenuOpen = expandedMenuDay === dayIdx;
           const activeCarouselDot = activeSlideByDay[dayIdx] ?? 0;
 
@@ -462,7 +465,7 @@ export function ItineraryTimeline({
                   </View>
 
                   <View style={styles.dayHeaderRight}>
-                    {onAddEvent ? (
+                    {canEdit && onAddEvent ? (
                       <Pressable
                         testID={`day-add-event-${dayIdx}`}
                         onPress={() => {
@@ -498,6 +501,7 @@ export function ItineraryTimeline({
                         setExpandedMenuDay(isMenuOpen ? null : dayIdx);
                       }}
                       hitSlop={8}
+                      disabled={!canEdit}
                       accessibilityLabel={`Day ${dayNum} actions`}
                       style={[
                         styles.moreBtn,
@@ -518,7 +522,7 @@ export function ItineraryTimeline({
                 </View>
 
                 {/* Inline Overflow Drawer for Edit / Delete Day */}
-                {isMenuOpen ? (
+                {canEdit && isMenuOpen ? (
                   <View style={styles.dayOverflowRow}>
                     <Pressable
                       onPress={() => {
@@ -691,10 +695,10 @@ export function ItineraryTimeline({
                 {/* Day Events: Photo Highlight Carousel + Compact Action Cards */}
                 {events.length === 0 ? (
                   <GlassCard
-                    pressable={Boolean(onAddEvent)}
+                    pressable={canEdit && Boolean(onAddEvent)}
                     padding="sm"
                     onPress={() => {
-                      if (onAddEvent) {
+                      if (canEdit && onAddEvent) {
                         haptics.light();
                         onAddEvent(dayIdx);
                       }
@@ -732,7 +736,7 @@ export function ItineraryTimeline({
                         Places, cafes, stays, or transit times
                       </Text>
                     </View>
-                    {onAddEvent ? (
+                    {canEdit && onAddEvent ? (
                       <View
                         style={[
                           styles.emptyDayAddPill,
@@ -796,6 +800,7 @@ export function ItineraryTimeline({
                             padding="none"
                             onPress={() => {
                               haptics.light();
+                              if (!canEdit) return;
                               if (!isLegacy && onEditEvent) {
                                 onEditEvent(dayIdx, eIdx, ev);
                               } else {
@@ -834,7 +839,7 @@ export function ItineraryTimeline({
                               </View>
 
                               {/* Quick Delete Button */}
-                              {!isLegacy && onDeleteEvent ? (
+                              {canEdit && !isLegacy && onDeleteEvent ? (
                                 <Pressable
                                   onPress={e => {
                                     e?.stopPropagation?.();
@@ -928,6 +933,7 @@ export function ItineraryTimeline({
                             padding="sm"
                             onPress={() => {
                               haptics.light();
+                              if (!canEdit) return;
                               if (!isLegacy && onEditEvent) {
                                 onEditEvent(dayIdx, eIdx, ev);
                               } else {
@@ -1059,7 +1065,7 @@ export function ItineraryTimeline({
         })}
 
         {/* Terminal Rail Node to Append Next Day */}
-        {filterMode === 'all' && onAddDay ? (
+        {filterMode === 'all' && canEdit && onAddDay ? (
           <Pressable
             testID="itinerary-rail-add-day"
             onPress={() => {

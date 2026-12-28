@@ -19,6 +19,7 @@ const plan = (overall?: number) =>
   ({
     tripId: 'synthetic-trip',
     tripStatus: 'planning',
+    packingScopeVersion: 1,
     ...(overall === undefined ? {} : { planningProgress: { overall } }),
   }) as ITravelPlan;
 
@@ -54,4 +55,10 @@ it('retains a valid partial date without inventing the other date', () => {
   expect(screen.getByText('Start unavailable · End Jan 12, 2027')).toBeTruthy();
   view.rerender(<TripHero plan={plan(45)} startDate="2027-01-10T12:00:00" />);
   expect(screen.getByText('Start Jan 10, 2027 · End unavailable')).toBeTruthy();
+});
+
+it('does not show legacy all-traveler readiness without requester-scope proof', () => {
+  render(<TripHero plan={{ ...plan(75), packingScopeVersion: undefined }} />);
+  expect(screen.getByText('Unavailable')).toBeTruthy();
+  expect(screen.queryByText('75%')).toBeNull();
 });

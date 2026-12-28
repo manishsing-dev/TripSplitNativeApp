@@ -1,3 +1,4 @@
+import { captureInvitationReview } from '../../../hooks/useCollaborationScope';
 import GlobalLoader from '../../common/GlobalLoader';
 import AppIcon from '../../common/AppIcon';
 import React from 'react';
@@ -140,7 +141,10 @@ export const TripMembersTab = ({
                     styles.reqBtn,
                     { backgroundColor: theme.colors.success },
                   ]}
-                  onPress={() => approveRequest(req._id)}
+                  onPress={() => {
+                    const review = captureInvitationReview(req);
+                    if (review) approveRequest(review);
+                  }}
                   disabled={isApproving}
                 >
                   <Text style={styles.reqBtnText}>Accept</Text>
@@ -150,7 +154,10 @@ export const TripMembersTab = ({
                     styles.reqBtn,
                     { backgroundColor: theme.colors.danger },
                   ]}
-                  onPress={() => rejectRequest(req._id)}
+                  onPress={() => {
+                    const review = captureInvitationReview(req);
+                    if (review) rejectRequest(review);
+                  }}
                   disabled={isRejecting}
                 >
                   <Text style={styles.reqBtnText}>Deny</Text>

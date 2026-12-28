@@ -3,12 +3,8 @@
 import apiClient, { ApiResponse } from './client';
 
 export const invitationsApi = {
-  getPending: async (): Promise<ApiResponse<{ invitations: any[] }>> => {
-    console.log('📡 GET /invitations/pending');
-    const response = await apiClient.get('/invitations/pending');
-    console.log('📡 Response:', response?.status, typeof response?.data);
-    return response;
-  },
+  getPending: async (): Promise<ApiResponse<{ invitations: any[] }>> =>
+    apiClient.get('/invitations/pending'),
 
   send: async (
     tripIdOrPayload:
@@ -29,29 +25,39 @@ export const invitationsApi = {
     });
   },
 
-  accept: async (invitationId: string): Promise<ApiResponse<void>> => {
-    console.log('📡 POST /invitations/' + invitationId + '/accept');
-    const response = await apiClient.post(
-      `/invitations/${invitationId}/accept`,
-    );
-    console.log('📡 Accept response:', response?.status);
-    return response;
-  },
+  getById: async (
+    invitationId: string,
+  ): Promise<ApiResponse<{ invitation: any }>> =>
+    apiClient.get(`/invitations/${invitationId}`),
 
-  decline: async (invitationId: string): Promise<ApiResponse<void>> => {
-    console.log('📡 POST /invitations/' + invitationId + '/decline');
-    const response = await apiClient.post(
-      `/invitations/${invitationId}/decline`,
-    );
-    console.log('📡 Decline response:', response?.status);
-    return response;
-  },
+  accept: async (
+    invitationId: string,
+    expectedUpdatedAt?: string,
+  ): Promise<
+    ApiResponse<{ tripId?: string; trip?: { _id?: string; id?: string } }>
+  > =>
+    apiClient.post(`/invitations/${invitationId}/accept`, {
+      expectedUpdatedAt,
+    }),
+
+  decline: async (
+    invitationId: string,
+    expectedUpdatedAt?: string,
+  ): Promise<ApiResponse<void>> =>
+    apiClient.post(`/invitations/${invitationId}/decline`, {
+      expectedUpdatedAt,
+    }),
 
   getSent: async (): Promise<ApiResponse<{ invitations: any[] }>> => {
     return apiClient.get('/invitations/sent');
   },
 
-  cancel: async (invitationId: string): Promise<ApiResponse<void>> => {
-    return apiClient.delete(`/invitations/${invitationId}`);
+  cancel: async (
+    invitationId: string,
+    expectedUpdatedAt?: string,
+  ): Promise<ApiResponse<void>> => {
+    return apiClient.post(`/invitations/${invitationId}/cancel`, {
+      expectedUpdatedAt,
+    });
   },
 };

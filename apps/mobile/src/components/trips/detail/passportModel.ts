@@ -17,7 +17,8 @@ const identity = (value: unknown): string => {
   if (typeof value === 'string') return value;
   if (value && typeof value === 'object') {
     const ref = value as Record<string, unknown>;
-    return identity(ref._id ?? ref.id ?? ref.userId);
+    const candidate = ref._id ?? ref.id ?? ref.userId;
+    return typeof candidate === 'string' ? candidate : '';
   }
   return '';
 };
@@ -54,7 +55,11 @@ export function getPassportTrip(
   )
     return null;
   const tripId = identity(trip._id ?? trip.id);
-  if (tripId !== routeId) return null;
+  if (
+    tripId !== routeId ||
+    (trip._id && trip.id && identity(trip._id) !== identity(trip.id))
+  )
+    return null;
   const aliases = new Set(
     [user._id, user.id, user.userId, user.firebaseUid]
       .map(identity)
@@ -64,13 +69,13 @@ export function getPassportTrip(
   const members = Array.isArray(trip.members)
     ? (trip.members as Record<string, unknown>[])
     : [];
-  const linked = members.find(member =>
-    aliases.has(identity(member?.userId ?? member?._id)),
+  const linked = members.filter(member =>
+    aliases.has(identity(member?.userId)),
   );
-  const activeMember = linked?.isActive === true;
-  const owner =
-    aliases.has(identity(trip.createdBy)) && linked?.isActive !== false;
-  if (!activeMember && !owner) return null;
+  // Ownership history is not proof of current membership. Multiple matching
+  // rows cannot override an inactive or unknown row for the same account.
+  if (!linked.length || linked.some(member => member.isActive !== true))
+    return null;
   const start = dateOnly(trip.startDate);
   const end = dateOnly(trip.endDate);
   const dates =
@@ -109,13 +114,13 @@ export function getPassportTrip(
       member =>
         member &&
         typeof member.isActive === 'boolean' &&
-        (!member.isActive || Boolean(identity(member.userId ?? member._id))),
+        (!member.isActive || Boolean(identity(member.userId))),
     );
   const activeMemberCount = membershipComplete
     ? new Set(
         members
           .filter(member => member.isActive)
-          .map(member => identity(member.userId ?? member._id)),
+          .map(member => identity(member.userId)),
       ).size
     : undefined;
   return {
@@ -140,8 +145,8 @@ export function resolvePassportPreset(
 ) {
   if (edition === 'christmas')
     return {
-      stage: isDark ? '#302426' : '#E9DED6',
-      stageInk: isDark ? '#FFF1D7' : '#48252C',
+      stage: isDark ? '#251C21' : '#3E3039',
+      stageInk: '#FFF1D7',
       cover: '#682C38',
       foil: '#F6D998',
       paper: isDark ? '#382B2B' : '#FFF8E9',
@@ -150,8 +155,8 @@ export function resolvePassportPreset(
       line: isDark ? '#896B69' : '#BEA39B',
     };
   return {
-    stage: isDark ? '#132D29' : '#E4EDE3',
-    stageInk: isDark ? '#F5F2DB' : '#233E34',
+    stage: isDark ? '#10221F' : '#28463C',
+    stageInk: '#F5F2DB',
     cover: '#143E31',
     foil: '#E4C87F',
     paper: isDark ? '#223B34' : '#FFF7E5',
@@ -243,4 +248,108 @@ export function seasonalPassportEdition(
   )
     return 'explorer';
   return 'christmas';
+}
+
+export type ClassicStorySlide = { id: string; title: string; content: string };
+const storyText = (value: unknown) =>
+  typeof value === 'string' ? value.trim() : '';
+/** The old story remains an explicit private text view. No remote photo/document URLs. */
+export function classicStorySlides(value: unknown): ClassicStorySlide[] {
+  const root = record(value);
+  const story = root?.story ?? value;
+  if (Array.isArray(story))
+    return story.flatMap((item, index) => {
+      const row = record(item);
+      return row && storyText(row.title)
+        ? [
+            {
+              id: String(index),
+              title: storyText(row.title),
+              content: storyText(row.content),
+            },
+          ]
+        : [];
+    });
+  const data = record(story);
+  if (!data) return [];
+  const duration = storyText(data.duration);
+  const slides: ClassicStorySlide[] = [
+    {
+      id: 'intro',
+      title: storyText(data.title) || 'Your Trip Story',
+      content: duration
+        ? 'Duration: ' + duration
+        : 'A recap from the saved trip record.',
+    },
+  ];
+  const stats = record(data.stats);
+  if (stats) {
+    const rows: string[] = [];
+    const currency =
+      storyText(stats.baseCurrency) ||
+      storyText(stats.currency) ||
+      storyText(data.baseCurrency) ||
+      storyText(data.currency);
+    if (
+      typeof stats.totalSpent === 'number' &&
+      Number.isFinite(stats.totalSpent) &&
+      /^[A-Z]{3}$/.test(currency)
+    )
+      rows.push('Recorded spend: ' + currency + ' ' + stats.totalSpent);
+    for (const [key, label] of [
+      ['totalExpenses', 'Expenses'],
+      ['countriesVisited', 'Countries recorded'],
+      ['citiesVisited', 'Cities recorded'],
+      ['distanceTraveled', 'Reported distance (km)'],
+    ] as const) {
+      const amount = stats[key];
+      if (typeof amount === 'number' && Number.isFinite(amount) && amount >= 0)
+        rows.push(label + ': ' + amount);
+    }
+    if (rows.length)
+      slides.push({
+        id: 'stats',
+        title: 'By the Numbers',
+        content: rows.join('\n'),
+      });
+  }
+  if (Array.isArray(data.memberHighlights))
+    data.memberHighlights.forEach((value, index) => {
+      const member = record(value);
+      if (!member) return;
+      const title = storyText(member.displayName);
+      const content = [
+        storyText(member.role),
+        storyText(member.funFact),
+        storyText(member.favoriteCategory)
+          ? 'Favorite: ' + storyText(member.favoriteCategory)
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+      if (title || content)
+        slides.push({
+          id: 'member-' + index,
+          title: title || 'Trip Member',
+          content,
+        });
+    });
+  if (Array.isArray(data.playlist)) {
+    const tracks = data.playlist
+      .map(record)
+      .filter((item): item is RecordValue => Boolean(item))
+      .map(item =>
+        [storyText(item.song), storyText(item.artist)]
+          .filter(Boolean)
+          .join(' – '),
+      )
+      .filter(Boolean);
+    if (tracks.length)
+      slides.push({
+        id: 'playlist',
+        title: 'Trip Soundtrack',
+        content: tracks.join('\n'),
+      });
+  }
+  return slides;
 }

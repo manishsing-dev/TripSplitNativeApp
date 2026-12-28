@@ -10,6 +10,7 @@ import { StorySubView } from '../components/trips/detail/StorySubView';
 import { TravelPassport } from '../components/trips/detail/TravelPassport';
 import {
   getPassportTrip,
+  classicStorySlides,
   passportPageAfter,
   passportSwipeDirection,
   resolvePassportPreset,
@@ -82,6 +83,26 @@ describe('WAK-STORY-001 private native passport first slice', () => {
     ).toBeNull();
     expect(
       getPassportTrip('fixture-trip', syntheticTrip, { _id: 'removed' }),
+    ).toBeNull();
+    expect(
+      getPassportTrip(
+        'fixture-trip',
+        { ...syntheticTrip, members: [] },
+        { _id: 'owner' },
+      ),
+    ).toBeNull();
+    expect(
+      getPassportTrip(
+        'fixture-trip',
+        {
+          ...syntheticTrip,
+          members: [
+            ...syntheticTrip.members,
+            { userId: 'owner', isActive: false },
+          ],
+        },
+        { _id: 'owner' },
+      ),
     ).toBeNull();
     expect(getPassportTrip('fixture-trip', syntheticTrip, null)).toBeNull();
     expect(
@@ -288,13 +309,7 @@ describe('WAK-STORY-001 private native passport first slice', () => {
   it('shows classic highlights only on explicit selection and removes private content on unauthorized account/route change', () => {
     const onBack = jest.fn();
     const screen = render(
-      <StorySubView
-        theme={theme}
-        cs="₹"
-        trip={syntheticTrip}
-        passportTrip={model}
-        onBack={onBack}
-      />,
+      <StorySubView theme={theme} passportTrip={model} onBack={onBack} />,
     );
     expect(screen.getByText('Travel Passport')).toBeTruthy();
     expect(screen.queryByText(/Total Spend Logged/)).toBeNull();
@@ -303,19 +318,14 @@ describe('WAK-STORY-001 private native passport first slice', () => {
     fireEvent.press(
       screen.getByRole('button', { name: 'View classic highlights' }),
     );
-    expect(screen.getByText(/Total Spend Logged/)).toBeTruthy();
+    expect(screen.getByText(/named itinerary stops/)).toBeTruthy();
+    expect(screen.queryByText(/Total Spend Logged/)).toBeNull();
     fireEvent.press(
       screen.getByRole('button', { name: 'Open Travel Passport' }),
     );
     expect(screen.getByText('Travel Passport')).toBeTruthy();
     screen.rerender(
-      <StorySubView
-        theme={theme}
-        cs="₹"
-        trip={syntheticTrip}
-        passportTrip={null}
-        onBack={onBack}
-      />,
+      <StorySubView theme={theme} passportTrip={null} onBack={onBack} />,
     );
     expect(screen.getByRole('alert')).toHaveTextContent(
       'This private trip story is unavailable.',
@@ -339,4 +349,55 @@ describe('WAK-STORY-001 private native passport first slice', () => {
     expect(screen.getByText('Journey · 3 / 6')).toBeTruthy();
     expect(screen.getByText('No stops have been recorded yet.')).toBeTruthy();
   });
+});
+
+it('classic story only projects available values and never emits arbitrary image URLs', () => {
+  const slides = classicStorySlides({
+    title: 'Fictional trip',
+    coverImage: 'https://unsafe.test',
+    stats: { totalSpent: 500 },
+    memberHighlights: [
+      { displayName: 'Person', photoURL: 'https://unsafe.test' },
+    ],
+  });
+  expect(slides).toHaveLength(2);
+  expect(JSON.stringify(slides)).not.toMatch(/unsafe|undefined|500|Food/);
+});
+
+it('only a confirmed non-reduced-motion preference allows a native-driver perspective turn', async () => {
+  const preference = jest
+    .spyOn(AccessibilityInfo, 'isReduceMotionEnabled')
+    .mockResolvedValue(false);
+  const timing = jest.spyOn(Animated, 'timing').mockReturnValue({
+    start: jest.fn(),
+    stop: jest.fn(),
+    reset: jest.fn(),
+  } as any);
+  try {
+    const screen = render(<TravelPassport trip={model} isDark={false} />);
+    await act(async () => {});
+    fireEvent.press(screen.getByRole('button', { name: 'Open passport' }));
+    expect(screen.getByText('Arrival · 2 / 6')).toBeTruthy();
+    expect(
+      screen.getByTestId('passport-forward-leaf', {
+        includeHiddenElements: true,
+      }).props.accessibilityElementsHidden,
+    ).toBe(true);
+    expect(
+      screen.getByTestId('passport-backward-leaf', {
+        includeHiddenElements: true,
+      }).props.pointerEvents,
+    ).toBe('none');
+    expect(timing).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        toValue: 0,
+        duration: 520,
+        isInteraction: false,
+      }),
+    );
+  } finally {
+    preference.mockRestore();
+    timing.mockRestore();
+  }
 });

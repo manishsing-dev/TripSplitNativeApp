@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AppState, AppStateStatus, Platform } from 'react-native';
 import { showToast } from '../utils/toast';
 import { normalizeApiError } from '../utils/error';
-import { AccountSessionChangedError } from '../db/sessionEpoch';
+import { shouldRetryQuery } from './queryRetryPolicy';
 
 // ============================================================
 // Query Client Configuration
@@ -15,17 +15,7 @@ const queryClient = new QueryClient({
       networkMode: 'offlineFirst', // Always execute queryFn so local SQLite/cache fallbacks run immediately
       staleTime: 1000 * 60 * 2, // 2 minutes default stale time — prevents refetches on opening dropdowns/modals
       gcTime: 1000 * 60 * 30, // 30 minutes garbage collection
-      retry: (failureCount, error: any) => {
-        const status = error?.statusCode || error?.response?.status;
-        if (
-          error instanceof AccountSessionChangedError ||
-          status === 401 ||
-          status === 403 ||
-          error?.code === 'NETWORK_OFFLINE'
-        )
-          return false;
-        return failureCount < 2;
-      },
+      retry: shouldRetryQuery,
       retryDelay: attemptIndex => Math.min(1000 * 2 ** attemptIndex, 10000),
       refetchOnWindowFocus: false,
       refetchOnReconnect: true,

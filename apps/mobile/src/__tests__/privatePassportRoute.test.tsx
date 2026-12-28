@@ -1,6 +1,7 @@
 import React from 'react';
-import { fireEvent, render } from '@testing-library/react-native';
+import { act, fireEvent, render } from '@testing-library/react-native';
 import TripStoryScreen from '../app/(app)/trips/[id]/story';
+import { FreshStorySubView } from '../components/trips/detail/StorySubView';
 
 const mockBack = jest.fn();
 const mockRefetch = jest.fn();
@@ -73,7 +74,7 @@ describe('WAK-STORY-001 direct mobile story entry', () => {
       refetch: mockRefetch,
     };
   });
-  it('opens the private passport first and keeps classic slides opt-in', () => {
+  it('opens the private passport first and keeps classic slides opt-in', async () => {
     const screen = render(<TripStoryScreen />);
     expect(screen.getByText('Synthetic coastal trip')).toBeTruthy();
     expect(mockStory).not.toHaveBeenCalled();
@@ -91,6 +92,7 @@ describe('WAK-STORY-001 direct mobile story entry', () => {
     );
     expect(mockStory).toHaveBeenCalled();
     expect(screen.getByText('Authorized old story')).toBeTruthy();
+    await act(async () => {});
   });
   it('hides content while checking authorization and after account/route denial', () => {
     const screen = render(<TripStoryScreen />);
@@ -119,4 +121,33 @@ describe('WAK-STORY-001 direct mobile story entry', () => {
     fireEvent.press(screen.getByRole('button', { name: 'Go back' }));
     expect(mockBack).toHaveBeenCalledTimes(1);
   });
+});
+
+it('embedded story uses fresh proof and never displays stale overview data while rechecking', () => {
+  const theme = {
+    isDark: false,
+    colors: { primary: '#075C37', textPrimary: '#222' },
+  } as any;
+  mockRead = {
+    passport: model,
+    identityKey: 'owner:IN:1:trip-qa',
+    isChecking: false,
+    isUnavailable: false,
+    refetch: mockRefetch,
+  };
+  const screen = render(
+    <FreshStorySubView tripId="trip-qa" theme={theme} onBack={mockBack} />,
+  );
+  expect(screen.getByText('Synthetic coastal trip')).toBeTruthy();
+  fireEvent.press(
+    screen.getByRole('button', { name: 'View classic highlights' }),
+  );
+  expect(screen.getByText(/named itinerary stops/)).toBeTruthy();
+  mockRead = { ...mockRead, isChecking: true, isUnavailable: false };
+  screen.rerender(
+    <FreshStorySubView tripId="trip-qa" theme={theme} onBack={mockBack} />,
+  );
+  expect(screen.queryByText(/Synthetic coastal trip/)).toBeNull();
+  expect(screen.queryByText(/named itinerary stops/)).toBeNull();
+  expect(screen.getByText('Checking private trip story…')).toBeTruthy();
 });

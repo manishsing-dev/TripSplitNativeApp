@@ -8,10 +8,12 @@ import {
   useTravelPlan,
   useTravelPlanSection,
   useExpiringDocuments,
+  useAssignPackingItem,
 } from '../hooks/useTravelPlan';
 const mockGet = jest.fn();
 const mockGetSection = jest.fn();
 const mockExpiring = jest.fn();
+const mockAssign = jest.fn();
 const mockTokenStore = new Map<string, string>();
 const mockDbByOwner = new Map<string, Map<string, string>>();
 const mockWrites: Array<{ owner: string; key: string; value: string }> = [];
@@ -56,6 +58,7 @@ jest.mock('../services/api/trips.api', () => ({
     getTravelPlan: (...args: any[]) => mockGet(...args),
     getTravelPlanSection: (...args: any[]) => mockGetSection(...args),
     getExpiringDocuments: (...args: any[]) => mockExpiring(...args),
+    assignPackingItem: (...args: any[]) => mockAssign(...args),
   },
 }));
 let client: ReturnType<typeof createTestQueryClient>;
@@ -68,6 +71,7 @@ const plan = (
   marker: string,
   section: 'documents' | 'overview' = 'documents',
   tripId = trip,
+  owner = getSyncAccountId(),
 ) => ({
   status: 'success',
   data: {
@@ -75,7 +79,17 @@ const plan = (
     id: 'plan-fixture',
     tripId,
     ...(section === 'documents'
-      ? { documents: [{ id: 'doc', name: marker }] }
+      ? {
+          documents: [
+            {
+              id: 'doc',
+              name: marker,
+              type: 'passport',
+              isPrivate: true,
+              ownerUserId: owner,
+            },
+          ],
+        }
       : {
           notes: marker,
           travelGoals: [],
@@ -97,6 +111,7 @@ beforeEach(() => {
   mockGet.mockReset();
   mockGetSection.mockReset();
   mockExpiring.mockReset();
+  mockAssign.mockReset();
   mockTokenStore.clear();
   mockDbByOwner.clear();
   mockWrites.length = 0;
@@ -119,7 +134,7 @@ it('old account response cannot display or write current account private planner
           release = r;
         }),
     )
-    .mockResolvedValueOnce(plan('B-private'));
+    .mockResolvedValueOnce(plan('B-private', 'documents', trip, ownerB));
   const { result } = renderHook(
     () => useTravelPlan(trip, { sections: 'documents' }),
     { wrapper },
@@ -130,7 +145,7 @@ it('old account response cannot display or write current account private planner
     expect(result.current.data?.documents?.[0]?.name).toBe('B-private'),
   );
   await act(async () => {
-    release(plan('A-private'));
+    release(plan('A-private', 'documents', trip, ownerA));
   });
   expect(result.current.data?.documents?.[0]?.name).toBe('B-private');
   expect(
@@ -269,7 +284,14 @@ it('explicit section/auxiliary identity scope and durable trip revocation hide o
   mockGetSection.mockResolvedValueOnce(plan('section-current'));
   mockExpiring.mockResolvedValueOnce({
     status: 'success',
-    data: [{ name: 'Expiring owned doc' }],
+    data: [
+      {
+        name: 'Expiring owned doc',
+        type: 'visa',
+        ownerUserId: ownerA,
+        isPrivate: true,
+      },
+    ],
   });
   const section = renderHook(() => useTravelPlanSection(trip, 'documents'), {
     wrapper,
@@ -288,4 +310,276 @@ it('explicit section/auxiliary identity scope and durable trip revocation hide o
     expect(aux.result.current.data).toBeUndefined();
   });
   expect(mockOwnerMap(ownerA).size).toBe(1);
+});
+
+it('filters foreign and ambiguous identity documents before rendering and writing the offline snapshot', async () => {
+  const response = plan('Own document');
+  if (!('documents' in response.data) || !response.data.documents)
+    throw new Error('Expected documents fixture');
+  response.data.documents.push(
+    {
+      id: 'bad-private',
+      name: 'foreign-passport-secret',
+      type: 'passport',
+      isPrivate: false,
+      ownerUserId: ownerB,
+    },
+    {
+      id: 'bad-legacy',
+      name: 'ownerless-visa-secret',
+      type: 'visa',
+      isPrivate: false,
+      ownerUserId: null,
+    },
+    {
+      id: 'shared-ticket',
+      name: 'Shared ticket',
+      type: 'ticket',
+      isPrivate: false,
+      ownerUserId: ownerB,
+    },
+  );
+  mockGet.mockResolvedValueOnce(response);
+  const view = renderHook(
+    () => useTravelPlan(trip, { sections: 'documents' }),
+    { wrapper },
+  );
+  await waitFor(() =>
+    expect(view.result.current.data?.documents?.map(x => x.name)).toEqual([
+      'Own document',
+      'Shared ticket',
+    ]),
+  );
+  expect(mockWrites.length).toBe(1);
+  expect(mockWrites[0].value).not.toMatch(
+    /foreign-passport-secret|ownerless-visa-secret/,
+  );
+  mockGet.mockRejectedValueOnce(offline);
+  await act(async () => {
+    await view.result.current.refetch();
+  });
+  expect(view.result.current.data?.documents?.map(x => x.name)).toEqual([
+    'Own document',
+    'Shared ticket',
+  ]);
+});
+
+it('legacy Firebase ownership works only for the currently bound authenticated aliases and is removed on account switch', async () => {
+  bindSyncAccount(ownerA, true, ['firebase-a']);
+  const old = plan('Own legacy document', 'documents', trip, 'firebase-a');
+  mockGet.mockResolvedValueOnce(old);
+  const view = renderHook(
+    () => useTravelPlan(trip, { sections: 'documents' }),
+    { wrapper },
+  );
+  await waitFor(() =>
+    expect(view.result.current.data?.documents?.[0]?.name).toBe(
+      'Own legacy document',
+    ),
+  );
+  mockGet.mockResolvedValueOnce(old);
+  act(() => bindSyncAccount(ownerB, true, ['firebase-b']));
+  await waitFor(() => expect(view.result.current.data?.documents).toEqual([]));
+});
+
+it('two travelers receive scoped packing and private gear never enters a new offline cache envelope', async () => {
+  const packingPayload = {
+    status: 'success',
+    data: {
+      _id: 'plan-fixture',
+      id: 'plan-fixture',
+      tripId: trip,
+      planningProgress: {
+        overall: 100,
+        checklist: 50,
+        packing: 100,
+        bookings: 100,
+        documents: 0,
+      },
+      packingList: [
+        {
+          _id: 'category',
+          category: 'Gear',
+          items: [
+            {
+              _id: 'a',
+              name: 'A private adapter',
+              ownerUserId: ownerA,
+              scope: 'personal',
+              checked: true,
+            },
+            {
+              _id: 'b',
+              name: 'B private kit',
+              ownerUserId: ownerB,
+              scope: 'personal',
+              checked: false,
+            },
+            {
+              _id: 'shared',
+              name: 'Common gear',
+              scope: 'shared',
+              checked: false,
+            },
+            { _id: 'hidden', name: 'Unknown owner', checked: true },
+            {
+              _id: 'bad-shared',
+              name: 'Conflicting private gear',
+              scope: 'shared',
+              isPrivate: true,
+              checked: true,
+            },
+          ],
+        },
+      ],
+    },
+  };
+  mockGet.mockResolvedValue(packingPayload);
+  const { result } = renderHook(
+    () => useTravelPlan(trip, { sections: 'packing' }),
+    { wrapper },
+  );
+  await waitFor(() =>
+    expect(result.current.data?.planningProgress.packing).toBe(50),
+  );
+  expect(
+    result.current.data?.packingList[0].items.map(item => item.name),
+  ).toEqual(['A private adapter', 'Common gear']);
+  expect(
+    mockWrites.some(
+      w =>
+        w.owner === ownerA &&
+        w.value.includes('A private adapter') &&
+        !w.value.includes('B private kit'),
+    ),
+  ).toBe(true);
+  mockGet.mockRejectedValueOnce(offline);
+  await act(async () => {
+    await result.current.refetch();
+  });
+  await waitFor(() => expect(result.current.isOfflineCached).toBe(true));
+  expect(
+    result.current.data?.packingList[0].items.map(item => item.name),
+  ).toEqual(['A private adapter', 'Common gear']);
+  mockGet.mockResolvedValue(packingPayload);
+  act(() => bindSyncAccount(ownerB, true));
+  await waitFor(() =>
+    expect(
+      result.current.data?.packingList[0].items.map(item => item.name),
+    ).toEqual(['B private kit', 'Common gear']),
+  );
+  expect(result.current.data?.planningProgress.packing).toBe(0);
+  expect(
+    mockWrites
+      .filter(w => w.owner === ownerB)
+      .every(w => !w.value.includes('A private adapter')),
+  ).toBe(true);
+});
+
+it('assignment accepts exact status-success receipt and rejects a late response after account switch; no foreign gear or documents enter mutation state', async () => {
+  const payload = (assignedTo: string | null) => ({
+    status: 'success',
+    data: {
+      _id: 'plan-fixture',
+      id: 'plan-fixture',
+      tripId: trip,
+      packingScopeVersion: 1,
+      packingList: [
+        {
+          _id: 'cat',
+          category: 'Gear',
+          items: [
+            {
+              _id: 'gear',
+              name: 'Shared gear',
+              scope: 'shared',
+              assignedTo,
+              checked: false,
+            },
+            {
+              _id: 'a-private',
+              name: 'A private',
+              ownerUserId: ownerA,
+              scope: 'personal',
+              checked: true,
+            },
+            {
+              _id: 'b-private',
+              name: 'B private',
+              ownerUserId: ownerB,
+              scope: 'personal',
+              checked: false,
+            },
+          ],
+        },
+      ],
+      documents: [
+        { name: 'Private passport', ownerUserId: ownerB, isPrivate: true },
+      ],
+    },
+  });
+  mockGet.mockResolvedValue(payload(null));
+  const { result } = renderHook(
+    () => ({
+      plan: useTravelPlan(trip, { sections: 'packing' }),
+      assignment: useAssignPackingItem(trip),
+    }),
+    { wrapper },
+  );
+  await waitFor(() =>
+    expect(result.current.plan.data?.packingList[0].items[0].name).toBe(
+      'Shared gear',
+    ),
+  );
+  mockAssign.mockResolvedValueOnce(payload(ownerA));
+  await act(async () => {
+    await result.current.assignment.mutateAsync({
+      categoryId: 'cat',
+      itemId: 'gear',
+      assignedTo: ownerA,
+      expectedAssignedTo: null,
+    });
+  });
+  await waitFor(() => expect(result.current.assignment.isSuccess).toBe(true));
+  const receipt = JSON.stringify(result.current.assignment.data);
+  expect(receipt).toContain('Shared gear');
+  expect(receipt).not.toContain('B private');
+  expect(receipt).not.toContain('Private passport');
+
+  let resolve!: (value: unknown) => void;
+  mockAssign.mockImplementationOnce(
+    () =>
+      new Promise(r => {
+        resolve = r;
+      }),
+  );
+  let pending!: Promise<unknown>;
+  act(() => {
+    pending = result.current.assignment
+      .mutateAsync({
+        categoryId: 'cat',
+        itemId: 'gear',
+        assignedTo: null,
+        expectedAssignedTo: ownerA,
+      })
+      .catch(error => error);
+  });
+  await waitFor(() => expect(mockAssign).toHaveBeenCalledTimes(2));
+  act(() => bindSyncAccount(ownerB, true));
+  await waitFor(() =>
+    expect(
+      result.current.plan.data?.packingList[0].items.some(
+        item => item.name === 'B private',
+      ),
+    ).toBe(true),
+  );
+  await act(async () => {
+    resolve(payload(null));
+    expect(await pending).toBeInstanceOf(Error);
+  });
+  expect(
+    result.current.plan.data?.packingList[0].items.some(
+      item => item.name === 'A private',
+    ),
+  ).toBe(false);
 });

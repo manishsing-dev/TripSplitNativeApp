@@ -71,6 +71,7 @@ export type RootStackParamList = {
   Invitations: undefined;
   Privacy: undefined;
   QuickActions: undefined;
+  TravelSearch: undefined;
   PersonProfile: { userId: string };
   Banking: undefined;
   ChangePassword: undefined;

@@ -22,18 +22,7 @@ import {
   useDeleteNotification,
   useClearAllNotifications,
 } from '../../../hooks';
-import {
-  useAcceptInvitation,
-  useDeclineInvitation,
-} from '../../../hooks/useInvitations';
-import {
-  useAcceptFriendRequest,
-  useDeclineFriendRequest,
-} from '../../../hooks/useFriends';
-import { joinRequestsApi } from '../../../services/api/joinRequests.api';
 import { settlementsApi } from '../../../services/api/settlements.api';
-import { friendsApi } from '../../../services/api/friends.api';
-import { queryKeys } from '../../../hooks/queryKeys';
 import { applyCommittedSettlement } from '../../../hooks/useSettlements';
 import { useResponsive } from '../../../hooks/useResponsive';
 import { assertSessionEpoch, getSessionEpoch } from '../../../db/sessionEpoch';
@@ -45,35 +34,23 @@ import {
   notificationClaim,
 } from '../../../utils/notificationClaims';
 
-const ACTIONABLE_NOTIFICATION_TYPES = [
-  'TRIP_INVITATION',
-  'TRIP_JOIN_REQUEST',
-  'FRIEND_REQUEST',
-  'TRIP_FRIEND_INVITE',
-  'SETTLEMENT_REQUEST',
-];
-
-function isNotificationActionable(item: any): boolean {
-  if (!item) return false;
-  if (item.isActionable === false) return false;
-  const hasButtons =
-    Array.isArray(item.actionButtons) && item.actionButtons.length > 0;
-  if (item.isActionable === true) {
-    return hasButtons || ACTIONABLE_NOTIFICATION_TYPES.includes(item.type);
-  }
-  if (item.isRead) return false;
-  return hasButtons || ACTIONABLE_NOTIFICATION_TYPES.includes(item.type);
-}
+import {
+  reviewNotificationDestination,
+  sameNotificationScope,
+  welcomeNotificationLinks,
+} from '../../../utils/notificationReview';
+import { currentNotificationScope } from '../../../hooks/useNotifications';
 import { useTheme } from '../../../providers/ThemeProvider';
 import { useQueryClient } from '@tanstack/react-query';
 import { showToast } from '../../../utils/toast';
-import { trustedUpdateLink } from '../../../utils/trustedUpdateLink';
+import {
+  trustedUpdateLink,
+  normalizeNotificationActionUrl,
+} from '../../../utils/trustedUpdateLink';
 import { showConfirmDialog } from '../../../utils/dialog';
 
 // UI Components
 import { GlobalBackground } from '../../../components/ui/GlobalBackground';
-import { Card } from '../../../components/ui/Card';
-import { Badge } from '../../../components/ui/Badge';
 import { EmptyState } from '../../../components/ui/EmptyState';
 import { TripTabs } from '../../../components/ui/TripTabs';
 import { typeScale } from '@tripsplit/design-system';
@@ -250,6 +227,7 @@ export default function NotificationsScreen() {
   const isGrid = columns > 1;
 
   const [activeFilter, setActiveFilter] = useState<FilterType>('ALL');
+  const [page, setPage] = useState(1);
   const [actionInProgressId, setActionInProgressId] = useState<string | null>(
     null,
   );
@@ -266,7 +244,13 @@ export default function NotificationsScreen() {
     isPlaceholderData,
     fetchStatus,
     refetch,
-  } = useNotifications();
+    scope: viewerScope,
+    listKey,
+  } = useNotifications({
+    page,
+    limit: 50,
+    ...(activeFilter === 'UNREAD' ? { unreadOnly: true } : {}),
+  });
   useFocusEffect(
     useCallback(() => {
       void refetch();
@@ -282,7 +266,7 @@ export default function NotificationsScreen() {
     (item: any) =>
       isClaimNotification(item)
         ? paymentActionsAvailable && isCurrentPaymentClaim(item, queryClient)
-        : isNotificationActionable(item),
+        : paymentActionsAvailable && !!reviewNotificationDestination(item),
     [paymentActionsAvailable, queryClient],
   );
   const { mutate: markAsRead } = useMarkAsRead();
@@ -291,19 +275,19 @@ export default function NotificationsScreen() {
   const { mutate: deleteNotification } = useDeleteNotification();
   const { mutate: clearAllNotifications, isPending: isClearingAll } =
     useClearAllNotifications();
-  const { mutate: acceptInvitation } = useAcceptInvitation();
-  const { mutate: declineInvitation } = useDeclineInvitation();
-  const { mutate: acceptFriendRequest } = useAcceptFriendRequest();
-  const { mutate: declineFriendRequest } = useDeclineFriendRequest();
 
-  const notifications = data?.notifications || [];
-  const unreadCount = data?.unreadCount || 0;
+  const notifications = useMemo(() => data?.notifications ?? [], [data]);
+  const unreadCount = data?.unreadCount;
+  const currentScope = useCallback(
+    () => sameNotificationScope(viewerScope, currentNotificationScope()),
+    [viewerScope],
+  );
 
   const handleClearAll = useCallback(() => {
     const message = 'Delete all notifications from your feed?';
     if (Platform.OS === 'web') {
       if (typeof window !== 'undefined' && window.confirm(message)) {
-        clearAllNotifications();
+        if (currentScope()) clearAllNotifications(viewerScope);
       }
     } else {
       showConfirmDialog({
@@ -311,10 +295,12 @@ export default function NotificationsScreen() {
         message,
         confirmLabel: 'Clear All',
         destructive: true,
-        onConfirm: () => clearAllNotifications(),
+        onConfirm: () => {
+          if (currentScope()) clearAllNotifications(viewerScope);
+        },
       });
     }
-  }, [clearAllNotifications]);
+  }, [clearAllNotifications, currentScope, viewerScope]);
 
   const { isAdFree } = useAds();
 
@@ -341,125 +327,23 @@ export default function NotificationsScreen() {
     return notifications.filter(canActOnNotification).length;
   }, [notifications, canActOnNotification]);
 
-  const resolveNotificationLocally = useCallback(
-    (notificationId: string, shouldMarkRead: boolean) => {
-      let wasUnread = false;
-      queryClient.setQueriesData(
-        { queryKey: ['notifications', 'list'] },
-        (old: any) => {
-          if (!old) return old;
-          const patch = (list: any[]) =>
-            list.map(n => {
-              if (
-                n._id === notificationId ||
-                n.notificationId === notificationId
-              ) {
-                if (!n.isRead) wasUnread = true;
-                return {
-                  ...n,
-                  isRead: true,
-                  isActionable: false,
-                  actionButtons: [],
-                  readAt: n.readAt || new Date().toISOString(),
-                };
-              }
-              return n;
-            });
-          if (Array.isArray(old)) return patch(old);
-          if (Array.isArray(old.notifications)) {
-            return { ...old, notifications: patch(old.notifications) };
-          }
-          return old;
-        },
-      );
-      if (wasUnread) {
-        queryClient.setQueryData(
-          queryKeys.notifications.unreadCount,
-          (prev: any) => {
-            const count =
-              typeof prev === 'number' ? prev : (prev?.unreadCount ?? 1);
-            return Math.max(0, count - 1);
-          },
-        );
-      }
-      if (shouldMarkRead) markAsRead(notificationId);
-      queryClient.invalidateQueries({ queryKey: ['notifications'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-      queryClient.invalidateQueries({ queryKey: ['friends'] });
-      queryClient.invalidateQueries({ queryKey: ['settlements'] });
-      queryClient.invalidateQueries({ queryKey: ['balances'] });
-      queryClient.invalidateQueries({ queryKey: ['trips'] });
-    },
-    [markAsRead, queryClient],
-  );
-
-  const findInvitationByTripId = useCallback(
-    async (tripId: string): Promise<string | null> => {
-      try {
-        const { invitationsApi } =
-          await import('../../../services/api/invitations.api');
-        const response = await invitationsApi.getPending();
-
-        let pendingInvitations: any[] = [];
-        if (response?.data?.invitations) {
-          pendingInvitations = response.data.invitations;
-        } else if (Array.isArray(response?.data)) {
-          pendingInvitations = response.data;
-        } else if (Array.isArray(response)) {
-          pendingInvitations = response;
-        }
-
-        const matchingInvitation = pendingInvitations.find((inv: any) => {
-          const invTripId =
-            typeof inv.tripId === 'string'
-              ? inv.tripId
-              : inv.tripId?._id || inv.tripId?.toString();
-          return invTripId === tripId && inv.status === 'pending';
-        });
-
-        return matchingInvitation?._id || null;
-      } catch (error) {
-        console.error('Error finding invitation:', error);
-        return null;
-      }
-    },
-    [],
-  );
-
   const handleAction = useCallback(
-    async (item: any, action: string, buttonValue?: string) => {
-      const notificationData = item.data || {};
-      const invitationId = notificationData.invitationId;
-      const requestId = notificationData.requestId;
-      const tripId = notificationData.tripId;
-      const inviterUid = notificationData.inviterUid;
-
-      const isAcceptAction =
-        action === 'accept' ||
-        action === 'accept_invitation' ||
-        action === 'accept_friend';
-      const isDeclineAction =
-        action === 'decline' ||
-        action === 'decline_invitation' ||
-        action === 'decline_friend';
-
-      setActionInProgressId(item._id);
-
+    async (item: any, action: string, _buttonValue?: string) => {
+      if (!currentScope() || item.userId !== viewerScope.userId) return;
+      const route = reviewNotificationDestination(item);
+      if (!route) return;
+      const nativeRoute =
+        route === '/invitations' ? '/(app)/requests' : '/(app)' + route;
       const finishAction = () => {
-        setActionInProgressId(null);
+        if (currentScope()) setActionInProgressId(null);
       };
-
-      const isAlreadyHandledError = (error: any) => {
-        const status = error?.response?.status;
-        return status === 400 || status === 404 || status === 409;
-      };
-
+      setActionInProgressId(item._id);
       if (action === 'confirm_payment' || action === 'reject_payment') {
         const epoch = getSessionEpoch();
         const claim = notificationClaim(item);
         // A stale closure cannot execute if it is no longer the current active claim.
-        const state = queryClient.getQueryState(queryKeys.notifications.all());
-        const current = queryClient.getQueryData(queryKeys.notifications.all());
+        const state = queryClient.getQueryState(listKey);
+        const current = queryClient.getQueryData(listKey);
         if (
           !claim ||
           state?.fetchStatus !== 'idle' ||
@@ -476,6 +360,7 @@ export default function NotificationsScreen() {
           const latest = await refetch();
           assertSessionEpoch(epoch);
           if (
+            !currentScope() ||
             latest.isError ||
             !hasCurrentNotificationClaim(latest.data, claim, queryClient, epoch)
           ) {
@@ -500,6 +385,7 @@ export default function NotificationsScreen() {
                   claim.claimId,
                 );
           assertSessionEpoch(epoch);
+          if (!currentScope()) return;
           if (!response.success)
             throw new Error(response.message || 'Payment action unavailable');
           await closeKnownNotificationClaim(
@@ -507,6 +393,7 @@ export default function NotificationsScreen() {
             claim,
             action === 'confirm_payment' ? 'confirmed' : 'rejected',
             epoch,
+            viewerScope,
           );
           assertSessionEpoch(epoch);
           await applyCommittedSettlement(
@@ -533,7 +420,7 @@ export default function NotificationsScreen() {
             queryClient.invalidateQueries({ queryKey: ['expenses'] }),
           ]);
         } catch (error: any) {
-          if (epoch !== getSessionEpoch()) return;
+          if (epoch !== getSessionEpoch() || !currentScope()) return;
           // An error is not proof of a terminal state. Refresh the exact server row.
           const status = error?.statusCode ?? error?.response?.status;
           if ([400, 404, 409].includes(status)) {
@@ -554,286 +441,10 @@ export default function NotificationsScreen() {
         return;
       }
 
-      if (action === 'trip_interest' && tripId && inviterUid && buttonValue) {
-        try {
-          await friendsApi.respondToTripInvite({
-            tripId,
-            response: buttonValue as
-              'interested' | 'going' | 'maybe' | 'declined',
-            inviterUid,
-          });
-          showToast.success(
-            'Response Sent',
-            'Your trip invite response was recorded.',
-          );
-          resolveNotificationLocally(item._id, !item.isRead);
-        } catch (error: any) {
-          if (isAlreadyHandledError(error)) {
-            resolveNotificationLocally(item._id, !item.isRead);
-          }
-          showToast.fromError(error, 'Failed to respond to trip invite');
-        } finally {
-          finishAction();
-        }
-        return;
-      }
-
-      if (item.type === 'FRIEND_REQUEST') {
-        if (!requestId) {
-          resolveNotificationLocally(item._id, !item.isRead);
-          showToast.warning('Notice', 'Request ID is missing.');
-          finishAction();
-          return;
-        }
-        if (isAcceptAction) {
-          acceptFriendRequest(requestId, {
-            onSuccess: () => {
-              resolveNotificationLocally(item._id, !item.isRead);
-              finishAction();
-            },
-            onError: (error: any) => {
-              if (isAlreadyHandledError(error)) {
-                resolveNotificationLocally(item._id, !item.isRead);
-              }
-              showToast.fromError(error, 'Failed to accept friend request');
-              finishAction();
-            },
-          });
-        } else if (isDeclineAction) {
-          declineFriendRequest(requestId, {
-            onSuccess: () => {
-              resolveNotificationLocally(item._id, !item.isRead);
-              finishAction();
-            },
-            onError: (error: any) => {
-              if (isAlreadyHandledError(error)) {
-                resolveNotificationLocally(item._id, !item.isRead);
-              }
-              showToast.fromError(error, 'Failed to decline friend request');
-              finishAction();
-            },
-          });
-        } else {
-          finishAction();
-        }
-        return;
-      }
-
-      if (
-        item.type === 'TRIP_JOIN_REQUEST' ||
-        notificationData.type === 'join_request'
-      ) {
-        if (!tripId || !requestId) {
-          finishAction();
-          router.push('/(app)/requests');
-          return;
-        }
-
-        if (isAcceptAction) {
-          try {
-            const res = await joinRequestsApi.approve(tripId, requestId);
-            if (res.success) {
-              showToast.success(
-                'Approved',
-                'Join request approved successfully!',
-              );
-              resolveNotificationLocally(item._id, !item.isRead);
-              queryClient.invalidateQueries({
-                queryKey: ['admin-join-requests'],
-              });
-              queryClient.invalidateQueries({
-                queryKey: ['pending-join-requests', tripId],
-              });
-            } else {
-              showToast.error(
-                'Failed',
-                res.message || 'Failed to approve join request',
-              );
-            }
-          } catch (error: any) {
-            if (isAlreadyHandledError(error)) {
-              resolveNotificationLocally(item._id, !item.isRead);
-            }
-            showToast.fromError(error, 'Failed to approve join request');
-          } finally {
-            finishAction();
-          }
-        } else if (isDeclineAction) {
-          try {
-            const res = await joinRequestsApi.reject(tripId, requestId);
-            if (res.success) {
-              showToast.info('Declined', 'Join request declined.');
-              resolveNotificationLocally(item._id, !item.isRead);
-              queryClient.invalidateQueries({
-                queryKey: ['admin-join-requests'],
-              });
-              queryClient.invalidateQueries({
-                queryKey: ['pending-join-requests', tripId],
-              });
-            } else {
-              showToast.error(
-                'Failed',
-                res.message || 'Failed to decline join request',
-              );
-            }
-          } catch (error: any) {
-            if (isAlreadyHandledError(error)) {
-              resolveNotificationLocally(item._id, !item.isRead);
-            }
-            showToast.fromError(error, 'Failed to decline join request');
-          } finally {
-            finishAction();
-          }
-        } else {
-          finishAction();
-        }
-        return;
-      }
-
-      if (
-        action === 'view_details' ||
-        action === 'view_trip' ||
-        action === 'open_trip'
-      ) {
-        if (tripId) {
-          if (!item.isRead) markAsRead(item._id);
-          finishAction();
-          router.push(`/(app)/trips/${tripId}` as any);
-          return;
-        }
-        finishAction();
-        router.push('/(app)/requests');
-        return;
-      }
-
-      if (
-        action === 'view_settlement' ||
-        action === 'settle' ||
-        action === 'mark_paid'
-      ) {
-        if (tripId) {
-          if (!item.isRead) markAsRead(item._id);
-          finishAction();
-          router.push(`/(app)/settlements/${tripId}` as any);
-          return;
-        }
-      }
-
-      if (isAcceptAction) {
-        const doAccept = (id: string) => {
-          acceptInvitation(id, {
-            onSuccess: () => {
-              resolveNotificationLocally(item._id, !item.isRead);
-              finishAction();
-            },
-            onError: (err: any) => {
-              if (isAlreadyHandledError(err)) {
-                resolveNotificationLocally(item._id, !item.isRead);
-              }
-              showToast.fromError(err, 'Failed to accept invitation');
-              finishAction();
-            },
-          });
-        };
-
-        if (invitationId) {
-          doAccept(invitationId);
-          return;
-        }
-
-        if (tripId) {
-          const foundId = await findInvitationByTripId(tripId);
-          if (foundId) {
-            doAccept(foundId);
-          } else {
-            resolveNotificationLocally(item._id, !item.isRead);
-            showToast.warning(
-              'Not Found',
-              'This invitation may have already been accepted, declined, or expired.',
-            );
-            finishAction();
-          }
-          return;
-        }
-
-        finishAction();
-        router.push('/(app)/requests');
-      } else if (isDeclineAction) {
-        const doDecline = (id: string) => {
-          declineInvitation(id, {
-            onSuccess: () => {
-              resolveNotificationLocally(item._id, !item.isRead);
-              finishAction();
-            },
-            onError: (err: any) => {
-              if (isAlreadyHandledError(err)) {
-                resolveNotificationLocally(item._id, !item.isRead);
-              }
-              showToast.fromError(err, 'Failed to decline invitation');
-              finishAction();
-            },
-          });
-        };
-
-        const confirmDecline = (id: string) => {
-          if (Platform.OS === 'web') {
-            if (
-              typeof window !== 'undefined' &&
-              window.confirm('Are you sure you want to decline?')
-            ) {
-              doDecline(id);
-            } else {
-              finishAction();
-            }
-          } else {
-            showConfirmDialog({
-              title: 'Decline Invitation',
-              message: 'Are you sure you want to decline?',
-              confirmLabel: 'Decline',
-              destructive: true,
-              onConfirm: () => doDecline(id),
-              onCancel: finishAction,
-            });
-          }
-        };
-
-        if (invitationId) {
-          confirmDecline(invitationId);
-          return;
-        }
-
-        if (tripId) {
-          const foundId = await findInvitationByTripId(tripId);
-          if (foundId) {
-            confirmDecline(foundId);
-          } else {
-            resolveNotificationLocally(item._id, !item.isRead);
-            showToast.warning(
-              'Not Found',
-              'This invitation may have already been responded to or expired.',
-            );
-            finishAction();
-          }
-          return;
-        }
-
-        finishAction();
-        router.push('/(app)/requests');
-      } else {
-        finishAction();
-      }
+      finishAction();
+      router.push(nativeRoute as any);
     },
-    [
-      acceptInvitation,
-      declineInvitation,
-      acceptFriendRequest,
-      declineFriendRequest,
-      markAsRead,
-      resolveNotificationLocally,
-      queryClient,
-      findInvitationByTripId,
-      refetch,
-    ],
+    [currentScope, viewerScope, listKey, queryClient, refetch],
   );
 
   const renderItem = useCallback(
@@ -869,7 +480,14 @@ export default function NotificationsScreen() {
               pressed && styles.pressedState,
             ]}
             onPress={() => {
-              if (!item.isRead) markAsRead(item._id);
+              if (!currentScope() || item.userId !== viewerScope.userId) return;
+              if (
+                item.type === 'TRIP_INVITATION' ||
+                item.type === 'TRIP_JOIN_REQUEST'
+              ) {
+                router.push('/(app)/requests');
+                return;
+              }
 
               // App updates are high-trust actions; refuse legacy arbitrary URLs.
               if (
@@ -887,31 +505,17 @@ export default function NotificationsScreen() {
                 return;
               }
 
-              // 1. If explicit internal actionUrl or deepLink is provided
-              if (item.actionUrl) {
-                if (item.actionUrl.startsWith('http')) {
-                  Linking.openURL(item.actionUrl).catch(err =>
-                    console.error("Couldn't open URL", err),
-                  );
-                  return;
-                }
-                // Normalize settlement links
-                if (item.actionUrl.includes('/settle') && item.data?.tripId) {
-                  router.push(`/(app)/settlements/${item.data.tripId}` as any);
-                  return;
-                }
-                if (item.actionUrl.startsWith('/settlements/')) {
-                  router.push(`/(app)${item.actionUrl}` as any);
-                  return;
-                }
-                if (item.actionUrl.startsWith('/trips/')) {
-                  router.push(`/(app)${item.actionUrl}` as any);
-                  return;
-                }
-                router.push(item.actionUrl as any);
+              // Ordinary notification links stay in Wakeru. Only verified
+              // application update URLs may open externally.
+              const internal = normalizeNotificationActionUrl(item.actionUrl);
+              if (internal) {
+                router.push(
+                  (internal.startsWith('/(app)/')
+                    ? internal
+                    : '/(app)' + internal) as any,
+                );
                 return;
               }
-
               // 2. Settlement / Payment event types route to settlement workspace
               if (
                 item.type?.startsWith('SETTLEMENT_') ||
@@ -942,7 +546,7 @@ export default function NotificationsScreen() {
                   typeof window !== 'undefined' &&
                   window.confirm(deleteMsg)
                 ) {
-                  deleteNotification(item._id);
+                  deleteNotification({ id: item._id, scope: viewerScope });
                 }
               } else {
                 showConfirmDialog({
@@ -950,7 +554,8 @@ export default function NotificationsScreen() {
                   message: deleteMsg,
                   confirmLabel: 'Delete',
                   destructive: true,
-                  onConfirm: () => deleteNotification(item._id),
+                  onConfirm: () =>
+                    deleteNotification({ id: item._id, scope: viewerScope }),
                 });
               }
             }}
@@ -999,10 +604,28 @@ export default function NotificationsScreen() {
                   >
                     {formatNotificationDate(item.createdAt)}
                   </Text>
+                  {!item.isRead && (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Mark notification read"
+                      hitSlop={10}
+                      style={styles.deleteIconButton}
+                      onPress={e => {
+                        e.stopPropagation();
+                        markAsRead({ id: item._id, scope: viewerScope });
+                      }}
+                    >
+                      <AppIcon
+                        name="check"
+                        size={14}
+                        color={theme.colors.primary}
+                      />
+                    </Pressable>
+                  )}
                   <Pressable
                     onPress={e => {
                       e.stopPropagation();
-                      deleteNotification(item._id);
+                      deleteNotification({ id: item._id, scope: viewerScope });
                     }}
                     hitSlop={10}
                     style={styles.deleteIconButton}
@@ -1038,10 +661,62 @@ export default function NotificationsScreen() {
                 </Text>
               </View>
 
+              {welcomeNotificationLinks(item).length > 0 && (
+                <View style={styles.actionsCluster}>
+                  {welcomeNotificationLinks(item).map(link => (
+                    <Pressable
+                      key={link.action}
+                      accessibilityRole="button"
+                      style={[styles.actionBtnBase, styles.actionBtnPrimary]}
+                      onPress={() => {
+                        if (currentScope())
+                          router.push(
+                            (link.action === 'create_trip'
+                              ? '/(app)/create-trip'
+                              : '/(app)/friends') as any,
+                          );
+                      }}
+                    >
+                      <Text
+                        style={[
+                          styles.actionBtnLabel,
+                          styles.actionLabelPrimary,
+                        ]}
+                      >
+                        {link.label}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              )}
               {/* Interactive Buttons */}
               {showActions && (
                 <View style={styles.actionsCluster}>
-                  {hasActionButtons ? (
+                  {[
+                    'TRIP_INVITATION',
+                    'TRIP_JOIN_REQUEST',
+                    'FRIEND_REQUEST',
+                    'TRIP_FRIEND_INVITE',
+                    'TRIP_INVITE',
+                  ].includes(item.type) ? (
+                    <Pressable
+                      disabled={isItemProcessing}
+                      style={[styles.actionBtnBase, styles.actionBtnPrimary]}
+                      onPress={e => {
+                        e.stopPropagation();
+                        handleAction(item, 'review');
+                      }}
+                    >
+                      <Text
+                        style={[
+                          styles.actionBtnLabel,
+                          styles.actionLabelPrimary,
+                        ]}
+                      >
+                        Review Request
+                      </Text>
+                    </Pressable>
+                  ) : hasActionButtons ? (
                     item.actionButtons.map((button: any) => (
                       <Pressable
                         key={button.value}
@@ -1169,7 +844,6 @@ export default function NotificationsScreen() {
                       ]}
                       onPress={e => {
                         e.stopPropagation();
-                        if (!item.isRead) markAsRead(item._id);
                         if (
                           item.data?.tripId &&
                           item.type !== 'TRIP_JOIN_REQUEST'
@@ -1212,13 +886,23 @@ export default function NotificationsScreen() {
       handleAction,
       actionInProgressId,
       canActOnNotification,
+      currentScope,
+      viewerScope,
     ],
   );
 
   const filterOptions: { label: string; key: FilterType; count?: number }[] = [
-    { label: 'All', key: 'ALL', count: notifications.length },
+    {
+      label: 'All',
+      key: 'ALL',
+      count: activeFilter === 'UNREAD' ? undefined : data?.pagination.total,
+    },
     { label: 'Unread', key: 'UNREAD', count: unreadCount },
-    { label: 'Actionable', key: 'ACTIONABLE', count: actionableCount },
+    {
+      label: 'Needs review (page)',
+      key: 'ACTIONABLE',
+      count: data ? actionableCount : undefined,
+    },
     { label: 'Finances', key: 'FINANCE' },
     { label: 'Trips', key: 'TRIPS' },
   ];
@@ -1270,19 +954,21 @@ export default function NotificationsScreen() {
                   ? 'Notifications unavailable. Pull to retry.'
                   : isFetching
                     ? 'Checking notifications…'
-                    : unreadCount > 0
-                      ? `You have ${unreadCount} unread alerts`
-                      : 'All caught up'}
+                    : unreadCount === undefined
+                      ? 'Notification counts unavailable'
+                      : unreadCount > 0
+                        ? `You have ${unreadCount} unread alerts`
+                        : 'No unread notifications'}
               </Text>
             </View>
           </View>
 
           {/* Batch Action Buttons */}
           <View style={styles.headerActions}>
-            {unreadCount > 0 && (
+            {(unreadCount ?? 0) > 0 && (
               <Pressable
                 disabled={isMarkingAllRead || isClearingAll}
-                onPress={() => markAllAsRead()}
+                onPress={() => markAllAsRead(viewerScope)}
                 style={({ pressed }) => [
                   styles.batchBtn,
                   { backgroundColor: theme.colors.surface },
@@ -1363,7 +1049,10 @@ export default function NotificationsScreen() {
               badge: f.count && f.count > 0 ? f.count : undefined,
             }))}
             activeTab={activeFilter}
-            onChange={setActiveFilter}
+            onChange={filter => {
+              setActiveFilter(filter);
+              setPage(1);
+            }}
             variant="segmented"
             size="sm"
             scrollable
@@ -1393,6 +1082,51 @@ export default function NotificationsScreen() {
               tintColor={theme.colors.primary}
             />
           }
+          ListFooterComponent={
+            data && (data.pagination.pages > 1 || page > 1) ? (
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: 16,
+                }}
+              >
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={page === 1 || isFetching}
+                  onPress={() => setPage(p => Math.max(1, p - 1))}
+                >
+                  <Text
+                    style={{
+                      color: theme.colors.primary,
+                      opacity: page === 1 ? 0.4 : 1,
+                    }}
+                  >
+                    Previous
+                  </Text>
+                </Pressable>
+                <Text style={{ color: theme.colors.textSecondary }}>
+                  Page {page} of {Math.max(1, data.pagination.pages)} ·{' '}
+                  {data.notifications.length} shown
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={!data.pagination.hasMore || isFetching}
+                  onPress={() => setPage(p => p + 1)}
+                >
+                  <Text
+                    style={{
+                      color: theme.colors.primary,
+                      opacity: data.pagination.hasMore ? 1 : 0.4,
+                    }}
+                  >
+                    Next
+                  </Text>
+                </Pressable>
+              </View>
+            ) : null
+          }
           ListEmptyComponent={
             <View style={styles.emptyContainer}>
               {isLoading && !notifications.length ? (
@@ -1403,17 +1137,29 @@ export default function NotificationsScreen() {
                     message="Loading notifications..."
                   />
                 </View>
+              ) : isError || !data ? (
+                <View style={{ alignItems: 'center', padding: 24, gap: 12 }}>
+                  <Text style={{ color: theme.colors.textSecondary }}>
+                    Notifications unavailable. Pull to retry.
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => void refetch()}
+                  >
+                    <Text style={{ color: theme.colors.primary }}>Retry</Text>
+                  </Pressable>
+                </View>
               ) : (
                 <EmptyState
                   icon="🎉"
                   title={
                     activeFilter === 'ALL'
-                      ? 'Zero inbox achieved'
+                      ? 'No notifications on this page'
                       : 'No notifications in this filter'
                   }
                   description={
                     activeFilter === 'ALL'
-                      ? 'You are up to date on all group activities, payments, and trip schedules.'
+                      ? 'New updates will appear here. Review other pages if available.'
                       : 'Switch filters to see other notifications or check back later.'
                   }
                 />

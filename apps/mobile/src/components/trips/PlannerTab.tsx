@@ -48,6 +48,7 @@ export default function PlannerTab(props: PlannerTabProps) {
     plan,
     overviewAvailable,
     readinessAvailable,
+    readinessProgress,
     activeSectionUnavailable,
     bookingsCount,
     packProgress,
@@ -141,7 +142,7 @@ export default function PlannerTab(props: PlannerTabProps) {
             {/* Readiness Mini Card */}
             {readinessAvailable && (
               <PlannerProgressCard
-                planningProgress={plan.planningProgress?.overall || 0}
+                planningProgress={readinessProgress}
                 bookingsCount={bookingsCount}
                 bookingsTotal={4}
                 packingProgress={packProgress}

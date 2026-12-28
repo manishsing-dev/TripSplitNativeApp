@@ -1,3 +1,4 @@
+import { verifiedSettlementExpenseTotal } from './settlementExplanation';
 export type ContributionBreakdown = {
   total: number | null;
   rows: {
@@ -59,8 +60,8 @@ export function settlementContributionBreakdown(
           category:
             typeof expense.category === 'string' ? expense.category : 'other',
           amount:
-            typeof currency === 'string' && expense.baseCurrency === currency
-              ? exactHistoryAmount(expense.amountBase)
+            verifiedSettlementExpenseTotal(expense, currency) !== null
+              ? expense.amountBase
               : null,
           date:
             typeof expense.date === 'string' &&

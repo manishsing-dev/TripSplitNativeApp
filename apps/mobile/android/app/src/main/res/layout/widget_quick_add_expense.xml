@@ -39,7 +39,7 @@
         android:layout_marginTop="6dp"
         android:ellipsize="end"
         android:maxLines="1"
-        android:text="Active Trip"
+        android:text="Add a trip expense"
         android:textColor="#FFFFFF"
         android:textSize="17sp"
         android:textStyle="bold" />
@@ -72,7 +72,7 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
         android:gravity="center"
-        android:text="Tap to open quick expense entry"
+        android:text="Open Wakeru to review and save"
         android:textColor="#94A3B8"
         android:textSize="11sp" />
 </LinearLayout>

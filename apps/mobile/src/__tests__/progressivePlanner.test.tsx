@@ -34,7 +34,14 @@ jest.mock('../services/api', () => ({
 }));
 jest.mock('../hooks/useTrips', () => ({
   useTrip: () => ({
-    data: { id: 'trip-1', status: 'planning', baseCurrency: 'INR' },
+    data: {
+      _id: 'trip-1',
+      id: 'trip-1',
+      status: 'planning',
+      baseCurrency: 'INR',
+      isArchived: false,
+      members: [{ userId: 'planner-owner', role: 'owner', isActive: true }],
+    },
   }),
 }));
 jest.mock('../hooks/useReminders', () => ({
@@ -144,6 +151,51 @@ describe('IMP-11: progressive planner section fetching', () => {
               flightDetails: [{ id: 'fl-1' }],
               accommodationDetails: [],
               transportDetails: [],
+              planningProgress: {
+                overall: 99,
+                packing: 99,
+                checklist: 0,
+                documents: 100,
+                bookings: 50,
+              },
+            },
+          };
+        }
+        if (s === 'packing') {
+          return {
+            status: 'success',
+            data: {
+              _id: 'plan-fixture',
+              id: 'plan-fixture',
+              tripId: 'trip-1',
+              packingList: [
+                {
+                  _id: 'cat',
+                  category: 'Gear',
+                  items: [
+                    {
+                      _id: 'my-adapter',
+                      name: 'My adapter',
+                      scope: 'personal',
+                      ownerUserId: 'progressive-fixture',
+                      checked: true,
+                    },
+                    {
+                      _id: 'other-private',
+                      name: 'Foreign kit',
+                      scope: 'personal',
+                      ownerUserId: 'other-fixture',
+                      checked: true,
+                    },
+                    {
+                      _id: 'shared',
+                      name: 'Shared kit',
+                      scope: 'shared',
+                      checked: false,
+                    },
+                  ],
+                },
+              ],
             },
           };
         }
@@ -165,7 +217,16 @@ describe('IMP-11: progressive planner section fetching', () => {
               _id: 'plan-fixture',
               id: 'plan-fixture',
               tripId: 'trip-1',
-              documents: [{ id: 'doc-1', name: 'Passport' }],
+              documents: [
+                {
+                  id: 'doc-1',
+                  name: 'Passport',
+                  type: 'passport',
+                  ownerUserId: 'progressive-fixture',
+                  isPrivate: true,
+                  verified: true,
+                },
+              ],
             },
           };
         }
@@ -182,7 +243,15 @@ describe('IMP-11: progressive planner section fetching', () => {
     });
     mockGetExpiringDocuments.mockResolvedValue({
       status: 'success',
-      data: [{ id: 'd-1' }],
+      data: [
+        {
+          id: 'd-1',
+          name: 'Passport',
+          type: 'passport',
+          ownerUserId: 'progressive-fixture',
+          isPrivate: true,
+        },
+      ],
     });
     mockGetBudgetAnalysis.mockResolvedValue({ data: null });
   });
@@ -222,7 +291,7 @@ describe('IMP-11: progressive planner section fetching', () => {
     expect(mockGetUrgentChecklistItems).not.toHaveBeenCalled();
     expect(mockGetExpiringDocuments).not.toHaveBeenCalled();
 
-    // Switching to Overview loads checklist + summary hooks without losing itinerary
+    // Switching to Overview loads only the remaining scoped readiness inputs + summary hooks without losing itinerary
     act(() => {
       result.current.setActiveTab?.('Overview');
     });
@@ -231,6 +300,10 @@ describe('IMP-11: progressive planner section fetching', () => {
       expect(result.current.urgentChecklist).toHaveLength(1);
       expect(result.current.upcomingFlights).toHaveLength(1);
       expect(result.current.expiringDocs).toHaveLength(1);
+      expect(result.current.readinessAvailable).toBe(true);
+      expect(result.current.packTotal).toBe(2);
+      expect(result.current.packProgress).toBe(50);
+      expect(result.current.readinessProgress).toBe(50);
     });
     expect(result.current.itinerary).toHaveLength(1);
 
@@ -276,12 +349,15 @@ it('manual itinerary model uses one reviewed UUID for exact uncertain retry, sta
     notes: '',
     activities: [last, first],
   };
+  let version = 12;
   const plan = () => ({
     status: 'success',
     data: {
       _id: 'plan-fixture',
       id: 'plan-fixture',
       tripId: 'trip-1',
+      version,
+      itineraryRevisionProtocol: 'reviewed-v1',
       itinerary: [currentDay],
     },
   });
@@ -305,7 +381,11 @@ it('manual itinerary model uses one reviewed UUID for exact uncertain retry, sta
     .mockReset()
     .mockRejectedValueOnce(new Error('Synthetic lost response'))
     .mockImplementation(async (_trip: string, _day: string, payload: any) => {
-      currentDay = { ...currentDay, ...payload };
+      const { expectedVersion, ...changes } = payload;
+      if (expectedVersion !== version)
+        throw new Error('The itinerary changed. Reload and review again.');
+      currentDay = { ...currentDay, ...changes };
+      version++;
       return plan();
     });
   const { client, wrapper } = makeWrapper();
@@ -331,6 +411,7 @@ it('manual itinerary model uses one reviewed UUID for exact uncertain retry, sta
     const secondCall = mockUpdateItinerary.mock.calls[1];
     expect(firstCall[3]).toMatch(/^[a-f0-9-]{36}$/);
     expect(firstCall).toEqual(secondCall);
+    expect(secondCall[2].expectedVersion).toBe(12);
     expect(secondCall[2].activities[0]).toEqual(last);
     expect(secondCall[2].activities[1]).toMatchObject({
       _id: 'one',
@@ -339,6 +420,7 @@ it('manual itinerary model uses one reviewed UUID for exact uncertain retry, sta
     });
     expect(result.current.eventModalState?.visible).toBe(false);
     act(() => result.current.openWizard?.('day', currentDay));
+    version++; // another editor appends after this header review opened
     currentDay = {
       ...currentDay,
       activities: [
@@ -362,9 +444,33 @@ it('manual itinerary model uses one reviewed UUID for exact uncertain retry, sta
     });
     await waitFor(() => expect(mockUpdateItinerary).toHaveBeenCalledTimes(3));
     expect(mockUpdateItinerary.mock.calls[2][2]).toEqual({
+      expectedVersion: 13,
       destination: 'Osaka',
     });
+    expect(currentDay.destination).toBe('Kyoto');
     expect(currentDay.activities.some(a => a._id === 'concurrent')).toBe(true);
+    await waitFor(() =>
+      expect(
+        result.current.itinerary?.[0]?.activities?.some(
+          (activity: any) => activity._id === 'concurrent',
+        ),
+      ).toBe(true),
+    );
+    act(() => result.current.openWizard?.('day', result.current.itinerary[0]));
+    await act(async () => {
+      result.current.wizardConfig?.onSave({
+        date: '2026-12-27',
+        destination: 'Osaka',
+        transport: 'Train',
+        accommodation: 'Stay',
+        notes: '',
+      });
+    });
+    await waitFor(() => expect(mockUpdateItinerary).toHaveBeenCalledTimes(4));
+    expect(mockUpdateItinerary.mock.calls[3][2]).toEqual({
+      expectedVersion: 14,
+      destination: 'Osaka',
+    });
     await waitFor(() =>
       expect(result.current.itinerary?.[0]?.destination).toBe('Osaka'),
     );

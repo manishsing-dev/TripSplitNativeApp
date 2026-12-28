@@ -2,7 +2,10 @@
 import { isToday, isTomorrow, isThisWeek, isPast, parseISO } from 'date-fns';
 
 export interface ReminderAPIModel {
-  dueDate(dueDate: any): unknown;
+  dueDate?: string;
+  userId?: string;
+  timeZone?: string;
+  metadata?: Record<string, unknown>;
   _id: string;
   title: string;
   message: string;

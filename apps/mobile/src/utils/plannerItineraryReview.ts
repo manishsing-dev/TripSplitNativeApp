@@ -264,10 +264,23 @@ function reviewedDay(day: unknown): IItineraryDay | null {
   }
   return row as IItineraryDay;
 }
+export const ITINERARY_REVISION_PROTOCOL = 'reviewed-v1';
+export function reviewedItineraryVersion(plan: unknown): number | null {
+  const payload = object(plan);
+  return payload?.itineraryRevisionProtocol === ITINERARY_REVISION_PROTOCOL &&
+    Number.isSafeInteger(payload.version) &&
+    payload.version > 0
+    ? payload.version
+    : null;
+}
+
 export type ItineraryDayReview = {
   tripId: string;
   owner: string;
   epoch: number;
+  version: number;
+  accessRevision: number;
+  accessToken: string;
   dayId: string;
   fingerprint: string;
   day: IItineraryDay;
@@ -278,10 +291,20 @@ export function captureItineraryDayReview(
   tripId: unknown,
   owner: unknown,
   epoch: number,
-  target?: IItineraryActivity,
+  target: IItineraryActivity | undefined,
+  revision: { version: number; accessRevision: number; accessToken: string },
 ): ItineraryDayReview | null {
   const reviewed = reviewedDay(day);
-  if (!reviewed || !id(tripId) || !id(owner)) return null;
+  if (
+    !reviewed ||
+    !id(tripId) ||
+    !id(owner) ||
+    !Number.isSafeInteger(revision?.version) ||
+    revision.version < 1 ||
+    !Number.isSafeInteger(revision.accessRevision) ||
+    !id(revision.accessToken)
+  )
+    return null;
   const targetId = target ? activityId(target) : undefined;
   if (
     target &&
@@ -299,6 +322,9 @@ export function captureItineraryDayReview(
     tripId,
     owner,
     epoch,
+    version: revision.version,
+    accessRevision: revision.accessRevision,
+    accessToken: revision.accessToken,
     dayId: reviewed._id!,
     fingerprint: fingerprint(copy),
     day: copy,
@@ -322,15 +348,35 @@ export function successfulPlannerResponse(
     (response.success == null || response.success === true),
   );
 }
+export function confirmedItineraryRevision(
+  raw: unknown,
+  tripId: string,
+  expectedVersion: number,
+  allowNoChange = false,
+): boolean {
+  if (
+    !successfulPlannerResponse(raw, tripId) ||
+    !Number.isSafeInteger(expectedVersion) ||
+    expectedVersion < 1
+  )
+    return false;
+  const version = reviewedItineraryVersion(object(raw)?.data);
+  return (
+    version === expectedVersion + 1 ||
+    (allowNoChange && version === expectedVersion)
+  );
+}
 function readDay(
   raw: unknown,
   review: ItineraryDayReview,
+  expectedVersion: number,
 ): IItineraryDay | null {
   const response = object(raw),
     plan = object(response?.data);
   if (
     !successfulPlannerResponse(raw, review.tripId) ||
     !plan ||
+    reviewedItineraryVersion(plan) !== expectedVersion ||
     !Array.isArray(plan.itinerary)
   )
     return null;
@@ -443,7 +489,10 @@ export async function applyReviewedItineraryArray(
   dependencies: {
     isCurrent: () => boolean;
     read: () => Promise<unknown>;
-    write: (activities: IItineraryActivity[]) => Promise<unknown>;
+    write: (
+      activities: IItineraryActivity[],
+      expectedVersion: number,
+    ) => Promise<unknown>;
   },
 ): Promise<void> {
   const current = () => {
@@ -451,7 +500,7 @@ export async function applyReviewedItineraryArray(
       throw new Error('Trip account changed. Reopen the itinerary to review.');
   };
   current();
-  const fresh = readDay(await dependencies.read(), review);
+  const fresh = readDay(await dependencies.read(), review, review.version);
   current();
   if (!fresh || fingerprint(fresh) !== review.fingerprint)
     throw new Error(
@@ -489,13 +538,13 @@ export async function applyReviewedItineraryArray(
     }
   }
   current();
-  const ack = await dependencies.write(next);
+  const ack = await dependencies.write(next, review.version);
   current();
-  if (!successfulPlannerResponse(ack, review.tripId))
+  if (!confirmedItineraryRevision(ack, review.tripId, review.version))
     throw new Error(
       'Itinerary write not verified. Refresh before further changes.',
     );
-  const after = readDay(await dependencies.read(), review);
+  const after = readDay(await dependencies.read(), review, review.version + 1);
   current();
   if (
     !after ||

@@ -261,3 +261,48 @@ it('event editor preserves explicit KWD cost when trip base is INR, and unknown 
   fireEvent.press(tree.getByText('Save Event'));
   expect(save).toHaveBeenCalledTimes(1);
 });
+
+it('read-only timeline does not dispatch any add/edit/delete action', () => {
+  const edit = jest.fn(),
+    remove = jest.fn(),
+    add = jest.fn(),
+    addEvent = jest.fn(),
+    removeEvent = jest.fn();
+  const tree = render(
+    <ThemeProvider mode="light" cardStyle="solid" backgroundBlur={50}>
+      <ItineraryTimeline
+        days={[
+          {
+            _id: 'read-only-day',
+            day: 'Day 1',
+            date: '2026-12-27',
+            destination: 'Kyoto',
+            accommodation: '',
+            transport: '',
+            notes: '',
+            activities: [
+              {
+                _id: 'activity',
+                time: '10:00',
+                activity: 'Visit',
+                category: 'activity',
+              },
+            ],
+          },
+        ]}
+        canEdit={false}
+        onEdit={edit}
+        onDelete={remove}
+        onAddDay={add}
+        onAddEvent={addEvent}
+        onDeleteEvent={removeEvent}
+      />
+    </ThemeProvider>,
+  );
+  const more = tree.getByLabelText('Day 1 actions');
+  fireEvent.press(more);
+  expect(tree.queryByText('Edit Day Details')).toBeNull();
+  expect(tree.queryByLabelText('Delete Visit')).toBeNull();
+  for (const handler of [edit, remove, add, addEvent, removeEvent])
+    expect(handler).not.toHaveBeenCalled();
+});

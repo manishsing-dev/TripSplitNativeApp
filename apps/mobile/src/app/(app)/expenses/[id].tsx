@@ -14,6 +14,8 @@ import { router, useLocalSearchParams, Redirect } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { format } from 'date-fns';
 
+import { expenseAuditTripId } from '../../../utils/expenseAuditHistory';
+import { ExpenseAuditHistoryPanel } from '../../../components/expenses/ExpenseAuditHistoryPanel';
 import { useTheme } from '../../../providers/ThemeProvider';
 import { useResponsive } from '../../../hooks/useResponsive';
 import {
@@ -915,6 +917,11 @@ export default function ExpenseDetailScreen() {
                 ) : null}
               </View>
             </View>
+
+            <ExpenseAuditHistoryPanel
+              expenseId={validId}
+              tripId={expenseAuditTripId(expense.tripId)}
+            />
 
             {/* Discussion & Activity Feed Tile */}
             <View

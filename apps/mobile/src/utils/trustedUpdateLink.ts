@@ -32,3 +32,27 @@ export function trustedReleaseLink(
   if (platform === 'android') return link;
   return /^https:\/\/(?:www\.)?wakeru\.net\//.test(link) ? link : null;
 }
+
+/** Notification navigation stays within this application. */
+export function normalizeNotificationActionUrl(rawUrl?: string): string | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('//') ||
+    /[\\\u0000-\u001f\u007f]|%(?:00|0a|0d|25|2f|5c)/i.test(trimmed)
+  )
+    return null;
+  try {
+    const base = 'https://notification-route.invalid';
+    const url = new URL(trimmed, base);
+    if (url.origin !== base || url.username || url.password) return null;
+  } catch {
+    return null;
+  }
+  const settleMatch = trimmed.match(/^\/trips\/([^/]+)\/settle(?:\/.*)?$/);
+  if (settleMatch?.[1]) return `/settlements/${settleMatch[1]}`;
+  const expenseMatch = trimmed.match(/^\/trips\/[^/]+\/expenses\/([^/]+)$/);
+  if (expenseMatch?.[1]) return `/expenses/${expenseMatch[1]}`;
+  return trimmed;
+}

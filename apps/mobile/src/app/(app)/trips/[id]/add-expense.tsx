@@ -1,3 +1,5 @@
+import { RecentExpensePicker } from '../../../../components/expenses/RecentExpensePicker';
+import { reviewedRecentSplit } from '../../../../utils/recentExpenseSuggestions';
 import {
   bookingExpenseDraftFromParams,
   bookingExpenseDraftAmount,
@@ -8,6 +10,10 @@ import {
   reviewedBaseMinor,
 } from '../../../../utils/expenseFxReview';
 import { exactMinorV1 } from '../../../../utils/money/exactExpenseV1';
+import {
+  QUICK_EXPENSE_PRESETS,
+  quickExpensePreset,
+} from '../../../../utils/quickExpensePreset';
 import { showConfirmDialog } from '../../../../utils/dialog';
 import {
   previewExpense,
@@ -1106,6 +1112,110 @@ export default function AddExpenseScreen({
                       onBlur={() => setIsTitleFocused(false)}
                       maxLength={200}
                     />
+
+                    {!formData.title.trim() &&
+                      !hasBookingDraft &&
+                      !presetTitle &&
+                      !presetCategory &&
+                      !presetNotes && (
+                        <View style={{ gap: 8 }}>
+                          <Text
+                            style={[
+                              styles.fieldLabel,
+                              { color: theme.colors.textSecondary },
+                            ]}
+                          >
+                            Quick expense · name and category only
+                          </Text>
+                          <View style={styles.categoryGrid}>
+                            {QUICK_EXPENSE_PRESETS.map(preset => (
+                              <Pressable
+                                key={preset.id}
+                                accessibilityRole="button"
+                                accessibilityLabel={`Use ${preset.title} expense template`}
+                                style={[
+                                  styles.pill,
+                                  {
+                                    minHeight: 44,
+                                    borderColor: theme.colors.borderLight,
+                                    backgroundColor: theme.colors.surface,
+                                  },
+                                ]}
+                                onPress={() => {
+                                  haptics.light();
+                                  setFormData(prev => {
+                                    const draft = quickExpensePreset(
+                                      preset.id,
+                                      prev.title,
+                                      Boolean(
+                                        hasBookingDraft ||
+                                        presetTitle ||
+                                        presetCategory ||
+                                        presetNotes,
+                                      ),
+                                    );
+                                    return draft ? { ...prev, ...draft } : prev;
+                                  });
+                                }}
+                              >
+                                <Text
+                                  style={[
+                                    styles.pillText,
+                                    { color: theme.colors.textPrimary },
+                                  ]}
+                                >
+                                  {preset.title}
+                                </Text>
+                              </Pressable>
+                            ))}
+                          </View>
+                          {trip?._id === tripId && user?._id && (
+                            <RecentExpensePicker
+                              tripId={tripId}
+                              userId={user._id}
+                              paidBy={formData.paidBy}
+                              members={activeMembers}
+                              onUse={(suggestion, useSplit) => {
+                                setFormData(prev => {
+                                  if (
+                                    prev.title.trim() ||
+                                    hasBookingDraft ||
+                                    presetTitle ||
+                                    presetCategory ||
+                                    presetNotes
+                                  )
+                                    return prev;
+                                  const split = useSplit
+                                    ? reviewedRecentSplit(
+                                        suggestion,
+                                        activeMembers.map(
+                                          (member: any) => member.userId,
+                                        ),
+                                        prev.paidBy,
+                                        user._id,
+                                      )
+                                    : null;
+                                  if (useSplit && !split) return prev;
+                                  return {
+                                    ...prev,
+                                    title: suggestion.title,
+                                    category: suggestion.category,
+                                    ...(split
+                                      ? {
+                                          splitMethod: split.method,
+                                          splitData:
+                                            split.method === 'equal'
+                                              ? { memberIds: split.memberIds }
+                                              : {},
+                                        }
+                                      : {}),
+                                  };
+                                });
+                              }}
+                            />
+                          )}
+                        </View>
+                      )}
 
                     {/* Stops Chips */}
                     {stops.length > 1 ? (

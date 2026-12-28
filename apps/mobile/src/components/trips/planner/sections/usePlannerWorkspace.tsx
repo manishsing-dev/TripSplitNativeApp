@@ -1,7 +1,16 @@
 import { assertPlannerReadScope } from '../../../../services/plannerReadPrivacy';
+import {
+  visiblePackingCategories,
+  packingCounts,
+  packingRowId,
+  packingMutationReceipt,
+  confirmsPackingAssignment,
+} from '../../../../utils/plannerPackingScope';
+import { plannerDocumentOwners } from '../../../../utils/plannerDocumentPrivacy';
 import { generateUUID } from '../../../../utils/uuid';
 import {
   captureItineraryDayReview,
+  reviewedItineraryVersion,
   applyReviewedItineraryArray,
   itineraryHeaderPatch,
   plannerCurrency,
@@ -11,6 +20,7 @@ import {
 import {
   getSessionEpoch,
   getSyncAccountId,
+  getSyncAccountAliases,
   onSyncAccountChange,
 } from '../../../../db/sessionEpoch';
 import { reviewedTripBookings } from '../../../../utils/plannerBookingReview';
@@ -26,6 +36,7 @@ import React, {
 } from 'react';
 import { View, Text } from 'react-native';
 import { showToast } from '../../../../utils/toast';
+import { showConfirmDialog } from '../../../../utils/dialog';
 import { getTransportMeta, type QrPassTarget } from '../BookingCards';
 import { FieldConfig } from '../WizardForms';
 import {
@@ -33,6 +44,7 @@ import {
   useCreateBudgetReminder,
 } from '../../../../hooks/useReminders';
 import { useTrip } from '../../../../hooks/useTrips';
+import type { ITrip } from '../../../../types/trip.types';
 import { useResponsive } from '../../../../hooks/useResponsive';
 import {
   useTravelPlan,
@@ -90,7 +102,7 @@ export function usePlannerWorkspace({
   // ─── Data Queries (progressive section fetching) ───────────────
   const [activeTab, setActiveTab] = useState(initialTab);
 
-  const { data: trip } = useTrip(tripId);
+  const { data: trip }: { data?: ITrip | null } = useTrip(tripId);
 
   const overviewQuery = useTravelPlan(tripId, {
     sections: 'overview,budget',
@@ -101,11 +113,11 @@ export function usePlannerWorkspace({
   });
   const bookingsQuery = useTravelPlan(tripId, {
     sections: 'flights,accommodations,transport',
-    enabled: activeTab === 'Bookings',
+    enabled: activeTab === 'Bookings' || activeTab === 'Overview',
   });
   const packingQuery = useTravelPlan(tripId, {
     sections: 'packing',
-    enabled: activeTab === 'Packing',
+    enabled: activeTab === 'Packing' || activeTab === 'Overview',
   });
   const checklistQuery = useTravelPlan(tripId, {
     sections: 'checklist',
@@ -113,7 +125,7 @@ export function usePlannerWorkspace({
   });
   const documentsQuery = useTravelPlan(tripId, {
     sections: 'documents',
-    enabled: activeTab === 'Documents',
+    enabled: activeTab === 'Documents' || activeTab === 'Overview',
   });
   const contactsQuery = useTravelPlan(tripId, {
     sections: 'contacts',
@@ -194,8 +206,8 @@ export function usePlannerWorkspace({
   const readinessAvailable =
     checklistAvailable &&
     packingAvailable &&
-    Boolean(bookingsQuery.data) &&
-    typeof overviewQuery.data?.planningProgress?.overall === 'number';
+    Boolean(bookingsQuery.data && documentsQuery.data) &&
+    typeof bookingsQuery.data?.planningProgress?.bookings === 'number';
   const activeSectionUnavailable =
     activeTab === 'Overview'
       ? !overviewQuery.data
@@ -252,12 +264,17 @@ export function usePlannerWorkspace({
       budgetCurrency,
     ],
     () => tripsApi.getBudgetAnalysis(tripId),
-    data => readBudget(data, budgetCurrency!),
+    data => readBudget(data, budgetCurrency!, tripId),
     Boolean(budgetCurrency),
   );
 
   const liveBudget =
-    analysis.isError || analysis.isPlaceholderData ? undefined : analysis.data;
+    analysis.isError || analysis.isPlaceholderData
+      ? undefined
+      : analysis.data && {
+          ...analysis.data,
+          spendingPace: analysis.isFetching ? null : analysis.data.spendingPace,
+        };
 
   const { data: tripReminders, isLoading: isLoadingReminders } =
     useTripReminders(tripId);
@@ -271,8 +288,8 @@ export function usePlannerWorkspace({
     deleteChecklistItem,
     addItineraryDay,
     updateItineraryDay,
-    deleteItineraryDay,
-    generateItinerary,
+    deleteItineraryDay: deleteItineraryDayMutation,
+    generateItinerary: generateItineraryMutation,
     addFlight,
     updateFlight,
     deleteFlight,
@@ -283,6 +300,7 @@ export function usePlannerWorkspace({
     updateTransport,
     deleteTransport,
     addPackingItem,
+    assignPackingItem,
     togglePackingItem,
     deletePackingItem,
     initializePackingList,
@@ -457,18 +475,67 @@ export function usePlannerWorkspace({
       ? Math.round((checkDone / checkItems.length) * 100)
       : 0;
 
-  const packingCategories = plan?.packingList || [];
-
-  let packTotal = 0,
-    packDone = 0;
-
-  packingCategories.forEach((cat: any) => {
-    packTotal += cat.items?.length || 0;
-    packDone += cat.items?.filter((i: any) => i.checked).length || 0;
-  });
-
-  const packProgress =
-    packTotal > 0 ? Math.round((packDone / packTotal) * 100) : 0;
+  const packingOwners = plannerDocumentOwners();
+  const packingCategories = visiblePackingCategories(
+    packingQuery.data?.packingList,
+    packingOwners,
+  );
+  const {
+    total: packTotal,
+    done: packDone,
+    percent: packProgress,
+  } = packingCounts(packingCategories);
+  const activePackingMembers = (trip?.members || []).filter(
+    member => member.isActive === true,
+  );
+  const packingMember = activePackingMembers.find(member =>
+    packingOwners.has(member.userId),
+  );
+  const packingManager =
+    packingMember?.role === 'owner' || packingMember?.role === 'admin';
+  const packingWritable = Boolean(
+    packingAvailable &&
+    !packingQuery.isOfflineCached &&
+    plannerScope.scope &&
+    plannerScope.token &&
+    packingMember &&
+    ['owner', 'admin', 'member'].includes(packingMember.role) &&
+    !isMutating,
+  );
+  const packingScopeCurrent = () => {
+    const { scope, token } = plannerScope;
+    if (
+      !packingWritable ||
+      !scope ||
+      !token ||
+      scope.tripId !== currentTripRef.current
+    )
+      return false;
+    try {
+      assertPlannerReadScope(scope, token);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const activeDocumentRows = documentsQuery.data?.documents || [];
+  const docProgress = activeDocumentRows.length
+    ? Math.round(
+        (activeDocumentRows.filter(doc => doc.verified === true).length * 100) /
+          activeDocumentRows.length,
+      )
+    : 0;
+  const bookingProgress = bookingsQuery.data?.planningProgress?.bookings;
+  const readinessProgress =
+    readinessAvailable && Number.isFinite(bookingProgress)
+      ? Math.round(
+          (checkProgress +
+            packProgress +
+            docProgress +
+            Math.min(100, Math.max(0, bookingProgress ?? 0))) /
+            4,
+        )
+      : 0;
 
   const rawBudget = overviewQuery.data?.budgetOverview;
   const budget =
@@ -491,17 +558,161 @@ export function usePlannerWorkspace({
 
   const itinerary = plan?.itinerary || [];
   const actualPlannerCurrency = plannerCurrency(trip);
-  const currentReview = (review: ItineraryDayReview) =>
-    review.owner === getSyncAccountId() &&
-    review.epoch === getSessionEpoch() &&
-    review.tripId === currentTripRef.current;
+  const itineraryRevision = reviewedItineraryVersion(itineraryQuery.data);
+  const aliases = getSyncAccountAliases();
+  const matchingMembers =
+    trip?.members?.filter(
+      member => member.isActive === true && aliases.has(member.userId),
+    ) ?? [];
+  const activeMember =
+    matchingMembers.length === 1 ? matchingMembers[0] : undefined;
+  const itineraryEditable = Boolean(
+    itineraryRevision !== null &&
+    !itineraryQuery.isOfflineCached &&
+    !itineraryQuery.isError &&
+    plannerScope.scope &&
+    plannerScope.token &&
+    trip &&
+    trip._id === tripId &&
+    !trip.isArchived &&
+    trip.status !== 'archived' &&
+    activeMember &&
+    ['owner', 'admin', 'member'].includes(activeMember.role),
+  );
+  const latestItineraryAccess = useRef({
+    itineraryEditable,
+    itineraryRevision,
+  });
+  latestItineraryAccess.current = { itineraryEditable, itineraryRevision };
+  const reviewRevision = useCallback(() => {
+    if (
+      !itineraryEditable ||
+      itineraryRevision === null ||
+      !plannerScope.scope ||
+      !plannerScope.token
+    ) {
+      showToast.warning(
+        'Review itinerary',
+        'A current editor role and online reviewed itinerary are required.',
+      );
+      return null;
+    }
+    return {
+      version: itineraryRevision,
+      accessRevision: plannerScope.scope.revision,
+      accessToken: plannerScope.token,
+      owner: plannerScope.scope.owner,
+      epoch: plannerScope.scope.epoch,
+      tripId,
+    };
+  }, [
+    itineraryEditable,
+    itineraryRevision,
+    plannerScope.scope,
+    plannerScope.token,
+    tripId,
+  ]);
+  const currentReview = useCallback(
+    (
+      review: Pick<
+        ItineraryDayReview,
+        'owner' | 'epoch' | 'tripId' | 'accessRevision' | 'accessToken'
+      >,
+    ) => {
+      if (
+        review.tripId !== currentTripRef.current ||
+        !latestItineraryAccess.current.itineraryEditable
+      )
+        return false;
+      try {
+        assertPlannerReadScope(
+          {
+            owner: review.owner,
+            epoch: review.epoch,
+            tripId: review.tripId,
+            revision: review.accessRevision,
+          },
+          review.accessToken,
+        );
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [],
+  );
+  const currentVersion = useCallback(
+    (review: NonNullable<ReturnType<typeof reviewRevision>>) =>
+      currentReview(review) &&
+      latestItineraryAccess.current.itineraryRevision === review.version,
+    [currentReview],
+  );
+  const reviewAgain = useCallback(
+    () =>
+      showToast.warning(
+        'Review itinerary',
+        'The itinerary or your access changed. Refresh and review again.',
+      ),
+    [],
+  );
+  const deleteItineraryDay = (dayId: string) => {
+    const review = reviewRevision();
+    if (!review) return;
+    showConfirmDialog({
+      title: 'Clear itinerary day',
+      message:
+        'Remove this day and its planned activities? Linked bookings cannot be removed here.',
+      confirmLabel: 'Clear day',
+      destructive: true,
+      onConfirm: () => {
+        if (!currentVersion(review)) {
+          reviewAgain();
+          return;
+        }
+        deleteItineraryDayMutation(
+          { dayId, expectedVersion: review.version },
+          {
+            onError: error => {
+              if (currentReview(review))
+                showToast.fromError(error, 'Day not removed');
+            },
+          },
+        );
+      },
+    });
+  };
+  const generateItinerary = () => {
+    const review = reviewRevision();
+    if (!review) return;
+    showConfirmDialog({
+      title: 'Draft itinerary from stops',
+      message:
+        'Add missing stop days to the current schedule. Existing activities and days will be kept.',
+      confirmLabel: 'Generate draft',
+      onConfirm: () => {
+        if (!currentVersion(review)) {
+          reviewAgain();
+          return;
+        }
+        generateItineraryMutation(review.version, {
+          onError: error => {
+            if (currentReview(review))
+              showToast.fromError(error, 'Itinerary not generated');
+          },
+        });
+      },
+    });
+  };
   const openReviewedEvent = (dayIndex: number, target?: IItineraryActivity) => {
+    const revision = reviewRevision();
+    if (!revision) return;
     const review = captureItineraryDayReview(
       itinerary[dayIndex],
       tripId,
       getSyncAccountId(),
       getSessionEpoch(),
       target,
+      revision,
     );
     if (!review) {
       showToast.warning(
@@ -530,6 +741,7 @@ export function usePlannerWorkspace({
       review.epoch,
       review.tripId,
       review.dayId,
+      review.version,
       review.fingerprint,
     ]);
     try {
@@ -537,8 +749,8 @@ export function usePlannerWorkspace({
         isCurrent: () => currentReview(review),
         read: () =>
           tripsApi.getTravelPlan(review.tripId, { sections: 'itinerary' }),
-        write: activities => {
-          const payload = JSON.stringify({ activities });
+        write: (activities, expectedVersion) => {
+          const payload = JSON.stringify({ activities, expectedVersion });
           const attempted = attemptedEventWrites.current.get(receiptScope);
           if (attempted && attempted.payload !== payload)
             throw new Error(
@@ -549,7 +761,7 @@ export function usePlannerWorkspace({
           return tripsApi.updateItineraryDay(
             review.tripId,
             review.dayId,
-            { activities },
+            { activities, expectedVersion },
             receipt.key,
           );
         },
@@ -593,16 +805,16 @@ export function usePlannerWorkspace({
       );
     }
   };
-  const deleteReviewedEvent = async (
-    dayIndex: number,
-    event: IItineraryActivity,
-  ) => {
+  const deleteReviewedEvent = (dayIndex: number, event: IItineraryActivity) => {
+    const revision = reviewRevision();
+    if (!revision) return;
     const review = captureItineraryDayReview(
       itinerary[dayIndex],
       tripId,
       getSyncAccountId(),
       getSessionEpoch(),
       event,
+      revision,
     );
     if (!review) {
       showToast.warning(
@@ -611,7 +823,19 @@ export function usePlannerWorkspace({
       );
       return;
     }
-    await runReviewedEvent(review, { kind: 'delete' });
+    showConfirmDialog({
+      title: 'Remove activity',
+      message: `Remove "${event.activity}" from this day?`,
+      confirmLabel: 'Remove',
+      destructive: true,
+      onConfirm: () => {
+        if (!currentVersion(revision)) {
+          reviewAgain();
+          return;
+        }
+        runReviewedEvent(review, { kind: 'delete' });
+      },
+    });
   };
 
   const { data: rawBookings = [] } = useTravelerBookings();
@@ -831,6 +1055,105 @@ export function usePlannerWorkspace({
     }),
     [],
   );
+
+  const packingAssigneeOptions = (
+    packingManager ? activePackingMembers : packingMember ? [packingMember] : []
+  ).map((member, index) => ({
+    id: member.userId,
+    label: `${member.displayName || 'Traveler'} (${index + 1})`,
+  }));
+  const openPackingAssignment = (
+    category: { _id?: string; id?: string },
+    item: {
+      _id?: string;
+      id?: string;
+      name: string;
+      scope?: string;
+      assignedTo?: string | null;
+    },
+  ) => {
+    const categoryId = packingRowId(category),
+      itemId = packingRowId(item);
+    const current = item.assignedTo ?? null;
+    if (
+      !packingScopeCurrent() ||
+      !categoryId ||
+      !itemId ||
+      item.scope !== 'shared' ||
+      (!packingManager && current !== null && current !== packingMember?.userId)
+    )
+      return;
+    const options = packingAssigneeOptions;
+    setWizardConfig({
+      title: `Assign ${item.name}`,
+      icon: 'user',
+      iconColor: theme.colors.accent,
+      fields: [
+        {
+          key: 'assignee',
+          label: 'Assigned traveler',
+          icon: 'user',
+          placeholder: 'Select traveler',
+          type: 'select',
+          options: ['Unassigned', ...options.map(option => option.label)],
+        },
+      ],
+      initialValues: {
+        assignee:
+          current === null
+            ? 'Unassigned'
+            : options.find(option => option.id === current)?.label || '',
+      },
+      onSave: values => {
+        if (!packingScopeCurrent()) return;
+        const selected = options.find(
+          option => option.label === values.assignee,
+        );
+        if (!selected && values.assignee !== 'Unassigned') return;
+        void assignPackingItem({
+          categoryId,
+          itemId,
+          expectedAssignedTo: current,
+          assignedTo: selected?.id ?? null,
+        })
+          .then(result => {
+            if (!packingScopeCurrent()) return;
+            if (
+              !confirmsPackingAssignment(
+                result,
+                tripId,
+                categoryId,
+                itemId,
+                selected?.id ?? null,
+              )
+            )
+              throw new Error('Could not confirm assignment');
+            setWizardConfig(null);
+          })
+          .catch(() => {
+            if (packingScopeCurrent())
+              showToast.error(
+                'Assignment unavailable',
+                'Refresh shared gear and try again.',
+              );
+          });
+      },
+    });
+  };
+  const assignablePackingItem = (item: {
+    scope?: string;
+    assignedTo?: string | null;
+  }) =>
+    packingWritable &&
+    item.scope === 'shared' &&
+    (packingManager ||
+      !item.assignedTo ||
+      item.assignedTo === packingMember?.userId);
+  const packingAssigneeLabel = (id?: string | null) =>
+    id
+      ? activePackingMembers.find(member => member.userId === id)
+          ?.displayName || 'Assigned traveler'
+      : 'Unassigned';
 
   const openWizard = useCallback(
     (type: string, item?: any, presetTransportType?: string) => {
@@ -1250,13 +1573,9 @@ export function usePlannerWorkspace({
       // ─── Itinerary Day ───────────────────────────────────────
       if (type === 'day') {
         const isEdit = !!item?._id;
-        const reviewedOwner = getSyncAccountId(),
-          reviewedEpoch = getSessionEpoch();
-        const currentHeader = () =>
-          Boolean(reviewedOwner) &&
-          reviewedOwner === getSyncAccountId() &&
-          reviewedEpoch === getSessionEpoch() &&
-          tripId === currentTripRef.current;
+        const revision = reviewRevision();
+        if (!revision) return;
+        const currentHeader = () => currentReview(revision);
 
         // Parse structured schedule if saved in notes or day object
         let parsedNotes = {
@@ -1341,11 +1660,8 @@ export function usePlannerWorkspace({
             },
           ],
           onSave: v => {
-            if (!currentHeader()) {
-              showToast.warning(
-                'Review itinerary',
-                'Trip account changed. Reopen the day before saving.',
-              );
+            if (!currentVersion(revision)) {
+              reviewAgain();
               return;
             }
             const payload = itineraryHeaderPatch(
@@ -1368,8 +1684,18 @@ export function usePlannerWorkspace({
               },
             };
             if (isEdit)
-              updateItineraryDay({ dayId: item._id, data: payload }, handlers);
-            else addItineraryDay(payload, handlers);
+              updateItineraryDay(
+                {
+                  dayId: item._id,
+                  data: { ...payload, expectedVersion: revision.version },
+                },
+                handlers,
+              );
+            else
+              addItineraryDay(
+                { ...payload, expectedVersion: revision.version },
+                handlers,
+              );
           },
           initialValues: item
             ? {
@@ -1455,11 +1781,40 @@ export function usePlannerWorkspace({
 
       // ─── Packing ─────────────────────────────────────────────
       if (type === 'packing') {
+        if (!packingScopeCurrent()) return;
+        const initialScope =
+          presetTransportType === 'shared' ? 'shared' : 'personal';
+        const assignmentOptions = packingAssigneeOptions;
         setWizardConfig({
           title: 'Add Packing Item',
           icon: 'package',
           iconColor: theme.colors.danger,
+          initialValues: {
+            scope: initialScope,
+            assignee: 'Unassigned',
+            quantity: '1',
+            priority: 'recommended',
+          },
           fields: [
+            {
+              key: 'scope',
+              label: 'Packing scope',
+              icon: 'package',
+              placeholder: 'Select scope',
+              type: 'select',
+              options: ['personal', 'shared'],
+            },
+            {
+              key: 'assignee',
+              label: 'Shared gear assignee (optional)',
+              icon: 'user',
+              placeholder: 'Select traveler',
+              type: 'select' as const,
+              options: [
+                'Unassigned',
+                ...assignmentOptions.map(option => option.label),
+              ],
+            },
             {
               key: 'category',
               label: 'Category',
@@ -1498,16 +1853,61 @@ export function usePlannerWorkspace({
               halfWidth: true,
             },
           ],
-          onSave: v =>
+          onSave: v => {
+            if (!packingScopeCurrent()) return;
+            const quantity = Number(v.quantity || '1');
+            if (
+              !Number.isInteger(quantity) ||
+              quantity < 1 ||
+              quantity > 9999 ||
+              !v.name?.trim() ||
+              (v.scope !== 'personal' && v.scope !== 'shared')
+            ) {
+              showToast.error(
+                'Invalid packing item',
+                'Enter a name, scope and whole quantity from 1 to 9999.',
+              );
+              return;
+            }
+            const selected = assignmentOptions.find(
+              option => option.label === v.assignee,
+            );
+            if (
+              v.assignee &&
+              v.assignee !== 'Unassigned' &&
+              (!selected || v.scope !== 'shared')
+            ) {
+              showToast.error(
+                'Invalid assignee',
+                'Only shared gear may be assigned to an active traveler.',
+              );
+              return;
+            }
             addPackingItem(
               {
                 category: v.category || 'General',
-                name: v.name,
-                quantity: parseInt(v.quantity) || 1,
-                priority: (v.priority as any) || 'recommended',
+                name: v.name.trim(),
+                quantity,
+                priority: v.priority || 'recommended',
+                scope: v.scope,
+                ...(selected && v.scope === 'shared'
+                  ? { assignedTo: selected.id }
+                  : {}),
               },
-              { onSuccess: () => setWizardConfig(null) },
-            ),
+              {
+                onSuccess: result => {
+                  if (!packingScopeCurrent()) return;
+                  if (packingMutationReceipt(result, tripId))
+                    setWizardConfig(null);
+                  else
+                    showToast.error(
+                      'Packing item unavailable',
+                      'Refresh packing before retrying.',
+                    );
+                },
+              },
+            );
+          },
         });
         return;
       }
@@ -1575,6 +1975,7 @@ export function usePlannerWorkspace({
               {
                 type: (v.type as any) || 'other',
                 name: v.name.trim(),
+                isPrivate: true,
                 number: v.number?.trim() || undefined,
                 expiryDate: v.expiryDate?.trim() || undefined,
                 notes: v.notes?.trim() || undefined,
@@ -1718,6 +2119,12 @@ export function usePlannerWorkspace({
       plannerScope.scope?.revision,
       plannerScope.token,
       overviewQuery.isOfflineCached,
+      itineraryEditable,
+      itineraryRevision,
+      currentVersion,
+      currentReview,
+      reviewAgain,
+      reviewRevision,
       handleAddContact,
       handleUpdateContact,
       getContactFields,
@@ -1733,6 +2140,8 @@ export function usePlannerWorkspace({
       addChecklistItem,
       updateChecklistItem,
       addPackingItem,
+      packingScopeCurrent,
+      packingAssigneeOptions,
       addDocument,
       updateBudget,
     ],
@@ -1805,6 +2214,7 @@ export function usePlannerWorkspace({
     checklistAvailable,
     packingAvailable,
     readinessAvailable,
+    readinessProgress,
     activeSectionUnavailable,
     theme,
     setShowActivationModal,
@@ -1829,6 +2239,7 @@ export function usePlannerWorkspace({
     tripReminders: tripReminders ?? [],
     remindersUnavailable: tripReminders === undefined,
     itinerary,
+    itineraryEditable,
     generateItinerary,
     tripVendorBookings,
     trip,
@@ -1860,9 +2271,19 @@ export function usePlannerWorkspace({
     toggleChecklistItem,
     deleteChecklistItem,
     packingCategories,
-    initializePackingList,
-    togglePackingItem,
-    deletePackingItem,
+    packingWritable,
+    assignablePackingItem,
+    packingAssigneeLabel,
+    openPackingAssignment,
+    initializePackingList: () => {
+      if (packingScopeCurrent()) initializePackingList();
+    },
+    togglePackingItem: (data: { categoryId: string; itemId: string }) => {
+      if (packingScopeCurrent()) togglePackingItem(data);
+    },
+    deletePackingItem: (data: { categoryId: string; itemId: string }) => {
+      if (packingScopeCurrent()) deletePackingItem(data);
+    },
     documents,
     verifyDocument,
     contacts,

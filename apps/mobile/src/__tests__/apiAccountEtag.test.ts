@@ -20,6 +20,8 @@ jest.mock('../utils/storage', () => ({
       refreshToken: 'synthetic-refresh',
     })),
     saveTokens: jest.fn(async () => {}),
+    beginTokenRefresh: jest.fn(async () => 'started'),
+    commitTokenRefresh: jest.fn(async () => true),
   },
 }));
 jest.mock('../services/logger/appLogger', () => ({
@@ -135,7 +137,7 @@ it('rejects delayed expired-socket refresh from old account before any token wri
       finish = resolve;
     });
   });
-  jest.mocked(storage.saveTokens).mockClear();
+  jest.mocked(storage.commitTokenRefresh).mockClear();
   const pending = apiClient.refreshSocketSession(
     'synthetic-same-token',
     getSessionEpoch(),
@@ -157,11 +159,11 @@ it('rejects delayed expired-socket refresh from old account before any token wri
     },
   });
   await rejected;
-  expect(storage.saveTokens).not.toHaveBeenCalled();
+  expect(storage.commitTokenRefresh).not.toHaveBeenCalled();
 });
 
 it('shares one valid same-account expiry refresh and refuses an obsolete expected token', async () => {
-  jest.mocked(storage.saveTokens).mockClear();
+  jest.mocked(storage.commitTokenRefresh).mockClear();
   const post = jest.spyOn(axios, 'post').mockResolvedValue({
     data: {
       success: true,
@@ -185,5 +187,91 @@ it('shares one valid same-account expiry refresh and refuses an obsolete expecte
     ]),
   ).resolves.toEqual([true, true]);
   expect(post).toHaveBeenCalledTimes(1);
-  expect(storage.saveTokens).toHaveBeenCalledTimes(1);
+  expect(storage.commitTokenRefresh).toHaveBeenCalledTimes(1);
+});
+
+it('does not transmit an already canceled read', async () => {
+  const caller = new AbortController();
+  caller.abort();
+  const fetchRequest = jest.spyOn(globalThis, 'fetch');
+  await expect(
+    reactNativeFetchAdapter({
+      url: 'https://fixture.example.test/canceled',
+      signal: caller.signal,
+    }),
+  ).rejects.toMatchObject({ code: 'ERR_CANCELED' });
+  expect(fetchRequest).not.toHaveBeenCalled();
+});
+
+it('physically aborts a superseded native read and never retries or caches late response', async () => {
+  const caller = new AbortController();
+  let release!: (value: Response) => void;
+  let entered!: () => void;
+  const started = new Promise<void>(resolve => {
+    entered = resolve;
+  });
+  let nativeSignal: AbortSignal | null | undefined;
+  const mock = jest
+    .spyOn(globalThis, 'fetch')
+    .mockImplementationOnce((_url, options) => {
+      nativeSignal = options?.signal;
+      entered();
+      return new Promise(resolve => {
+        release = resolve;
+      });
+    })
+    .mockResolvedValueOnce(fakeResponse(200, { fresh: true }));
+  const read = apiClient.get(endpoint, { signal: caller.signal });
+  const rejected = expect(read).rejects.toMatchObject({ code: 'ERR_CANCELED' });
+  await started;
+  caller.abort();
+  expect(nativeSignal?.aborted).toBe(true);
+  release(fakeResponse(200, { stale: true }));
+  await rejected;
+  expect(mock).toHaveBeenCalledTimes(1);
+  expect(await apiClient.get(endpoint)).toEqual({ fresh: true });
+  expect(mock.mock.calls[1][1]?.headers).not.toHaveProperty('If-None-Match');
+});
+
+it('late native response after timeout must not become successful cache proof', async () => {
+  let release!: (value: Response) => void;
+  let nativeSignal: AbortSignal | null | undefined;
+  const mock = jest
+    .spyOn(globalThis, 'fetch')
+    .mockImplementationOnce((_url, options) => {
+      nativeSignal = options?.signal;
+      return new Promise(resolve => {
+        release = resolve;
+      });
+    })
+    .mockResolvedValueOnce(fakeResponse(200, { fresh: true }));
+  const read = reactNativeFetchAdapter({
+    url: 'https://fixture.example.test/late',
+    timeout: 5,
+  });
+  const rejected = expect(read).rejects.toMatchObject({ code: 'ECONNABORTED' });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(nativeSignal?.aborted).toBe(true);
+  release(fakeResponse(200, { stale: true }));
+  await rejected;
+  expect(
+    (
+      await reactNativeFetchAdapter({
+        url: 'https://fixture.example.test/late',
+      })
+    ).data,
+  ).toEqual({ fresh: true });
+  expect(mock.mock.calls[1][1]?.headers).not.toHaveProperty('If-None-Match');
+});
+
+it('ordinary failed read uses one transport retry then surfaces failure', async () => {
+  const request = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(
+      fakeResponse(503, { message: 'fixture temporarily unavailable' }),
+    );
+  await expect(apiClient.get(endpoint)).rejects.toMatchObject({
+    statusCode: 503,
+  });
+  expect(request).toHaveBeenCalledTimes(2);
 });
