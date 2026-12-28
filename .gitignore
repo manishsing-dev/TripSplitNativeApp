@@ -28,3 +28,6 @@ test-results/
 reports/
 *.zip
 
+
+# Local Android bundle backups must not become packaged assets.
+/apps/mobile/android/app/src/main/assets/index.android.bundle.bak

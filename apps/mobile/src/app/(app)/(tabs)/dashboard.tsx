@@ -990,70 +990,19 @@ export default function DashboardScreen() {
     }
   }, [dashboardQuery, queryClient]);
 
-  const isLoading =
-    (dashboardQuery.isLoading || journey.isLoading) && !dashboardQuery.data;
+  // Keep the authenticated shell usable during slow or failed data loads.
+  // Never show onboarding or a settled balance using missing query data.
   const hasCriticalData = Boolean(dashboardQuery.data);
-  if (isLoading && !refreshing && !hasCriticalData) {
-    return (
-      <GlobalBackground>
-        <View
-          style={{
-            flex: 1,
-            paddingHorizontal: layout.screenPadding,
-            paddingTop:
-              Platform.OS === 'web' ? 24 : Math.max(insets.top, 24) + 16,
-            gap: 16,
-          }}
-        >
-          <View
-            style={{
-              flexDirection: 'row',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-            }}
-          >
-            <View style={{ gap: 6 }}>
-              <Skeleton width={110} height={14} />
-              <Skeleton width={160} height={28} />
-            </View>
-            <Skeleton width={44} height={44} borderRadius={22} />
-          </View>
-          <Skeleton height={190} borderRadius={radius.card} />
-          <View style={{ flexDirection: 'row', gap: 12 }}>
-            <Skeleton width="48%" height={72} borderRadius={radius.card} />
-            <Skeleton width="48%" height={72} borderRadius={radius.card} />
-          </View>
-          <Skeleton height={160} borderRadius={radius.card} />
-        </View>
-      </GlobalBackground>
-    );
-  }
-
-  if (!hasCriticalData && (dashboardQuery.isError || journey.isError)) {
-    return (
-      <GlobalBackground>
-        <View
-          style={{
-            flex: 1,
-            justifyContent: 'center',
-            paddingHorizontal: layout.screenPadding,
-          }}
-        >
-          <EmptyState
-            icon="wifi-off"
-            title="Unable to Load Dashboard"
-            description="Could not load your latest trips and balances. Tap Retry to reconnect."
-            actionLabel="Retry"
-            onAction={() => {
-              onRefresh().catch(() => {});
-            }}
-          />
-        </View>
-      </GlobalBackground>
-    );
-  }
+  const dashboardFailed =
+    !hasCriticalData &&
+    (dashboardQuery.isError || journey.isError) &&
+    !dashboardQuery.isFetching &&
+    !refreshing;
 
   const hasNoData =
+    hasCriticalData &&
+    !dData.localCoverage &&
+    balanceRows.length > 0 &&
     recentExpenses.length === 0 &&
     activeTrips.length === 0 &&
     upcomingTrips.length === 0 &&
@@ -1237,7 +1186,64 @@ export default function DashboardScreen() {
           )}
 
           {/* ── NEW USER SIMPLIFIED VIEW OR FULL POWER DASHBOARD ── */}
-          {journey.isNewUser && !dData.localCoverage ? (
+          {!hasCriticalData ? (
+            <View style={{ gap: 16 }}>
+              {dashboardFailed ? (
+                <EmptyState
+                  icon="wifi-off"
+                  title="Unable to Load Dashboard"
+                  description="Could not verify your latest trips and balances. Tap Retry to reconnect."
+                  actionLabel="Retry"
+                  onAction={() => {
+                    onRefresh().catch(() => {});
+                  }}
+                />
+              ) : (
+                <GlassCard style={{ padding: 16 }}>
+                  <View accessibilityLiveRegion="polite" style={{ gap: 8 }}>
+                    <Text
+                      style={{
+                        color: theme.colors.textPrimary,
+                        fontSize: 17,
+                        fontWeight: '700',
+                      }}
+                    >
+                      Loading your dashboard
+                    </Text>
+                    <Text
+                      style={{
+                        color: theme.colors.textSecondary,
+                        fontSize: 13,
+                      }}
+                    >
+                      Checking your trips and balances. You can still navigate
+                      while this loads.
+                    </Text>
+                    <Skeleton height={128} borderRadius={radius.card} />
+                  </View>
+                </GlassCard>
+              )}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="My trips"
+                onPress={() => router.push('/(app)/(tabs)/home' as any)}
+                style={({ pressed }) => ({
+                  padding: 14,
+                  borderRadius: radius.card,
+                  borderWidth: 1,
+                  borderColor: theme.colors.border,
+                  backgroundColor: theme.colors.surfaceElevated,
+                  opacity: pressed ? 0.7 : 1,
+                })}
+              >
+                <Text
+                  style={{ color: theme.colors.primary, fontWeight: '700' }}
+                >
+                  My trips
+                </Text>
+              </Pressable>
+            </View>
+          ) : journey.isNewUser && !dData.localCoverage ? (
             <View style={{ gap: 20 }}>
               {journey.joinedTrip && (
                 <JoinedTripBanner
@@ -1667,7 +1673,9 @@ export default function DashboardScreen() {
       </ScrollView>
 
       <BalanceBreakdownModal
-        visible={showBreakdownModal}
+        visible={
+          hasCriticalData && balanceRows.length === 1 && showBreakdownModal
+        }
         onClose={() => setShowBreakdownModal(false)}
         currency={baseCurrency}
       />

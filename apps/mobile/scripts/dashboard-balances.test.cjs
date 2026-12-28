@@ -25,6 +25,18 @@ test('FIN-01 keeps opposite positions in distinct currencies', () => {
   assert.deepEqual(dashboardBalances(usd), [usd]);
   assert.deepEqual(dashboardBalances({ ...usd, netBalance: null }), []);
   assert.deepEqual(dashboardBalances({ ...usd, byCurrency: [] }), []);
+  assert.deepEqual(
+    dashboardBalances({
+      status: 'mixed',
+      byCurrency: [usd, { ...eur, netBalance: null }],
+    }),
+    [],
+  );
+  assert.deepEqual(
+    dashboardBalances({ status: 'mixed', byCurrency: [usd] }),
+    [],
+  );
+  assert.deepEqual(dashboardBalances({ byCurrency: [usd, usd] }), []);
   assert.equal(dashboardMoney(0, 'USD'), 'USD 0');
   assert.equal(dashboardMoney(null, 'USD'), '—');
   assert.equal(dashboardMoney(1), '—');

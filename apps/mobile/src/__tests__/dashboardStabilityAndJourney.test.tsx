@@ -550,6 +550,49 @@ describe('TripSplitNative Dashboard Stability, Journey Classification & Web Pari
     });
   });
 
+  it('DashboardScreen keeps navigation available while the current dashboard is pending', async () => {
+    let finish!: (value: any) => void;
+    mockGetDashboard.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          finish = resolve;
+        }),
+    );
+    const client = createTestClient();
+    const screen = render(
+      <QueryClientProvider client={client}>
+        <DashboardScreen />
+      </QueryClientProvider>,
+    );
+    await waitFor(() =>
+      expect(screen.getByText('Loading your dashboard')).toBeTruthy(),
+    );
+    expect(screen.getByLabelText('Search trips')).toBeTruthy();
+    expect(screen.getByLabelText('My trips')).toBeTruthy();
+    expect(screen.queryByTestId('new-user-dashboard')).toBeNull();
+    expect(screen.queryByText('All balances settled up')).toBeNull();
+    fireEvent.press(screen.getByLabelText('My trips'));
+    expect(router.push).toHaveBeenCalledWith('/(app)/(tabs)/home');
+    await act(async () => {
+      finish({
+        success: true,
+        data: {
+          quickStats: { totalTrips: 1, totalExpenses: 1 },
+          activeTrips: [],
+          balances: {
+            baseCurrency: 'USD',
+            totalOwed: 1,
+            totalLent: 2,
+            netBalance: 1,
+          },
+        },
+      });
+    });
+    await waitFor(() =>
+      expect(screen.queryByText('Loading your dashboard')).toBeNull(),
+    );
+  });
+
   it('DashboardScreen renders Retry UI on initial failure, shows Planning badge + currency formatting, preserves action filters, and refreshes cleanly', async () => {
     // 1. Initial load failure -> shows Retry UI, NOT NewUserDashboard
     mockGetDashboard.mockRejectedValueOnce({

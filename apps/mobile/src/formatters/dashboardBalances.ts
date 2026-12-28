@@ -8,8 +8,10 @@ export interface DashboardBalance {
 export function dashboardBalances(value: unknown): DashboardBalance[] {
   if (!value || typeof value !== 'object') return [];
   const rows = 'byCurrency' in value ? value.byCurrency : [value];
-  if (!Array.isArray(rows)) return [];
-  return rows.filter(
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  // A malformed denomination must not silently disappear and turn a mixed
+  // account into a seemingly complete single-currency balance.
+  const verified = rows.every(
     row =>
       typeof row?.baseCurrency === 'string' &&
       /^[A-Z]{3}$/.test(row.baseCurrency) &&
@@ -17,6 +19,14 @@ export function dashboardBalances(value: unknown): DashboardBalance[] {
       Number.isFinite(row.totalLent) &&
       Number.isFinite(row.netBalance),
   );
+  if (
+    !verified ||
+    new Set(rows.map(row => row.baseCurrency)).size !== rows.length
+  )
+    return [];
+  if ('status' in value && value.status === 'mixed' && rows.length < 2)
+    return [];
+  return rows;
 }
 
 export function dashboardMoney(amount: number, currency?: string): string {
