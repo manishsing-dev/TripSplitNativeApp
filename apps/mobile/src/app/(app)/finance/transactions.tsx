@@ -50,19 +50,9 @@ import type { Theme } from '../../../theme';
 
 // ─── Types ───────────────────────────────────────────────────
 type TransactionType =
-  | 'all'
-  | 'regular'
-  | 'trip_expense'
-  | 'income'
-  | 'lent'
-  | 'borrowed';
+  'all' | 'regular' | 'trip_expense' | 'income' | 'lent' | 'borrowed';
 type DateFilterPreset =
-  | 'all'
-  | 'today'
-  | 'this_week'
-  | 'this_month'
-  | 'this_year'
-  | 'custom';
+  'all' | 'today' | 'this_week' | 'this_month' | 'this_year' | 'custom';
 
 interface Transaction {
   localCurrency?: string;
@@ -646,7 +636,7 @@ export default function TransactionsScreen() {
       ? 16
       : Math.max(
           insets.top,
-          Platform.OS === 'android' ? StatusBar.currentHeight ?? 38 : 24,
+          Platform.OS === 'android' ? (StatusBar.currentHeight ?? 38) : 24,
         ) + 10;
 
   const count = transactions.length;

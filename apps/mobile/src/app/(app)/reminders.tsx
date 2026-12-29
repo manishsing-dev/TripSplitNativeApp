@@ -706,10 +706,10 @@ export default function RemindersScreen() {
                               section.title === 'Overdue'
                                 ? theme.colors.negative
                                 : section.title === 'Today'
-                                ? theme.colors.accent
-                                : section.title === 'Completed'
-                                ? theme.colors.positive
-                                : theme.colors.textTertiary,
+                                  ? theme.colors.accent
+                                  : section.title === 'Completed'
+                                    ? theme.colors.positive
+                                    : theme.colors.textTertiary,
                           },
                         ]}
                       />

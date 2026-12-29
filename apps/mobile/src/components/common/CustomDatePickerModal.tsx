@@ -184,8 +184,8 @@ export function DatePickerCalendar({
                       isSelected
                         ? 'accentOn'
                         : isCurrentMonth
-                        ? 'textPrimary'
-                        : 'textTertiary'
+                          ? 'textPrimary'
+                          : 'textTertiary'
                     }
                     align="center"
                   >

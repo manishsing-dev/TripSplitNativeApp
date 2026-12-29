@@ -708,17 +708,17 @@ export function TripsListScreen() {
             isLoading
               ? ([1, 2, 3, 4] as unknown as TripCardUI[])
               : showErrorState
-              ? []
-              : isTableMode
-              ? ([{ id: '__table__' }] as unknown as TripCardUI[])
-              : filteredTrips
+                ? []
+                : isTableMode
+                  ? ([{ id: '__table__' }] as unknown as TripCardUI[])
+                  : filteredTrips
           }
           keyExtractor={(item, index) =>
             isLoading
               ? `skeleton-${index}`
               : isTableMode
-              ? 'trips-table-row'
-              : `${(item as TripCardUI).id || 'trip'}-${index}`
+                ? 'trips-table-row'
+                : `${(item as TripCardUI).id || 'trip'}-${index}`
           }
           ListEmptyComponent={
             isLoading ? null : showErrorState ? (
