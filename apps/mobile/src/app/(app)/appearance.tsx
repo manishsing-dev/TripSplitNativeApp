@@ -23,6 +23,7 @@ import Animated, { FadeInDown } from 'react-native-reanimated';
 import { useThemeStore } from '../../stores/theme.store';
 import { useTheme } from '../../providers/ThemeProvider';
 import { GlobalBackground } from '../../components/ui/GlobalBackground';
+import { SeasonalPreferenceControl } from '../../components/theming/SeasonalPreferenceControl';
 import { ImageRepositionModal } from '../../components/ui/ImageRepositionModal';
 import { GlassCard } from '../../components/ui/GlassCard';
 import { Card } from '../../components/ui/Card';
@@ -304,6 +305,7 @@ function BentoSegmentControl({
     <View
       style={[
         styles.segmentContainer,
+        options.length > 3 && { flexWrap: 'wrap' },
         {
           backgroundColor: theme.isDark
             ? 'rgba(255,255,255,0.06)'
@@ -316,12 +318,16 @@ function BentoSegmentControl({
         return (
           <Pressable
             key={opt.value}
+            accessibilityRole="radio"
+            accessibilityLabel={opt.label}
+            accessibilityState={{ checked: isActive }}
             onPress={() => {
               haptics.light();
               onChange(opt.value);
             }}
             style={[
               styles.segmentItem,
+              options.length > 3 && { flexBasis: '47%', minHeight: 44 },
               isActive && [
                 styles.segmentItemActive,
                 {
@@ -1012,7 +1018,7 @@ export default function AppearanceScreen() {
                     { color: theme.colors.textTertiary },
                   ]}
                 >
-                  Select frosted glass or opaque cards
+                  Choose the same four card materials as the web app
                 </Text>
               </View>
             </View>
@@ -1025,8 +1031,9 @@ export default function AppearanceScreen() {
               }}
               options={[
                 { label: 'Frosted Glass', value: 'glass', icon: 'droplet' },
-                { label: 'Solid Card', value: 'solid', icon: 'square' },
-                { label: 'Soft Minimal', value: 'soft', icon: 'feather' },
+                { label: 'Solid', value: 'solid', icon: 'square' },
+                { label: 'Soft Tint', value: 'soft', icon: 'feather' },
+                { label: 'Outlined', value: 'outlined', icon: 'square' },
               ]}
             />
 
@@ -1420,6 +1427,7 @@ export default function AppearanceScreen() {
                 testID="appearance-bg-pattern-switch"
               />
             </View>
+            <SeasonalPreferenceControl />
           </AppearancePanel>
 
           {/* Photo Wallpaper Controls */}

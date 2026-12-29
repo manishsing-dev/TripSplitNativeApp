@@ -21,6 +21,24 @@ type ThemeMode = 'light' | 'dark' | 'system';
 type BackgroundType = 'color' | 'image' | 'video';
 export type CardStyle = 'solid' | 'glass' | 'soft' | 'outlined';
 export type CardSurfaceStyle = CardStyle;
+function isCardStyle(value: unknown): value is CardStyle {
+  return (
+    value === 'solid' ||
+    value === 'glass' ||
+    value === 'soft' ||
+    value === 'outlined'
+  );
+}
+function readStoredCardStyle(): CardStyle {
+  const canonical = storage.getString('cardSurfaceStyle');
+  const legacy = storage.getString('cardStyle');
+  return isCardStyle(canonical)
+    ? canonical
+    : isCardStyle(legacy)
+      ? legacy
+      : 'solid';
+}
+
 export type ImagePosition = { x: number; y: number; scale: number };
 export interface BackgroundPatternPreference {
   enabled: boolean;
@@ -160,8 +178,7 @@ const storedPreset =
   (resolveIsDark(storedMode) ? 'dark' : 'light');
 const storedFontPreset =
   (storage.getString('fontPreset') as FontPreset) || 'system';
-const storedCardStyle =
-  (storage.getString('cardStyle') as CardStyle) || 'solid';
+const storedCardStyle = readStoredCardStyle();
 const storedBackgroundType =
   (storage.getString('backgroundType') as BackgroundType) || 'color';
 const storedBackgroundColor = storage.getString('backgroundColor') || null;
@@ -437,6 +454,7 @@ export const useThemeStore = create<ThemeStore>((set, get) => ({
     storage.setString('themePreset', defaultPreset);
     storage.setString('fontPreset', defaultFont);
     storage.setString('cardStyle', defaultCard);
+    storage.setString('cardSurfaceStyle', defaultCard);
     storage.setString('backgroundType', 'color');
 
     set({
@@ -466,9 +484,7 @@ export const useThemeStore = create<ThemeStore>((set, get) => ({
       (resolveIsDark(storedMode) ? 'dark' : 'light');
     const storedFontPreset =
       (storage.getString('fontPreset') as FontPreset) || 'system';
-    const storedCardStyle =
-      ((storage.getString('cardSurfaceStyle') ||
-        storage.getString('cardStyle')) as CardStyle) || 'solid';
+    const storedCardStyle = readStoredCardStyle();
     const storedBackgroundType =
       (storage.getString('backgroundType') as BackgroundType) || 'color';
     const storedBackgroundColor = storage.getString('backgroundColor') || null;
@@ -552,11 +568,13 @@ export const useThemeStore = create<ThemeStore>((set, get) => ({
         storage.setString('fontPreset', appearance.fontPreset);
         hasUpdates = true;
       }
-      const resolvedCardStyle =
-        appearance.cardSurfaceStyle || appearance.cardStyle;
-      if (resolvedCardStyle !== undefined) {
+      const resolvedCardStyle = isCardStyle(appearance.cardSurfaceStyle)
+        ? appearance.cardSurfaceStyle
+        : appearance.cardStyle;
+      if (isCardStyle(resolvedCardStyle)) {
         updates.cardStyle = resolvedCardStyle;
         storage.setString('cardStyle', resolvedCardStyle);
+        storage.setString('cardSurfaceStyle', resolvedCardStyle);
         hasUpdates = true;
       }
       if (appearance.backgroundType !== undefined) {

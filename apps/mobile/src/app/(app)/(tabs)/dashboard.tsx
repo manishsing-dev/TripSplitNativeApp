@@ -34,6 +34,7 @@ import { haptics } from '../../../utils/haptics';
 import { safeFormatCurrency } from '../../../utils/formatters';
 
 import { GlobalBackground } from '../../../components/ui/GlobalBackground';
+import { SeasonalDashboardScene } from '../../../components/theming/SeasonalDashboardScene';
 import { GlassCard } from '../../../components/ui/GlassCard';
 import { Card } from '../../../components/ui/Card';
 import { AmountText } from '../../../components/ui/AmountText';
@@ -1056,6 +1057,7 @@ export default function DashboardScreen() {
 
           {/* ── TOP GREETING & PROFILE HUB ─────── */}
           <View style={mainStyles(theme).header}>
+            <SeasonalDashboardScene />
             <View>
               <Text
                 style={[

@@ -212,7 +212,11 @@ export function allowsSeasonalPassport(response: unknown): boolean {
   const prefs = record(data.preferences) ?? data;
   const appearance = record(prefs.appearance);
   if (!appearance) return false;
-  if (appearance.seasonalThemesEnabled === false) return false;
+  if (
+    appearance.seasonalThemesEnabled !== undefined &&
+    appearance.seasonalThemesEnabled !== true
+  )
+    return false;
   const type = appearance.backgroundType;
   return !(
     (type === 'color' && Boolean(appearance.backgroundColor)) ||

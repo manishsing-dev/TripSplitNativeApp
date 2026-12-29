@@ -18,6 +18,10 @@ jest.mock('../stores/region.store', () => {
   };
 });
 // The new inbox preview has its own rendered tests; isolate existing dashboard behavior here.
+// The optional decorative scene has its own scoped tests.
+jest.mock('../components/theming/SeasonalDashboardScene', () => ({
+  SeasonalDashboardScene: () => null,
+}));
 jest.mock('../components/dashboard/ActionCenterPreview', () => ({
   ActionCenterPreview: () => null,
 }));

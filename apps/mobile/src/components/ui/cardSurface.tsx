@@ -23,6 +23,11 @@ export interface ResolvedCardSurface {
   sheenColors: readonly [string, string, string] | null;
 }
 
+function tintedSurface(color: string, alpha: number, fallback: string): string {
+  const hex = /^#[0-9a-f]{6}$/i.test(color) ? color.slice(1) : fallback;
+  return `rgba(${parseInt(hex.slice(0, 2), 16)}, ${parseInt(hex.slice(2, 4), 16)}, ${parseInt(hex.slice(4, 6), 16)}, ${alpha})`;
+}
+
 function clamp01(value: number): number {
   if (!Number.isFinite(value)) return 0.5;
   return Math.min(1, Math.max(0, value));
@@ -59,7 +64,11 @@ export function resolveCardSurfaceStyle({
       return {
         effectiveStyle,
         surfaceStyle: {
-          backgroundColor: `rgba(17, 24, 39, ${alpha})`,
+          backgroundColor: tintedSurface(
+            theme.colors.surfaceElevated,
+            alpha,
+            '111827',
+          ),
           borderTopWidth: 1.5,
           borderLeftWidth: 1.2,
           borderRightWidth: 1,
@@ -83,7 +92,11 @@ export function resolveCardSurfaceStyle({
     return {
       effectiveStyle,
       surfaceStyle: {
-        backgroundColor: `rgba(255, 255, 255, ${alpha})`,
+        backgroundColor: tintedSurface(
+          theme.colors.surfaceElevated,
+          alpha,
+          'ffffff',
+        ),
         borderTopWidth: 1.5,
         borderLeftWidth: 1.2,
         borderRightWidth: 1,
@@ -106,13 +119,9 @@ export function resolveCardSurfaceStyle({
     return {
       effectiveStyle,
       surfaceStyle: {
-        backgroundColor: theme.isDark
-          ? isElevated
-            ? 'rgba(255, 255, 255, 0.08)'
-            : 'rgba(255, 255, 255, 0.05)'
-          : isElevated
-            ? theme.colors.surfaceElevated
-            : theme.colors.surfaceMuted,
+        backgroundColor: isElevated
+          ? theme.colors.surfaceElevated
+          : theme.colors.surfaceMuted,
         borderWidth: 1,
         borderColor: theme.isDark
           ? 'rgba(255, 255, 255, 0.07)'
@@ -127,9 +136,9 @@ export function resolveCardSurfaceStyle({
     return {
       effectiveStyle,
       surfaceStyle: {
-        backgroundColor: theme.isDark
-          ? 'rgba(255, 255, 255, 0.02)'
-          : 'rgba(255, 255, 255, 0.45)',
+        // Outlined means a stronger border, not an increasingly transparent
+        // background behind data. Web uses the opaque raised surface too.
+        backgroundColor: theme.colors.surface,
         borderWidth: 1.5,
         borderColor: theme.colors.borderStrong || theme.colors.border,
         ...(theme.isDark ? elevation.dark.none : elevation.light.none),

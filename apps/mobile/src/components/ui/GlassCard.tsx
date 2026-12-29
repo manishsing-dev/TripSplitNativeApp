@@ -68,7 +68,8 @@ export function GlassCard({
     shellMode,
     isElevated,
     forceSolid: solid,
-    forceSoft: softMode || variant === 'soft',
+    // Variant expresses hierarchy; only an explicit override changes material.
+    forceSoft: softMode,
   });
 
   const cardStyle: ViewStyle = {

@@ -99,6 +99,9 @@ it('matches only an eligible dashboard Christmas preset, including nullable serv
   expect(
     seasonalPassportEdition({ success: false, data: config().data }, now),
   ).toBe('explorer');
+  expect(
+    allowsSeasonalPassport(prefs({ seasonalThemesEnabled: 'false' })),
+  ).toBe(false);
   expect(allowsSeasonalPassport(prefs({ seasonalThemesEnabled: false }))).toBe(
     false,
   );

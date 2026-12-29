@@ -98,6 +98,32 @@ describe('Card & GlassCard Appearance Surface Material', () => {
     expect(res.getByText('Soft Card')).toBeTruthy();
   });
 
+  it('honors solid for ordinary soft variants and keeps outlined material opaque', () => {
+    const solid = render(
+      <ThemeProvider mode="light" cardStyle="solid" backgroundBlur={50}>
+        <GlassCard testID="soft-variant" variant="soft">
+          <Text>Soft hierarchy</Text>
+        </GlassCard>
+      </ThemeProvider>,
+    );
+    expect(
+      StyleSheet.flatten(solid.getByTestId('soft-variant').props.style)
+        .backgroundColor,
+    ).not.toMatch(/^rgba\(/);
+    const outlined = render(
+      <ThemeProvider mode="dark" cardStyle="outlined" backgroundBlur={50}>
+        <GlassCard testID="outlined">
+          <Text>Outlined material</Text>
+        </GlassCard>
+      </ThemeProvider>,
+    );
+    const flat = StyleSheet.flatten(
+      outlined.getByTestId('outlined').props.style,
+    );
+    expect(flat.backgroundColor).not.toMatch(/^rgba\(/);
+    expect(flat.borderWidth).toBe(1.5);
+  });
+
   it('keeps BusinessThemeScope cards solid even when Traveler cardStyle is glass', () => {
     const { getByTestId } = render(
       <ThemeProvider mode="dark" cardStyle="glass" backgroundBlur={25}>
