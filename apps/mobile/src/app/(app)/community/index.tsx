@@ -4,7 +4,6 @@ import {
   FlatList,
   Pressable,
   RefreshControl,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -14,6 +13,10 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import { useTheme } from '../../../providers/ThemeProvider';
 import { GlobalBackground } from '../../../components/ui/GlobalBackground';
+import {
+  CompactFilterToolbar,
+  CompactFilterGroup,
+} from '../../../components/ui/CompactFilterToolbar';
 import AppIcon from '../../../components/common/AppIcon';
 import { BlueprintCard } from '../../../components/community/BlueprintCard';
 import { useCommunityBlueprints } from '../../../hooks/useCommunity';
@@ -127,74 +130,50 @@ export default function CommunityBlueprintsFeedScreen() {
         </View>
 
         {/* Destination Search Bar */}
-        <View
-          style={[
-            styles.searchBox,
-            {
-              backgroundColor: colors.surfaceMuted,
-              borderColor: colors.border,
-            },
-          ]}
+        <CompactFilterToolbar
+          search={
+            <View
+              style={[
+                styles.searchBox,
+                {
+                  backgroundColor: colors.surfaceMuted,
+                  borderColor: colors.border,
+                },
+              ]}
+            >
+              <AppIcon name="search" size={16} color={colors.textTertiary} />
+              <TextInput
+                value={searchText}
+                onChangeText={setSearchText}
+                placeholder="Search destination (Goa, Manali, Bali...)"
+                placeholderTextColor={colors.textTertiary}
+                style={[styles.searchInput, { color: colors.textPrimary }]}
+              />
+              {searchText.length > 0 ? (
+                <Pressable onPress={() => setSearchText('')}>
+                  <AppIcon name="x" size={16} color={colors.textTertiary} />
+                </Pressable>
+              ) : null}
+            </View>
+          }
+          activeCount={Number(activeFilter !== 'all')}
+          onReset={() => setActiveFilter('all')}
+          title="Blueprint filters"
         >
-          <AppIcon name="search" size={16} color={colors.textTertiary} />
-          <TextInput
-            value={searchText}
-            onChangeText={setSearchText}
-            placeholder="Search destination (Goa, Manali, Bali...)"
-            placeholderTextColor={colors.textTertiary}
-            style={[styles.searchInput, { color: colors.textPrimary }]}
+          <CompactFilterGroup
+            label="Trip type and budget"
+            options={FEED_FILTERS.map(f => ({
+              id: f.key,
+              label: f.label,
+              icon: f.icon,
+            }))}
+            value={activeFilter}
+            onChange={key => {
+              haptics.selection();
+              setActiveFilter(key);
+            }}
           />
-          {searchText.length > 0 ? (
-            <Pressable onPress={() => setSearchText('')}>
-              <AppIcon name="x" size={16} color={colors.textTertiary} />
-            </Pressable>
-          ) : null}
-        </View>
-
-        {/* Horizontal Filter Pills */}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.filterPillsRow}
-        >
-          {FEED_FILTERS.map(pill => {
-            const active = activeFilter === pill.key;
-            return (
-              <Pressable
-                key={pill.key}
-                onPress={() => {
-                  haptics.selection();
-                  setActiveFilter(pill.key);
-                }}
-                style={[
-                  styles.filterPill,
-                  {
-                    backgroundColor: active
-                      ? colors.primary
-                      : colors.surfaceMuted,
-                    borderColor: active ? colors.primary : colors.border,
-                  },
-                ]}
-              >
-                <AppIcon
-                  name={pill.icon as any}
-                  size={13}
-                  color={active ? colors.accentOn : colors.textSecondary}
-                />
-                <Text
-                  style={[
-                    styles.filterPillText,
-                    {
-                      color: active ? colors.accentOn : colors.textSecondary,
-                    },
-                  ]}
-                >
-                  {pill.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
+        </CompactFilterToolbar>
       </View>
 
       {isLoading && blueprints.length === 0 ? (

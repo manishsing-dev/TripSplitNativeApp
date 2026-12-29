@@ -20,7 +20,10 @@ import { Button } from '../../../components/ui/Button';
 import { Card } from '../../../components/ui/Card';
 import { ErrorBoundary } from '../../../components/ui/ErrorBoundary';
 import { GlobalBackground } from '../../../components/ui/GlobalBackground';
-import { TripTabs } from '../../../components/ui/TripTabs';
+import {
+  CompactFilterToolbar,
+  CompactFilterGroup,
+} from '../../../components/ui/CompactFilterToolbar';
 import { Typography } from '../../../components/ui/Typography';
 import {
   TripsTableView,
@@ -255,35 +258,6 @@ function PremiumTripCard({
           </View>
         </View>
       </Card>
-    </View>
-  );
-}
-
-// ============================================================
-// FILTER CHIPS
-// ============================================================
-function FilterChips({
-  activeFilter,
-  setFilter,
-}: {
-  activeFilter: string;
-  setFilter: (f: string) => void;
-}) {
-  const tabs = useMemo(
-    () => FILTERS.map(f => ({ id: f.id, label: f.label })),
-    [],
-  );
-
-  return (
-    <View style={{ paddingBottom: 4 }}>
-      <TripTabs
-        tabs={tabs}
-        activeTab={activeFilter}
-        onChange={setFilter}
-        variant="segmented"
-        size="sm"
-        scrollable
-      />
     </View>
   );
 }
@@ -693,8 +667,19 @@ export function TripsListScreen() {
         </View>
       </View>
 
-      <SearchBar query={searchQuery} setQuery={setSearchQuery} />
-      <FilterChips activeFilter={activeFilter} setFilter={setActiveFilter} />
+      <CompactFilterToolbar
+        search={<SearchBar query={searchQuery} setQuery={setSearchQuery} />}
+        activeCount={Number(activeFilter !== 'all')}
+        onReset={() => setActiveFilter('all')}
+        title="Trip filters"
+      >
+        <CompactFilterGroup
+          label="Status"
+          options={FILTERS}
+          value={activeFilter}
+          onChange={setActiveFilter}
+        />
+      </CompactFilterToolbar>
     </View>
   );
 
@@ -723,17 +708,17 @@ export function TripsListScreen() {
             isLoading
               ? ([1, 2, 3, 4] as unknown as TripCardUI[])
               : showErrorState
-                ? []
-                : isTableMode
-                  ? ([{ id: '__table__' }] as unknown as TripCardUI[])
-                  : filteredTrips
+              ? []
+              : isTableMode
+              ? ([{ id: '__table__' }] as unknown as TripCardUI[])
+              : filteredTrips
           }
           keyExtractor={(item, index) =>
             isLoading
               ? `skeleton-${index}`
               : isTableMode
-                ? 'trips-table-row'
-                : `${(item as TripCardUI).id || 'trip'}-${index}`
+              ? 'trips-table-row'
+              : `${(item as TripCardUI).id || 'trip'}-${index}`
           }
           ListEmptyComponent={
             isLoading ? null : showErrorState ? (

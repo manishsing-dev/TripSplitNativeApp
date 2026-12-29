@@ -21,9 +21,12 @@ import {
   EmptyState,
   RetryErrorState,
   SearchBar,
-  SegmentedTabs,
   Skeleton,
 } from '../../../components/ui';
+import {
+  CompactFilterToolbar,
+  CompactFilterGroup,
+} from '../../../components/ui/CompactFilterToolbar';
 import { useDebouncedValue } from '../../../hooks/useDebouncedValue';
 import { VendorListingCard } from '../vendor/components/VendorListingCard';
 import AppIcon from '../../../components/common/AppIcon';
@@ -134,23 +137,46 @@ export default function BusinessListTabScreen() {
         <View
           style={[styles.filterBar, { borderBottomColor: theme.colors.border }]}
         >
-          <View style={styles.searchWrap}>
-            <SearchBar
-              value={searchQuery}
-              onChangeText={setSearchQuery}
-              placeholder="Search businesses by name or city..."
-              onClear={() => setSearchQuery('')}
+          <CompactFilterToolbar
+            search={
+              <SearchBar
+                value={searchQuery}
+                onChangeText={setSearchQuery}
+                placeholder="Search businesses by name or city..."
+                onClear={() => setSearchQuery('')}
+              />
+            }
+            activeCount={Number(filter !== 'ALL')}
+            onReset={() => setFilter('ALL')}
+            title="Business filters"
+          >
+            <CompactFilterGroup<FilterTabKey>
+              label="Verification status"
+              value={filter}
+              onChange={setFilter}
+              options={[
+                {
+                  id: 'ALL',
+                  label:
+                    counts.all === undefined ? 'All' : `All (${counts.all})`,
+                },
+                {
+                  id: 'VERIFIED',
+                  label:
+                    counts.verified === undefined
+                      ? 'Verified'
+                      : `Verified (${counts.verified})`,
+                },
+                {
+                  id: 'REVIEW',
+                  label:
+                    counts.review === undefined
+                      ? 'Not verified'
+                      : `Not verified (${counts.review})`,
+                },
+              ]}
             />
-          </View>
-          <SegmentedTabs<FilterTabKey>
-            activeKey={filter}
-            onChange={setFilter}
-            tabs={[
-              { key: 'ALL', label: 'All', count: counts.all },
-              { key: 'VERIFIED', label: 'Verified', count: counts.verified },
-              { key: 'REVIEW', label: 'Not verified', count: counts.review },
-            ]}
-          />
+          </CompactFilterToolbar>
         </View>
       )}
 

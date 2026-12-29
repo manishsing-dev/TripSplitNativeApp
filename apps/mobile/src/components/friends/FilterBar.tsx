@@ -1,7 +1,10 @@
 // components/friends/FilterBar.tsx
 import React, { useMemo } from 'react';
 import { View } from 'react-native';
-import { TripTabs, TripTabItem } from '../ui/TripTabs';
+import {
+  CompactFilterToolbar,
+  CompactFilterGroup,
+} from '../ui/CompactFilterToolbar';
 
 export type FilterOption =
   | 'All'
@@ -16,6 +19,7 @@ export type FilterOption =
   | 'Online';
 
 interface FilterBarProps {
+  search?: React.ReactNode;
   filters: FilterOption[];
   activeFilter: FilterOption;
   onSelectFilter: (filter: FilterOption) => void;
@@ -35,11 +39,12 @@ const FILTER_ICONS: Record<FilterOption, string> = {
 };
 
 export function FilterBar({
+  search,
   filters,
   activeFilter,
   onSelectFilter,
 }: FilterBarProps) {
-  const tabs: TripTabItem<FilterOption>[] = useMemo(
+  const tabs = useMemo(
     () =>
       filters.map(filter => ({
         id: filter,
@@ -51,14 +56,19 @@ export function FilterBar({
 
   return (
     <View style={{ marginVertical: 4 }}>
-      <TripTabs<FilterOption>
-        tabs={tabs}
-        activeTab={activeFilter}
-        onChange={onSelectFilter}
-        variant="segmented"
-        size="sm"
-        scrollable
-      />
+      <CompactFilterToolbar
+        search={search}
+        title="Friend filters"
+        activeCount={Number(activeFilter !== 'All')}
+        onReset={() => onSelectFilter('All')}
+      >
+        <CompactFilterGroup
+          label="Status"
+          options={tabs}
+          value={activeFilter}
+          onChange={onSelectFilter}
+        />
+      </CompactFilterToolbar>
     </View>
   );
 }

@@ -86,6 +86,15 @@ jest.mock('../components/ui/GlobalBackground', () => ({
 jest.mock('../components/ui/Card', () => ({
   Card: ({ children }: any) => children,
 }));
+jest.mock('../components/ui/BottomSheet', () => ({
+  BottomSheet: ({ visible, children, footer }: any) =>
+    visible ? (
+      <>
+        {children}
+        {footer}
+      </>
+    ) : null,
+}));
 jest.mock('../components/ui/Badge', () => ({ Badge: () => null }));
 jest.mock('../components/ui/TripTabs', () => ({ TripTabs: () => null }));
 jest.mock('../components/ui/EmptyState', () => ({ EmptyState: () => null }));

@@ -39,17 +39,30 @@ import {
 import { GlobalBackground } from '../../../components/ui/GlobalBackground';
 import { EmptyState } from '../../../components/ui/EmptyState';
 import AppIcon from '../../../components/common/AppIcon';
-import { CustomDatePickerModal } from '../../../components/common/CustomDatePickerModal';
+import { DatePickerCalendar } from '../../../components/common/CustomDatePickerModal';
 import { GlassCard } from '../../../components/ui/GlassCard';
-import { TripTabs } from '../../../components/ui/TripTabs';
+import {
+  CompactFilterToolbar,
+  CompactFilterGroup,
+} from '../../../components/ui/CompactFilterToolbar';
 import { TransactionCard } from '../../../components/ui/TransactionCard';
 import type { Theme } from '../../../theme';
 
 // ─── Types ───────────────────────────────────────────────────
 type TransactionType =
-  'all' | 'regular' | 'trip_expense' | 'income' | 'lent' | 'borrowed';
+  | 'all'
+  | 'regular'
+  | 'trip_expense'
+  | 'income'
+  | 'lent'
+  | 'borrowed';
 type DateFilterPreset =
-  'all' | 'today' | 'this_week' | 'this_month' | 'this_year' | 'custom';
+  | 'all'
+  | 'today'
+  | 'this_week'
+  | 'this_month'
+  | 'this_year'
+  | 'custom';
 
 interface Transaction {
   localCurrency?: string;
@@ -597,12 +610,19 @@ export default function TransactionsScreen() {
     datePreset !== 'all' ||
     searchQuery.trim().length > 0;
 
-  const resetFilters = () => {
+  const activeFilterCount =
+    Number(filterType !== 'all') + Number(datePreset !== 'all');
+
+  const resetStructuredFilters = () => {
     haptics.light();
     setFilterType('all');
     setDatePreset('all');
     setCustomStartDate('');
     setCustomEndDate('');
+    setShowDatePicker(null);
+  };
+  const resetFilters = () => {
+    resetStructuredFilters();
     setSearchQuery('');
   };
 
@@ -626,7 +646,7 @@ export default function TransactionsScreen() {
       ? 16
       : Math.max(
           insets.top,
-          Platform.OS === 'android' ? (StatusBar.currentHeight ?? 38) : 24,
+          Platform.OS === 'android' ? StatusBar.currentHeight ?? 38 : 24,
         ) + 10;
 
   const count = transactions.length;
@@ -674,7 +694,9 @@ export default function TransactionsScreen() {
               <Text
                 style={[styles.headerSub, { color: theme.colors.textTertiary }]}
               >
-                {`${count} ${count === 1 ? 'record' : 'records'}, ${rangeLabel}`}
+                {`${count} ${
+                  count === 1 ? 'record' : 'records'
+                }, ${rangeLabel}`}
               </Text>
             </View>
           </View>
@@ -758,100 +780,109 @@ export default function TransactionsScreen() {
             intensity={theme.isDark ? 15 : 10}
             padding="none"
           >
-            <SearchField value={searchQuery} onChangeText={setSearchQuery} />
-
-            <TripTabs<TransactionType>
-              tabs={TYPE_TABS}
-              activeTab={filterType}
-              onChange={setFilterType}
-              variant="segmented"
-              size="sm"
-              scrollable
-            />
-
-            <View style={styles.periodRow}>
-              <View style={{ flex: 1 }}>
-                <TripTabs<DateFilterPreset>
-                  tabs={DATE_TABS}
-                  activeTab={datePreset}
-                  onChange={id => {
-                    setDatePreset(id);
-                    if (id !== 'custom') {
-                      setCustomStartDate('');
-                      setCustomEndDate('');
-                    }
-                  }}
-                  variant="underline"
-                  size="sm"
-                  scrollable
+            <CompactFilterToolbar
+              search={
+                <SearchField
+                  value={searchQuery}
+                  onChangeText={setSearchQuery}
                 />
-              </View>
-              {hasActiveFilters && (
-                <Pressable
-                  onPress={resetFilters}
-                  hitSlop={8}
-                  accessibilityRole="button"
-                  accessibilityLabel="Clear all filters"
-                >
-                  <Text
-                    style={[styles.clearText, { color: theme.colors.accent }]}
-                  >
-                    Clear
-                  </Text>
-                </Pressable>
-              )}
-            </View>
-
-            {datePreset === 'custom' && (
-              <View style={styles.customRangeRow}>
-                {(['start', 'end'] as const).map((which, i) => {
-                  const value =
-                    which === 'start' ? customStartDate : customEndDate;
-                  return (
-                    <React.Fragment key={which}>
-                      {i === 1 && (
-                        <AppIcon
-                          name="arrow-right"
-                          size={12}
-                          color={theme.colors.textTertiary}
-                        />
-                      )}
-                      <Pressable
-                        onPress={() => setShowDatePicker(which)}
-                        style={[
-                          styles.dateRangeBtn,
-                          {
-                            backgroundColor: theme.colors.background,
-                            borderColor: hairlineFor(theme),
-                          },
-                        ]}
-                        accessibilityRole="button"
-                        accessibilityLabel={`${which === 'start' ? 'Start' : 'End'} date`}
-                      >
-                        <AppIcon
-                          name="calendar"
-                          size={13}
-                          color={theme.colors.accent}
-                        />
-                        <Text
+              }
+              activeCount={activeFilterCount}
+              onReset={resetStructuredFilters}
+              onClose={() => setShowDatePicker(null)}
+              title="Transaction filters"
+            >
+              <CompactFilterGroup
+                label="Type"
+                options={TYPE_TABS}
+                value={filterType}
+                onChange={setFilterType}
+              />
+              <CompactFilterGroup
+                label="Period"
+                options={DATE_TABS}
+                value={datePreset}
+                onChange={id => {
+                  setDatePreset(id);
+                  setShowDatePicker(null);
+                  if (id !== 'custom') {
+                    setCustomStartDate('');
+                    setCustomEndDate('');
+                  }
+                }}
+              />
+              {datePreset === 'custom' && (
+                <View style={styles.customRangeRow}>
+                  {(['start', 'end'] as const).map((which, i) => {
+                    const value =
+                      which === 'start' ? customStartDate : customEndDate;
+                    return (
+                      <React.Fragment key={which}>
+                        {i === 1 && (
+                          <AppIcon
+                            name="arrow-right"
+                            size={12}
+                            color={theme.colors.textTertiary}
+                          />
+                        )}
+                        <Pressable
+                          onPress={() => setShowDatePicker(which)}
                           style={[
-                            styles.dateRangeBtnText,
+                            styles.dateRangeBtn,
                             {
-                              color: value
-                                ? theme.colors.textPrimary
-                                : theme.colors.textTertiary,
+                              backgroundColor: theme.colors.background,
+                              borderColor: hairlineFor(theme),
                             },
                           ]}
+                          accessibilityRole="button"
+                          accessibilityLabel={`${
+                            which === 'start' ? 'Start' : 'End'
+                          } date`}
                         >
-                          {value ||
-                            (which === 'start' ? 'Start date' : 'End date')}
-                        </Text>
-                      </Pressable>
-                    </React.Fragment>
-                  );
-                })}
-              </View>
-            )}
+                          <AppIcon
+                            name="calendar"
+                            size={13}
+                            color={theme.colors.accent}
+                          />
+                          <Text
+                            style={[
+                              styles.dateRangeBtnText,
+                              {
+                                color: value
+                                  ? theme.colors.textPrimary
+                                  : theme.colors.textTertiary,
+                              },
+                            ]}
+                          >
+                            {value ||
+                              (which === 'start' ? 'Start date' : 'End date')}
+                          </Text>
+                        </Pressable>
+                      </React.Fragment>
+                    );
+                  })}
+                </View>
+              )}
+              {showDatePicker && datePreset === 'custom' && (
+                <DatePickerCalendar
+                  key={showDatePicker}
+                  currentDate={(() => {
+                    const value =
+                      showDatePicker === 'start'
+                        ? customStartDate
+                        : customEndDate;
+                    return value ? parseISO(value) : undefined;
+                  })()}
+                  onSelectDate={date => {
+                    const formatted = format(date, 'yyyy-MM-dd');
+                    if (showDatePicker === 'start')
+                      setCustomStartDate(formatted);
+                    else setCustomEndDate(formatted);
+                    setShowDatePicker(null);
+                  }}
+                />
+              )}
+            </CompactFilterToolbar>
           </GlassCard>
 
           {/* Feed */}
@@ -939,7 +970,9 @@ export default function TransactionsScreen() {
                             onPress={() => {
                               haptics.light();
                               router.push(
-                                `/finance/transaction/${tx._id || tx.id}` as any,
+                                `/finance/transaction/${
+                                  tx._id || tx.id
+                                }` as any,
                               );
                             }}
                           />
@@ -982,20 +1015,6 @@ export default function TransactionsScreen() {
           </View>
         </View>
       </ScrollView>
-
-      <CustomDatePickerModal
-        visible={!!showDatePicker}
-        onClose={() => setShowDatePicker(null)}
-        onSelectDate={date => {
-          if (!date) return setShowDatePicker(null);
-          // Local date, not toISOString(): UTC conversion shifts the day back in IST.
-          const formatted = format(new Date(date), 'yyyy-MM-dd');
-          if (showDatePicker === 'start') setCustomStartDate(formatted);
-          else if (showDatePicker === 'end') setCustomEndDate(formatted);
-          setShowDatePicker(null);
-        }}
-        currentDate={new Date()}
-      />
     </View>
   );
 }
@@ -1072,8 +1091,6 @@ function createStyles(theme: Theme) {
       borderColor: hairline,
       gap: 12,
     },
-    periodRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-    clearText: { fontSize: 13, fontWeight: '700' },
     customRangeRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
     dateRangeBtn: {
       flex: 1,
@@ -1167,7 +1184,7 @@ function createTileStyles(theme: Theme) {
 // import { EmptyState } from '../../../components/ui/EmptyState';
 // import AppIcon from '../../../components/common/AppIcon';
 // import GlobalLoader from '../../../components/common/GlobalLoader';
-// import { CustomDatePickerModal } from '../../../components/common/CustomDatePickerModal';
+// import { DatePickerCalendar } from '../../../components/common/CustomDatePickerModal';
 // import { GlassCard } from '../../../components/ui/GlassCard';
 // import type { Theme } from '../../../theme';
 // import { TransactionCard } from '../../../components/ui/TransactionCard';

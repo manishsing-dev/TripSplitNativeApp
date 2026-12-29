@@ -894,12 +894,14 @@ export function FriendSidebar({
       {/* Friends-tab controls */}
       {activeTab === 0 && (
         <View style={styles.filterSection}>
-          <SearchField
-            value={friendQuery}
-            onChangeText={setFriendQuery}
-            placeholder="Filter by name or email"
-          />
           <FilterBar
+            search={
+              <SearchField
+                value={friendQuery}
+                onChangeText={setFriendQuery}
+                placeholder="Filter by name or email"
+              />
+            }
             filters={['All', 'Favorites', 'Recent', 'Most Active', 'Online']}
             activeFilter={activeFilter}
             onSelectFilter={setActiveFilter}

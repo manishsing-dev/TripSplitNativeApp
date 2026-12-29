@@ -18,6 +18,10 @@ import { useTheme } from '../../../providers/ThemeProvider';
 import { Card } from '../../../components/ui/Card';
 import { GlassCard } from '../../../components/ui/GlassCard';
 import {
+  CompactFilterToolbar,
+  CompactFilterGroup,
+} from '../../../components/ui/CompactFilterToolbar';
+import {
   useTransactions,
   useInfiniteTransactions,
 } from '../../../hooks/useFinance';
@@ -114,29 +118,46 @@ export default function FinanceTimelineScreen() {
 
         {/* Search Bar */}
         <GlassCard style={[styles.searchCard, { marginHorizontal: 20 }]}>
-          <View style={styles.searchContainer}>
-            <AppIcon
-              name="search"
-              size={18}
-              color={theme.colors.textTertiary}
-            />
-            <TextInput
-              style={[styles.searchInput, { color: theme.colors.textPrimary }]}
-              placeholder="Search transactions..."
-              placeholderTextColor={theme.colors.textTertiary}
-              value={searchQuery}
-              onChangeText={setSearchQuery}
-            />
-            {searchQuery.length > 0 && (
-              <TouchableOpacity onPress={() => setSearchQuery('')}>
+          <CompactFilterToolbar
+            search={
+              <View style={styles.searchContainer}>
                 <AppIcon
-                  name="x-circle"
-                  size={16}
+                  name="search"
+                  size={18}
                   color={theme.colors.textTertiary}
                 />
-              </TouchableOpacity>
-            )}
-          </View>
+                <TextInput
+                  style={[
+                    styles.searchInput,
+                    { color: theme.colors.textPrimary },
+                  ]}
+                  placeholder="Search transactions..."
+                  placeholderTextColor={theme.colors.textTertiary}
+                  value={searchQuery}
+                  onChangeText={setSearchQuery}
+                />
+                {searchQuery.length > 0 && (
+                  <TouchableOpacity onPress={() => setSearchQuery('')}>
+                    <AppIcon
+                      name="x-circle"
+                      size={16}
+                      color={theme.colors.textTertiary}
+                    />
+                  </TouchableOpacity>
+                )}
+              </View>
+            }
+            activeCount={Number(activeFilter !== 'all')}
+            onReset={() => setActiveFilter('all')}
+            title="Transaction filters"
+          >
+            <CompactFilterGroup
+              label="Type"
+              options={FILTERS.map(f => ({ id: f.key, label: f.label }))}
+              value={activeFilter}
+              onChange={setActiveFilter}
+            />
+          </CompactFilterToolbar>
         </GlassCard>
 
         {/* Full filtered server summary; no nominal sum from partial list. */}
@@ -193,36 +214,6 @@ export default function FinanceTimelineScreen() {
               </Card>
             </View>
           ))}
-
-        {/* Filter Tabs */}
-        <View style={styles.filterContainer}>
-          {FILTERS.map(filter => (
-            <TouchableOpacity
-              key={filter.key}
-              style={[
-                styles.filterBtn,
-                activeFilter === filter.key && {
-                  backgroundColor: theme.colors.primary,
-                },
-              ]}
-              onPress={() => setActiveFilter(filter.key)}
-            >
-              <Text
-                style={[
-                  styles.filterText,
-                  {
-                    color:
-                      activeFilter === filter.key
-                        ? '#FFF'
-                        : theme.colors.textSecondary,
-                  },
-                ]}
-              >
-                {filter.label}
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </View>
 
         {/* Transactions List */}
         <ScrollView

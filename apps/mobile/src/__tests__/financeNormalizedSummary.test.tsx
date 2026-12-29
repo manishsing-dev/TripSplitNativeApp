@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent } from '@testing-library/react-native';
+import { render, screen, fireEvent, act } from '@testing-library/react-native';
 import TransactionsScreen, {
   SummaryStrip,
 } from '../app/(app)/finance/transactions';
@@ -86,6 +86,15 @@ jest.mock('../components/ui/GlassCard', () => ({
 }));
 jest.mock('../components/ui/TransactionCard', () => ({
   TransactionCard: () => null,
+}));
+jest.mock('../components/ui/BottomSheet', () => ({
+  BottomSheet: ({ visible, children, footer }: any) =>
+    visible ? (
+      <>
+        {children}
+        {footer}
+      </>
+    ) : null,
 }));
 jest.mock('../components/ui/TripTabs', () => ({
   TripTabs: ({ tabs, onChange }: any) => {
@@ -257,7 +266,9 @@ it('filtered transaction UI uses full backend summary even when one visible row 
     pagination: { page: 1, hasMore: true, total: 100 },
   };
   render(<TransactionsScreen />);
-  fireEvent.press(screen.getByText('Trips'));
+  expect(screen.queryByText('Trips')).toBeNull();
+  fireEvent.press(screen.getByLabelText('Filters'));
+  fireEvent.press(screen.getByLabelText('Trips'));
   expect(mockUseInfinite).toHaveBeenLastCalledWith(
     expect.objectContaining({ type: 'trip_expense' }),
   );
@@ -278,4 +289,52 @@ it('timeline uses the same grouped full-filtered summary and explicit unavailabl
   r.rerender(<FinanceTimelineScreen />);
   expect(screen.getByText('Transaction totals unavailable.')).toBeTruthy();
   expect(screen.queryByText(/JPY\s*1,500/)).toBeNull();
+});
+
+it('compact filters preserve search and apply dates, count, and reset independently', () => {
+  jest.useFakeTimers();
+  mockPage = { transactions: [], summary: combined };
+  mockError = false;
+  try {
+    render(<TransactionsScreen />);
+    const input = screen.getByLabelText('Search transactions');
+    fireEvent.changeText(input, 'rail');
+    act(() => jest.advanceTimersByTime(400));
+    expect(mockUseInfinite).toHaveBeenLastCalledWith(
+      expect.objectContaining({ search: 'rail' }),
+    );
+    const before = mockUseInfinite.mock.calls.at(-1)?.[0];
+    fireEvent.press(screen.getByLabelText('Filters'));
+    expect(mockUseInfinite.mock.calls.at(-1)?.[0]).toEqual(before);
+    fireEvent.press(screen.getByLabelText('Lent'));
+    fireEvent.press(screen.getByLabelText('Today'));
+    expect(screen.getByLabelText('Filters, 2 active')).toBeTruthy();
+    expect(mockUseInfinite).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        search: 'rail',
+        type: 'lent',
+        startDate: expect.any(String),
+        endDate: expect.any(String),
+      }),
+    );
+    fireEvent.press(screen.getByLabelText('Done filtering'));
+    expect(screen.queryByLabelText('Today')).toBeNull();
+    fireEvent.press(screen.getByLabelText('Filters, 2 active'));
+    expect(
+      screen.getByLabelText('Today').props.accessibilityState.checked,
+    ).toBe(true);
+    fireEvent.press(screen.getByLabelText('Reset filters'));
+    expect(mockUseInfinite).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        search: 'rail',
+        type: undefined,
+        startDate: undefined,
+        endDate: undefined,
+      }),
+    );
+    expect(screen.getByLabelText('Filters')).toBeTruthy();
+    expect(input.props.value).toBe('rail');
+  } finally {
+    jest.useRealTimers();
+  }
 });

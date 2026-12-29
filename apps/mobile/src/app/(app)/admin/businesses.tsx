@@ -33,6 +33,10 @@ import { localAdminApi } from '../../../services/api/local/admin.api';
 import { useTheme } from '../../../providers/ThemeProvider';
 import { Typography } from '../../../components/ui/Typography';
 import { Input } from '../../../components/ui/Input';
+import {
+  CompactFilterToolbar,
+  CompactFilterGroup,
+} from '../../../components/ui/CompactFilterToolbar';
 import { Button } from '../../../components/ui/Button';
 import { GlobalBackground } from '../../../components/ui/GlobalBackground';
 import AppIcon from '../../../components/common/AppIcon';
@@ -737,125 +741,70 @@ function ScopedAdminPortal({
         {/* Search & Sub-Filter Toolbar */}
         {activeTab !== 'MEDIA' && (
           <View style={styles.filterToolbar}>
-            <Input
-              placeholder={
-                activeTab === 'VERIFY'
-                  ? 'Search business, city, category, or owner...'
-                  : 'Search merchant name, email, or phone...'
+            <CompactFilterToolbar
+              key={activeTab}
+              search={
+                <Input
+                  placeholder={
+                    activeTab === 'VERIFY'
+                      ? 'Search business, city, category, or owner...'
+                      : 'Search merchant name, email, or phone...'
+                  }
+                  value={searchQuery}
+                  onChangeText={setSearchQuery}
+                />
               }
-              value={searchQuery}
-              onChangeText={setSearchQuery}
-            />
-
-            {activeTab === 'VERIFY' ? (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.subFilterRow}
-              >
-                {(
-                  [
-                    { key: 'ALL', label: `All (${businesses.length})` },
+              activeCount={Number(
+                activeTab === 'VERIFY'
+                  ? bizFilter !== 'ALL'
+                  : vendorFilter !== 'ALL',
+              )}
+              onReset={() =>
+                activeTab === 'VERIFY'
+                  ? setBizFilter('ALL')
+                  : setVendorFilter('ALL')
+              }
+              title={
+                activeTab === 'VERIFY' ? 'Business filters' : 'Merchant filters'
+              }
+            >
+              {activeTab === 'VERIFY' ? (
+                <CompactFilterGroup<BusinessStatusFilter>
+                  label="Verification status"
+                  value={bizFilter}
+                  onChange={setBizFilter}
+                  options={[
+                    { id: 'ALL', label: `All (${businesses.length})` },
+                    { id: 'PENDING', label: `Pending (${metrics.pendingBiz})` },
                     {
-                      key: 'PENDING',
-                      label: `Pending (${metrics.pendingBiz})`,
-                    },
-                    {
-                      key: 'VERIFIED',
+                      id: 'VERIFIED',
                       label: `Verified (${metrics.verifiedBiz})`,
                     },
                     {
-                      key: 'REJECTED',
+                      id: 'REJECTED',
                       label: `Rejected (${metrics.rejectedBiz})`,
                     },
-                  ] as const
-                ).map(pill => {
-                  const active = bizFilter === pill.key;
-                  return (
-                    <TouchableOpacity
-                      key={pill.key}
-                      onPress={() => setBizFilter(pill.key)}
-                      style={[
-                        styles.subFilterChip,
-                        {
-                          backgroundColor: active
-                            ? `${theme.colors.primary}18`
-                            : theme.colors.surface,
-                          borderColor: active
-                            ? theme.colors.primary
-                            : theme.colors.borderLight,
-                        },
-                      ]}
-                    >
-                      <Typography
-                        variant="caption"
-                        weight={active ? 'bold' : 'medium'}
-                        style={{
-                          color: active
-                            ? theme.colors.primary
-                            : theme.colors.textSecondary,
-                          fontSize: 11,
-                        }}
-                      >
-                        {pill.label}
-                      </Typography>
-                    </TouchableOpacity>
-                  );
-                })}
-              </ScrollView>
-            ) : (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.subFilterRow}
-              >
-                {(
-                  [
-                    { key: 'ALL', label: `All (${vendors.length})` },
+                  ]}
+                />
+              ) : (
+                <CompactFilterGroup<VendorStatusFilter>
+                  label="Merchant status"
+                  value={vendorFilter}
+                  onChange={setVendorFilter}
+                  options={[
+                    { id: 'ALL', label: `All (${vendors.length})` },
                     {
-                      key: 'ACTIVE',
+                      id: 'ACTIVE',
                       label: `Active (${metrics.activeVendors})`,
                     },
                     {
-                      key: 'SUSPENDED',
+                      id: 'SUSPENDED',
                       label: `Suspended (${metrics.suspendedVendors})`,
                     },
-                  ] as const
-                ).map(pill => {
-                  const active = vendorFilter === pill.key;
-                  return (
-                    <TouchableOpacity
-                      key={pill.key}
-                      onPress={() => setVendorFilter(pill.key)}
-                      style={[
-                        styles.subFilterChip,
-                        {
-                          backgroundColor: active
-                            ? `${theme.colors.primary}18`
-                            : theme.colors.surface,
-                          borderColor: active
-                            ? theme.colors.primary
-                            : theme.colors.borderLight,
-                        },
-                      ]}
-                    >
-                      <Typography
-                        variant="caption"
-                        weight={active ? 'bold' : 'medium'}
-                        style={{
-                          color: active
-                            ? theme.colors.primary
-                            : theme.colors.textSecondary,
-                          fontSize: 11,
-                        }}
-                      >
-                        {pill.label}
-                      </Typography>
-                    </TouchableOpacity>
-                  );
-                })}
-              </ScrollView>
-            )}
+                  ]}
+                />
+              )}
+            </CompactFilterToolbar>
           </View>
         )}
 

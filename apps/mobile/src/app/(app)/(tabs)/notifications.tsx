@@ -52,7 +52,10 @@ import { showConfirmDialog } from '../../../utils/dialog';
 // UI Components
 import { GlobalBackground } from '../../../components/ui/GlobalBackground';
 import { EmptyState } from '../../../components/ui/EmptyState';
-import { TripTabs } from '../../../components/ui/TripTabs';
+import {
+  CompactFilterToolbar,
+  CompactFilterGroup,
+} from '../../../components/ui/CompactFilterToolbar';
 import { typeScale } from '@tripsplit/design-system';
 import AppIcon from '../../../components/common/AppIcon';
 import GlobalLoader from '../../../components/common/GlobalLoader';
@@ -1042,21 +1045,28 @@ export default function NotificationsScreen() {
 
         {/* Filter Pill Row */}
         <View style={styles.filterRowWrapper}>
-          <TripTabs<FilterType>
-            tabs={filterOptions.map(f => ({
-              id: f.key,
-              label: f.label,
-              badge: f.count && f.count > 0 ? f.count : undefined,
-            }))}
-            activeTab={activeFilter}
-            onChange={filter => {
-              setActiveFilter(filter);
+          <CompactFilterToolbar
+            title="Notification filters"
+            activeCount={Number(activeFilter !== 'ALL')}
+            onReset={() => {
+              setActiveFilter('ALL');
               setPage(1);
             }}
-            variant="segmented"
-            size="sm"
-            scrollable
-          />
+          >
+            <CompactFilterGroup
+              label="Notification type"
+              options={filterOptions.map(f => ({
+                id: f.key,
+                label:
+                  f.count && f.count > 0 ? `${f.label} (${f.count})` : f.label,
+              }))}
+              value={activeFilter}
+              onChange={filter => {
+                setActiveFilter(filter);
+                setPage(1);
+              }}
+            />
+          </CompactFilterToolbar>
         </View>
       </View>
 

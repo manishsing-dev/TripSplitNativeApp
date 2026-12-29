@@ -46,7 +46,10 @@ import AppIcon from '../../components/common/AppIcon';
 import GlobalLoader from '../../components/common/GlobalLoader';
 import { GlobalBackground } from '../../components/ui/GlobalBackground';
 import { Card } from '../../components/ui/Card';
-import { TripTabs } from '../../components/ui/TripTabs';
+import {
+  CompactFilterToolbar,
+  CompactFilterGroup,
+} from '../../components/ui/CompactFilterToolbar';
 
 import {
   ReminderAPIModel,
@@ -636,50 +639,55 @@ export default function RemindersScreen() {
 
             {/* ── SEARCH & FILTER TOOLBAR ── */}
             <View style={styles.toolbarContainer}>
-              <View
-                style={[
-                  styles.searchBox,
-                  { backgroundColor: theme.colors.surface },
-                ]}
-              >
-                <AppIcon
-                  name="search"
-                  size={16}
-                  color={theme.colors.textTertiary}
-                />
-                <TextInput
-                  style={[
-                    styles.searchInput,
-                    { color: theme.colors.textPrimary },
-                  ]}
-                  placeholder="Search by trip, member name, description..."
-                  placeholderTextColor={theme.colors.textTertiary}
-                  value={searchQuery}
-                  onChangeText={setSearchQuery}
-                />
-                {searchQuery.length > 0 && (
-                  <Pressable onPress={() => setSearchQuery('')} hitSlop={6}>
+              <CompactFilterToolbar
+                search={
+                  <View
+                    style={[
+                      styles.searchBox,
+                      { backgroundColor: theme.colors.surface },
+                    ]}
+                  >
                     <AppIcon
-                      name="x"
-                      size={14}
+                      name="search"
+                      size={16}
                       color={theme.colors.textTertiary}
                     />
-                  </Pressable>
-                )}
-              </View>
-
-              <TripTabs
-                tabs={FILTER_PILLS.map(p => ({
-                  id: p.key,
-                  label: p.label,
-                  icon: p.icon,
-                }))}
-                activeTab={activeFilter}
-                onChange={setActiveFilter}
-                variant="segmented"
-                size="sm"
-                scrollable
-              />
+                    <TextInput
+                      style={[
+                        styles.searchInput,
+                        { color: theme.colors.textPrimary },
+                      ]}
+                      placeholder="Search by trip, member name, description..."
+                      placeholderTextColor={theme.colors.textTertiary}
+                      value={searchQuery}
+                      onChangeText={setSearchQuery}
+                    />
+                    {searchQuery.length > 0 && (
+                      <Pressable onPress={() => setSearchQuery('')} hitSlop={6}>
+                        <AppIcon
+                          name="x"
+                          size={14}
+                          color={theme.colors.textTertiary}
+                        />
+                      </Pressable>
+                    )}
+                  </View>
+                }
+                activeCount={Number(activeFilter !== 'All')}
+                onReset={() => setActiveFilter('All')}
+                title="Reminder filters"
+              >
+                <CompactFilterGroup
+                  label="Status and type"
+                  options={FILTER_PILLS.map(p => ({
+                    id: p.key,
+                    label: p.label,
+                    icon: p.icon,
+                  }))}
+                  value={activeFilter}
+                  onChange={setActiveFilter}
+                />
+              </CompactFilterToolbar>
             </View>
 
             {/* ── TIMELINE SECTIONS & BALANCED GRID ── */}
@@ -698,10 +706,10 @@ export default function RemindersScreen() {
                               section.title === 'Overdue'
                                 ? theme.colors.negative
                                 : section.title === 'Today'
-                                  ? theme.colors.accent
-                                  : section.title === 'Completed'
-                                    ? theme.colors.positive
-                                    : theme.colors.textTertiary,
+                                ? theme.colors.accent
+                                : section.title === 'Completed'
+                                ? theme.colors.positive
+                                : theme.colors.textTertiary,
                           },
                         ]}
                       />

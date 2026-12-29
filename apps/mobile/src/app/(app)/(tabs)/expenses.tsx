@@ -26,7 +26,10 @@ import Animated, { FadeInDown } from 'react-native-reanimated';
 import { GlobalBackground } from '../../../components/ui/GlobalBackground';
 import { BottomSheet } from '../../../components/ui/BottomSheet';
 import { EmptyState } from '../../../components/ui/EmptyState';
-import { TabBar } from '../../../components/ui/TabBar';
+import {
+  CompactFilterToolbar,
+  CompactFilterGroup,
+} from '../../../components/ui/CompactFilterToolbar';
 import { GlassCard } from '../../../components/ui/GlassCard';
 import { Card } from '../../../components/ui/Card';
 import { AmountText } from '../../../components/ui/AmountText';
@@ -41,7 +44,7 @@ import { haptics } from '../../../utils/haptics';
 import { showConfirmDialog } from '../../../utils/dialog';
 import AppIcon from '../../../components/common/AppIcon';
 import GlobalLoader from '../../../components/common/GlobalLoader';
-import { CustomDatePickerModal } from '../../../components/common/CustomDatePickerModal';
+import { DatePickerCalendar } from '../../../components/common/CustomDatePickerModal';
 import { ExpenseDetailsModal } from '../../../components/trips/Expenses/ExpenseDetailsModal';
 import { ExpenseCard } from '../../../components/ui/ExpenseCard';
 import { SponsoredExpenseRow } from '../../../components/ads/SponsoredExpenseRow';
@@ -263,9 +266,10 @@ function ExpensesToolbar({
   setSearchQuery,
   isFocused,
   setIsFocused,
-  dateFilterLabel,
   datePreset,
-  onOpenDateModal,
+  dateControls,
+  onResetFilters,
+  onCloseFilters,
   filterType,
   setFilterType,
   totalSpent,
@@ -278,9 +282,10 @@ function ExpensesToolbar({
   setSearchQuery: (v: string) => void;
   isFocused: boolean;
   setIsFocused: (v: boolean) => void;
-  dateFilterLabel: string;
   datePreset: DateFilterPreset;
-  onOpenDateModal: () => void;
+  dateControls: React.ReactNode;
+  onResetFilters: () => void;
+  onCloseFilters: () => void;
   filterType: string;
   setFilterType: (v: string) => void;
   totalSpent: number;
@@ -312,109 +317,74 @@ function ExpensesToolbar({
               : 'All trip expenses settled'}
           </Text>
         </View>
-
-        <Pressable
-          onPress={() => {
-            haptics.light();
-            onOpenDateModal();
-          }}
-          style={({ pressed }) => [
-            toolbarStyles(theme).dateBtn,
-            {
-              backgroundColor: theme.isDark
-                ? theme.colors.surfaceElevated
-                : theme.colors.surfaceMuted,
-              borderColor:
-                datePreset !== 'all'
-                  ? theme.colors.accent
-                  : theme.colors.border,
-            },
-            pressed && { opacity: 0.78 },
-          ]}
-        >
-          <AppIcon
-            name="calendar"
-            size={15}
-            color={
-              datePreset !== 'all'
-                ? theme.colors.accent
-                : theme.colors.textSecondary
-            }
-          />
-          <Text
-            style={[
-              toolbarStyles(theme).dateBtnText,
-              {
-                color:
-                  datePreset !== 'all'
-                    ? theme.colors.accent
-                    : theme.colors.textPrimary,
-              },
-            ]}
-          >
-            {dateFilterLabel}
-          </Text>
-        </Pressable>
       </View>
 
       {/* Full-width Search Input */}
-      <View
-        style={[
-          toolbarStyles(theme).searchBox,
-          {
-            backgroundColor: theme.isDark
-              ? theme.colors.surfaceElevated
-              : theme.colors.surfaceMuted,
-            borderColor: isFocused ? theme.colors.accent : theme.colors.border,
-            borderWidth: isFocused ? 1.5 : 1,
-          },
-        ]}
-      >
-        <AppIcon
-          name="search"
-          size={17}
-          color={isFocused ? theme.colors.accent : theme.colors.textTertiary}
-        />
-        <TextInput
-          style={[
-            toolbarStyles(theme).searchInput,
-            { color: theme.colors.textPrimary },
-          ]}
-          placeholder="Search expenses, trips…"
-          placeholderTextColor={theme.colors.textTertiary}
-          keyboardAppearance={theme.isDark ? 'dark' : 'light'}
-          selectionColor={theme.colors.accent}
-          value={searchQuery}
-          onChangeText={setSearchQuery}
-          onFocus={() => setIsFocused(true)}
-          onBlur={() => setIsFocused(false)}
-        />
-        {searchQuery.length > 0 && (
-          <Pressable
-            onPress={() => {
-              haptics.light();
-              setSearchQuery('');
-            }}
-            hitSlop={8}
+      <CompactFilterToolbar
+        search={
+          <View
+            style={[
+              toolbarStyles(theme).searchBox,
+              {
+                backgroundColor: theme.isDark
+                  ? theme.colors.surfaceElevated
+                  : theme.colors.surfaceMuted,
+                borderColor: isFocused
+                  ? theme.colors.accent
+                  : theme.colors.border,
+                borderWidth: isFocused ? 1.5 : 1,
+              },
+            ]}
           >
-            <AppIcon name="x" size={16} color={theme.colors.textTertiary} />
-          </Pressable>
-        )}
-      </View>
-
-      {/* Filter Segment Tabs */}
-      <View style={{ paddingVertical: 2 }}>
-        <TabBar
-          tabs={FILTER_OPTIONS.map(opt => ({
-            key: opt.value,
-            label: opt.label,
-          }))}
-          activeKey={filterType}
-          onTabChange={setFilterType}
-          variant="segmented"
-          scrollable={true}
+            <AppIcon
+              name="search"
+              size={17}
+              color={
+                isFocused ? theme.colors.accent : theme.colors.textTertiary
+              }
+            />
+            <TextInput
+              style={[
+                toolbarStyles(theme).searchInput,
+                { color: theme.colors.textPrimary },
+              ]}
+              placeholder="Search expenses, trips…"
+              placeholderTextColor={theme.colors.textTertiary}
+              keyboardAppearance={theme.isDark ? 'dark' : 'light'}
+              selectionColor={theme.colors.accent}
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              onFocus={() => setIsFocused(true)}
+              onBlur={() => setIsFocused(false)}
+            />
+            {searchQuery.length > 0 && (
+              <Pressable
+                onPress={() => {
+                  haptics.light();
+                  setSearchQuery('');
+                }}
+                hitSlop={8}
+              >
+                <AppIcon name="x" size={16} color={theme.colors.textTertiary} />
+              </Pressable>
+            )}
+          </View>
+        }
+        activeCount={
+          Number(filterType !== 'all') + Number(datePreset !== 'all')
+        }
+        title="Split expense filters"
+        onReset={onResetFilters}
+        onClose={onCloseFilters}
+      >
+        <CompactFilterGroup
+          label="Type"
+          options={FILTER_OPTIONS.map(f => ({ id: f.value, label: f.label }))}
+          value={filterType}
+          onChange={setFilterType}
         />
-      </View>
+        {dateControls}
+      </CompactFilterToolbar>
 
       {/* 3-Column Summary Strip */}
       {showStats && (
@@ -585,7 +555,7 @@ export default function MyExpensesDashboard() {
   const [datePreset, setDatePreset] = useState<DateFilterPreset>('all');
   const [customStartDate, setCustomStartDate] = useState<Date | null>(null);
   const [customEndDate, setCustomEndDate] = useState<Date | null>(null);
-  const [isDateModalVisible, setIsDateModalVisible] = useState(false);
+  const [editingCustomRange, setEditingCustomRange] = useState(false);
   const [pickerType, setPickerType] = useState<'start' | 'end' | null>(null);
   const [tempStartDate, setTempStartDate] = useState<Date | null>(null);
   const [tempEndDate, setTempEndDate] = useState<Date | null>(null);
@@ -596,22 +566,6 @@ export default function MyExpensesDashboard() {
     () => getPresetRange(datePreset, customStartDate, customEndDate),
     [datePreset, customStartDate, customEndDate],
   );
-
-  const dateFilterLabel = useMemo(() => {
-    if (datePreset === 'custom') {
-      if (customStartDate && customEndDate)
-        return `${format(customStartDate, 'MMM d')} – ${format(customEndDate, 'MMM d')}`;
-      return 'Custom Range';
-    }
-    return DATE_PRESETS.find(p => p.key === datePreset)?.label ?? 'All Time';
-  }, [datePreset, customStartDate, customEndDate]);
-
-  useEffect(() => {
-    if (isDateModalVisible) {
-      setTempStartDate(customStartDate);
-      setTempEndDate(customEndDate);
-    }
-  }, [isDateModalVisible]);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearchQuery(searchQuery), 400);
@@ -741,11 +695,11 @@ export default function MyExpensesDashboard() {
   );
 
   const applyCustomRange = useCallback(() => {
-    if (tempStartDate && tempEndDate) {
+    if (tempStartDate && tempEndDate && tempStartDate <= tempEndDate) {
       setCustomStartDate(tempStartDate);
       setCustomEndDate(tempEndDate);
       setDatePreset('custom');
-      setIsDateModalVisible(false);
+      setEditingCustomRange(false);
       haptics.success();
     }
   }, [tempStartDate, tempEndDate]);
@@ -804,15 +758,140 @@ export default function MyExpensesDashboard() {
     return groupExpenses(filteredExpenses, groupBy);
   }, [filteredExpenses, groupBy, groupExpenses]);
 
+  const resetDateEditor = () => {
+    setEditingCustomRange(false);
+    setPickerType(null);
+    setTempStartDate(null);
+    setTempEndDate(null);
+  };
+
+  const resetFilters = () => {
+    setFilterType('all');
+    setDatePreset('all');
+    setCustomStartDate(null);
+    setCustomEndDate(null);
+    resetDateEditor();
+  };
+  const editDatePreset = (preset: DateFilterPreset) => {
+    if (preset === 'custom') {
+      setTempStartDate(customStartDate ?? new Date());
+      setTempEndDate(customEndDate ?? new Date());
+      setEditingCustomRange(true);
+    } else {
+      setDatePreset(preset);
+      setCustomStartDate(null);
+      setCustomEndDate(null);
+      resetDateEditor();
+    }
+  };
+  const invalidCustomRange =
+    !tempStartDate || !tempEndDate || tempStartDate > tempEndDate;
+  const dateControls = (
+    <>
+      <CompactFilterGroup
+        label="Period"
+        options={DATE_PRESETS.map(p => ({
+          id: p.key,
+          label: p.label,
+          icon: p.icon,
+        }))}
+        value={editingCustomRange ? 'custom' : datePreset}
+        onChange={editDatePreset}
+      />
+      {datePreset === 'custom' &&
+        !editingCustomRange &&
+        customStartDate &&
+        customEndDate && (
+          <Text style={{ color: theme.colors.textSecondary }}>
+            {format(customStartDate, 'MMM d, yyyy')} –{' '}
+            {format(customEndDate, 'MMM d, yyyy')}
+          </Text>
+        )}
+      {editingCustomRange && (
+        <View style={{ gap: 10 }}>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            {(['start', 'end'] as const).map(which => {
+              const date = which === 'start' ? tempStartDate : tempEndDate;
+              return (
+                <Pressable
+                  key={which}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    which === 'start' ? 'Start date' : 'End date'
+                  }
+                  onPress={() => setPickerType(which)}
+                  style={[
+                    modalStyles(theme).dateCard,
+                    { flex: 1, backgroundColor: theme.colors.background },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      modalStyles(theme).dateCardLabel,
+                      { color: theme.colors.textSecondary },
+                    ]}
+                  >
+                    {which === 'start' ? 'Start date' : 'End date'}
+                  </Text>
+                  <Text
+                    style={[
+                      modalStyles(theme).dateValueText,
+                      { color: theme.colors.textPrimary },
+                    ]}
+                  >
+                    {date ? format(date, 'MMM d, yyyy') : 'Select date'}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          {pickerType && (
+            <DatePickerCalendar
+              key={pickerType}
+              currentDate={pickerType === 'start' ? tempStartDate : tempEndDate}
+              onSelectDate={handleDateSelect}
+            />
+          )}
+          {invalidCustomRange && (
+            <Text
+              accessibilityRole="alert"
+              style={{ color: theme.colors.danger }}
+            >
+              The end date must be on or after the start date.
+            </Text>
+          )}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ disabled: invalidCustomRange }}
+            disabled={invalidCustomRange}
+            onPress={applyCustomRange}
+            style={[
+              modalStyles(theme).applyBtn,
+              {
+                backgroundColor: theme.colors.accent,
+                opacity: invalidCustomRange ? 0.5 : 1,
+              },
+            ]}
+          >
+            <Text style={{ color: theme.colors.accentOn, fontWeight: '700' }}>
+              Apply Custom Range
+            </Text>
+          </Pressable>
+        </View>
+      )}
+    </>
+  );
+
   const toolbarProps = {
     theme,
     searchQuery,
     setSearchQuery,
     isFocused,
     setIsFocused,
-    dateFilterLabel,
     datePreset,
-    onOpenDateModal: () => setIsDateModalVisible(true),
+    dateControls,
+    onResetFilters: resetFilters,
+    onCloseFilters: resetDateEditor,
     filterType,
     setFilterType,
     totalSpent,
@@ -832,23 +911,19 @@ export default function MyExpensesDashboard() {
     refetch,
   };
 
-  if (isLoading) {
-    return (
-      <GlobalBackground>
-        <View style={mainStyles(theme).loadingWrap}>
-          <ActivityIndicator size="large" color={theme.colors.primary} />
-          <Text
-            style={[
-              mainStyles(theme).loadingText,
-              { color: theme.colors.textSecondary },
-            ]}
-          >
-            Loading your expenses…
-          </Text>
-        </View>
-      </GlobalBackground>
-    );
-  }
+  const loadingExpenses = (
+    <View style={mainStyles(theme).loadingWrap} accessibilityRole="progressbar">
+      <ActivityIndicator size="large" color={theme.colors.primary} />
+      <Text
+        style={[
+          mainStyles(theme).loadingText,
+          { color: theme.colors.textSecondary },
+        ]}
+      >
+        Loading your expenses…
+      </Text>
+    </View>
+  );
 
   return (
     <View style={mainStyles(theme).container}>
@@ -866,11 +941,15 @@ export default function MyExpensesDashboard() {
           <View style={mainStyles(theme).desktopList}>
             <View style={mainStyles(theme).desktopListInner}>
               <ExpensesToolbar {...toolbarProps} />
-              <ExpensesList
-                {...listProps}
-                selectedId={selectedExpense?._id}
-                onSelect={handleExpensePress}
-              />
+              {isLoading ? (
+                loadingExpenses
+              ) : (
+                <ExpensesList
+                  {...listProps}
+                  selectedId={selectedExpense?._id}
+                  onSelect={handleExpensePress}
+                />
+              )}
             </View>
           </View>
           <ExpenseDetailsModal
@@ -889,12 +968,16 @@ export default function MyExpensesDashboard() {
           ]}
         >
           <ExpensesToolbar {...toolbarProps} />
-          <ExpensesList
-            {...listProps}
-            selectedId={null}
-            onSelect={handleExpensePress}
-            extraBottomPadding={Math.max(insets.bottom, 20) + 110}
-          />
+          {isLoading ? (
+            loadingExpenses
+          ) : (
+            <ExpensesList
+              {...listProps}
+              selectedId={null}
+              onSelect={handleExpensePress}
+              extraBottomPadding={Math.max(insets.bottom, 20) + 110}
+            />
+          )}
           <ExpenseDetailsModal
             expense={selectedExpense}
             onClose={() => setSelectedExpense(null)}
@@ -1123,306 +1206,6 @@ export default function MyExpensesDashboard() {
           )}
         </ScrollView>
       </BottomSheet>
-
-      {/* Date Filter BottomSheet */}
-      <BottomSheet
-        visible={isDateModalVisible}
-        onClose={() => {
-          setIsDateModalVisible(false);
-          setPickerType(null);
-        }}
-        title="Filter by Date"
-        subtitle="Choose timeframe or specify a custom range"
-        snapPoints={['72%', '92%']}
-        scrollable={false}
-        testID="expense-date-filter-sheet"
-      >
-        <ScrollView
-          style={modalStyles(theme).scroll}
-          showsVerticalScrollIndicator={false}
-          contentContainerStyle={modalStyles(theme).scrollContent}
-        >
-          <Text
-            style={[
-              modalStyles(theme).sectionLabel,
-              { color: theme.colors.textTertiary },
-            ]}
-          >
-            QUICK TIMEFRAMES
-          </Text>
-
-          {/* 2-Column Bento Preset Grid */}
-          <View style={modalStyles(theme).presetsGrid}>
-            {DATE_PRESETS.map(preset => {
-              const isActive = datePreset === preset.key;
-              const isCustom = preset.key === 'custom';
-
-              return (
-                <Pressable
-                  key={preset.key}
-                  style={({ pressed }) => [
-                    modalStyles(theme).presetCard,
-                    isCustom && modalStyles(theme).presetCardFull,
-                    {
-                      backgroundColor: isActive
-                        ? `${theme.colors.primary}12`
-                        : theme.colors.background,
-                      borderColor: isActive
-                        ? theme.colors.primary
-                        : theme.isDark
-                          ? 'rgba(255,255,255,0.06)'
-                          : 'rgba(15,23,42,0.05)',
-                    },
-                    pressed && {
-                      opacity: 0.85,
-                      transform: [{ scale: 0.985 }],
-                    },
-                  ]}
-                  onPress={() => {
-                    haptics.light();
-                    if (isCustom) {
-                      setDatePreset('custom');
-                      if (!tempStartDate) setTempStartDate(new Date());
-                      if (!tempEndDate) setTempEndDate(new Date());
-                    } else {
-                      setDatePreset(preset.key);
-                      setCustomStartDate(null);
-                      setCustomEndDate(null);
-                      setTempStartDate(null);
-                      setTempEndDate(null);
-                      setIsDateModalVisible(false);
-                    }
-                  }}
-                >
-                  <View style={modalStyles(theme).presetLeft}>
-                    <View
-                      style={[
-                        modalStyles(theme).presetIconWrap,
-                        {
-                          backgroundColor: isActive
-                            ? theme.colors.primary
-                            : theme.isDark
-                              ? 'rgba(255,255,255,0.05)'
-                              : 'rgba(0,0,0,0.04)',
-                        },
-                      ]}
-                    >
-                      <AppIcon
-                        name={preset.icon}
-                        size={14}
-                        color={
-                          isActive ? '#FFFFFF' : theme.colors.textSecondary
-                        }
-                      />
-                    </View>
-                    <Text
-                      style={[
-                        modalStyles(theme).presetLabel,
-                        {
-                          color: isActive
-                            ? theme.colors.primary
-                            : theme.colors.textPrimary,
-                          fontWeight: isActive ? '800' : '600',
-                        },
-                      ]}
-                    >
-                      {preset.label}
-                    </Text>
-                  </View>
-
-                  {isActive && (
-                    <View
-                      style={[
-                        modalStyles(theme).activeRadioDot,
-                        { backgroundColor: theme.colors.primary },
-                      ]}
-                    >
-                      <AppIcon name="check" size={10} color="#FFFFFF" />
-                    </View>
-                  )}
-                </Pressable>
-              );
-            })}
-          </View>
-
-          {/* Custom Range Drawer */}
-          {datePreset === 'custom' && (
-            <View style={modalStyles(theme).customSection}>
-              <View style={modalStyles(theme).customHeader}>
-                <Text
-                  style={[
-                    modalStyles(theme).sectionLabel,
-                    { color: theme.colors.textTertiary, marginBottom: 0 },
-                  ]}
-                >
-                  SPECIFY DATE BOUNDARIES
-                </Text>
-                {tempStartDate && tempEndDate && (
-                  <View style={modalStyles(theme).durationBadge}>
-                    <Text style={modalStyles(theme).durationText}>
-                      {Math.max(
-                        1,
-                        Math.ceil(
-                          (tempEndDate.getTime() - tempStartDate.getTime()) /
-                            (1000 * 60 * 60 * 24),
-                        ) + 1,
-                      )}{' '}
-                      Days
-                    </Text>
-                  </View>
-                )}
-              </View>
-
-              {/* Start / End Date Selectors */}
-              <View style={modalStyles(theme).datePickerRow}>
-                <Pressable
-                  onPress={() => {
-                    haptics.light();
-                    setPickerType('start');
-                  }}
-                  style={{ flex: 1 }}
-                >
-                  <View
-                    style={[
-                      modalStyles(theme).dateCard,
-                      { backgroundColor: theme.colors.background },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        modalStyles(theme).dateCardLabel,
-                        { color: theme.colors.textTertiary },
-                      ]}
-                    >
-                      START DATE
-                    </Text>
-                    <View style={modalStyles(theme).dateValueRow}>
-                      <AppIcon
-                        name="calendar"
-                        size={13}
-                        color={theme.colors.primary}
-                      />
-                      <Text
-                        style={[
-                          modalStyles(theme).dateValueText,
-                          { color: theme.colors.textPrimary },
-                        ]}
-                      >
-                        {tempStartDate
-                          ? format(tempStartDate, 'MMM d, yyyy')
-                          : 'Set Start'}
-                      </Text>
-                    </View>
-                  </View>
-                </Pressable>
-
-                <View style={modalStyles(theme).dateArrowWrap}>
-                  <AppIcon
-                    name="arrow-right"
-                    size={14}
-                    color={theme.colors.textTertiary}
-                  />
-                </View>
-
-                <Pressable
-                  onPress={() => {
-                    haptics.light();
-                    setPickerType('end');
-                  }}
-                  style={{ flex: 1 }}
-                >
-                  <View
-                    style={[
-                      modalStyles(theme).dateCard,
-                      { backgroundColor: theme.colors.background },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        modalStyles(theme).dateCardLabel,
-                        { color: theme.colors.textTertiary },
-                      ]}
-                    >
-                      END DATE
-                    </Text>
-                    <View style={modalStyles(theme).dateValueRow}>
-                      <AppIcon
-                        name="calendar"
-                        size={13}
-                        color={theme.colors.primary}
-                      />
-                      <Text
-                        style={[
-                          modalStyles(theme).dateValueText,
-                          { color: theme.colors.textPrimary },
-                        ]}
-                      >
-                        {tempEndDate
-                          ? format(tempEndDate, 'MMM d, yyyy')
-                          : 'Set End'}
-                      </Text>
-                    </View>
-                  </View>
-                </Pressable>
-              </View>
-
-              {/* Action Buttons */}
-              <View style={modalStyles(theme).customActionRow}>
-                <Pressable
-                  onPress={() => {
-                    haptics.light();
-                    setDatePreset('all');
-                    setCustomStartDate(null);
-                    setCustomEndDate(null);
-                    setTempStartDate(null);
-                    setTempEndDate(null);
-                  }}
-                  style={[
-                    modalStyles(theme).resetBtn,
-                    { borderColor: theme.colors.borderLight },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      modalStyles(theme).resetBtnText,
-                      { color: theme.colors.textSecondary },
-                    ]}
-                  >
-                    Reset
-                  </Text>
-                </Pressable>
-
-                <Pressable
-                  onPress={applyCustomRange}
-                  disabled={!tempStartDate || !tempEndDate}
-                  style={[
-                    modalStyles(theme).applyBtn,
-                    {
-                      backgroundColor:
-                        !tempStartDate || !tempEndDate
-                          ? `${theme.colors.primary}40`
-                          : theme.colors.primary,
-                    },
-                  ]}
-                >
-                  <Text style={modalStyles(theme).applyBtnText}>
-                    Apply Custom Range
-                  </Text>
-                  <AppIcon name="check" size={14} color="#FFFFFF" />
-                </Pressable>
-              </View>
-            </View>
-          )}
-        </ScrollView>
-      </BottomSheet>
-
-      <CustomDatePickerModal
-        visible={pickerType !== null}
-        onClose={() => setPickerType(null)}
-        onSelectDate={handleDateSelect}
-        currentDate={pickerType === 'start' ? tempStartDate : tempEndDate}
-        title={pickerType === 'start' ? 'Select Start Date' : 'Select End Date'}
-      />
     </View>
   );
 }

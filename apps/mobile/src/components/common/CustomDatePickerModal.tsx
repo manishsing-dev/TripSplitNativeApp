@@ -1,6 +1,6 @@
 // components/common/CustomDatePickerModal.tsx
 import React, { useState, useEffect } from 'react';
-import { View, StyleSheet } from 'react-native';
+import { View, StyleSheet, Pressable } from 'react-native';
 import {
   format,
   addMonths,
@@ -19,7 +19,6 @@ import { haptics } from '../../utils/haptics';
 
 import { BottomSheet } from '../ui/BottomSheet';
 import { Typography } from '../ui/Typography';
-import { InteractiveWrapper } from '../ui/InteractiveWrapper';
 import AppIcon from './AppIcon';
 
 import type { Theme } from '../../theme';
@@ -39,6 +38,32 @@ export function CustomDatePickerModal({
   currentDate,
   title = 'Select a date',
 }: CustomDatePickerModalProps) {
+  return (
+    <BottomSheet
+      visible={visible}
+      onClose={onClose}
+      title={title}
+      snapPoints={['58%', '72%']}
+      scrollable={false}
+      testID="custom-date-picker-sheet"
+    >
+      <DatePickerCalendar
+        visible={visible}
+        currentDate={currentDate}
+        onSelectDate={onSelectDate}
+      />
+    </BottomSheet>
+  );
+}
+
+/** Calendar content is reusable inside an already-open sheet. */
+export function DatePickerCalendar({
+  visible = true,
+  currentDate,
+  onSelectDate,
+}: Pick<CustomDatePickerModalProps, 'currentDate' | 'onSelectDate'> & {
+  visible?: boolean;
+}) {
   const theme = useTheme();
   const [selectedDate, setSelectedDate] = useState(currentDate || new Date());
   const [activeMonth, setActiveMonth] = useState(
@@ -82,95 +107,97 @@ export function CustomDatePickerModal({
   }
 
   return (
-    <BottomSheet
-      visible={visible}
-      onClose={onClose}
-      title={title}
-      snapPoints={['58%', '72%']}
-      scrollable={false}
-      testID="custom-date-picker-sheet"
-    >
-      <View style={{ paddingBottom: 12 }}>
-        {/* Month Navigation */}
-        <View style={navStyles(theme).header}>
-          <InteractiveWrapper onPress={goToPreviousMonth}>
-            <View style={navStyles(theme).navBtn}>
-              <AppIcon
-                name="chevron-left"
-                size={20}
-                color={theme.colors.textPrimary}
-              />
-            </View>
-          </InteractiveWrapper>
-          <Typography variant="body" weight="bold" color="textPrimary">
-            {format(activeMonth, 'MMMM yyyy')}
-          </Typography>
-          <InteractiveWrapper onPress={goToNextMonth}>
-            <View style={navStyles(theme).navBtn}>
-              <AppIcon
-                name="chevron-right"
-                size={20}
-                color={theme.colors.textPrimary}
-              />
-            </View>
-          </InteractiveWrapper>
-        </View>
-
-        {/* Days of Week */}
-        <View style={navStyles(theme).daysOfWeekRow}>
-          {daysOfWeek.map(day => (
-            <Typography
-              key={day}
-              variant="caption"
-              weight="bold"
-              color="textSecondary"
-              align="center"
-              style={{ flex: 1, textTransform: 'uppercase' }}
-            >
-              {day}
-            </Typography>
-          ))}
-        </View>
-
-        {/* Calendar Grid */}
-        <View>
-          {weeks.map((week, i) => (
-            <View key={i} style={navStyles(theme).weekRow}>
-              {week.map(day => {
-                const isCurrentMonth = isSameMonth(day, activeMonth);
-                const isSelected = isSameDay(day, selectedDate);
-
-                return (
-                  <InteractiveWrapper
-                    key={day.toString()}
-                    onPress={() => handleDateSelect(day)}
-                    style={[
-                      navStyles(theme).dayCell,
-                      isSelected && navStyles(theme).dayCellSelected,
-                    ]}
-                  >
-                    <Typography
-                      variant="bodySm"
-                      weight="semibold"
-                      color={
-                        isSelected
-                          ? 'accentOn'
-                          : isCurrentMonth
-                            ? 'textPrimary'
-                            : 'textTertiary'
-                      }
-                      align="center"
-                    >
-                      {format(day, 'd')}
-                    </Typography>
-                  </InteractiveWrapper>
-                );
-              })}
-            </View>
-          ))}
-        </View>
+    <View style={{ paddingBottom: 12 }}>
+      {/* Month Navigation */}
+      <View style={navStyles(theme).header}>
+        <Pressable
+          onPress={goToPreviousMonth}
+          accessibilityRole="button"
+          accessibilityLabel="Previous month"
+        >
+          <View style={navStyles(theme).navBtn}>
+            <AppIcon
+              name="chevron-left"
+              size={20}
+              color={theme.colors.textPrimary}
+            />
+          </View>
+        </Pressable>
+        <Typography variant="body" weight="bold" color="textPrimary">
+          {format(activeMonth, 'MMMM yyyy')}
+        </Typography>
+        <Pressable
+          onPress={goToNextMonth}
+          accessibilityRole="button"
+          accessibilityLabel="Next month"
+        >
+          <View style={navStyles(theme).navBtn}>
+            <AppIcon
+              name="chevron-right"
+              size={20}
+              color={theme.colors.textPrimary}
+            />
+          </View>
+        </Pressable>
       </View>
-    </BottomSheet>
+
+      {/* Days of Week */}
+      <View style={navStyles(theme).daysOfWeekRow}>
+        {daysOfWeek.map(day => (
+          <Typography
+            key={day}
+            variant="caption"
+            weight="bold"
+            color="textSecondary"
+            align="center"
+            style={{ flex: 1, textTransform: 'uppercase' }}
+          >
+            {day}
+          </Typography>
+        ))}
+      </View>
+
+      {/* Calendar Grid */}
+      <View>
+        {weeks.map((week, i) => (
+          <View key={i} style={navStyles(theme).weekRow}>
+            {week.map(day => {
+              const isCurrentMonth = isSameMonth(day, activeMonth);
+              const isSelected = isSameDay(day, selectedDate);
+
+              return (
+                <Pressable
+                  key={day.toString()}
+                  onPress={() => handleDateSelect(day)}
+                  accessibilityRole="button"
+                  accessibilityLabel={format(day, 'EEEE, MMMM d, yyyy')}
+                  accessibilityState={{ selected: isSelected }}
+                  style={[
+                    navStyles(theme).dayCell,
+                    isSelected && navStyles(theme).dayCellSelected,
+                  ]}
+                >
+                  <Typography
+                    variant="bodySm"
+                    weight="semibold"
+                    color={
+                      isSelected
+                        ? 'accentOn'
+                        : isCurrentMonth
+                        ? 'textPrimary'
+                        : 'textTertiary'
+                    }
+                    align="center"
+                  >
+                    {format(day, 'd')}
+                  </Typography>
+                </Pressable>
+              );
+            })}
+          </View>
+        ))}
+      </View>
+    </View>
   );
 }
 
