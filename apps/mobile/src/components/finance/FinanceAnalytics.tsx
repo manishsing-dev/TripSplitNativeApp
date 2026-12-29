@@ -23,7 +23,10 @@ import { Typography } from '../ui/Typography';
 import { AmountDisplay } from '../ui/AmountDisplay';
 import { EmptyState } from '../ui/EmptyState';
 import { Container } from '../ui/Container';
-import { TabBar, TabItem } from '../ui/TabBar';
+import {
+  CompactFilterToolbar,
+  CompactFilterGroup,
+} from '../ui/CompactFilterToolbar';
 import AppIcon from '../common/AppIcon';
 import GlobalLoader from '../common/GlobalLoader';
 import { AdMobBanner } from '../ads/AdMobBanner';
@@ -90,28 +93,31 @@ function CategoryFilterTabBar({
 }) {
   const theme = useTheme();
 
-  if (categories.length === 0) return null;
+  if (categories.length === 0 && !selectedCategory) return null;
 
-  const tabs: TabItem[] = [
-    { key: 'all', label: 'All Categories' },
+  const options = [
+    { id: 'all', label: 'All Categories' },
     ...categories.map((cat: any) => ({
-      key: cat.category,
+      id: cat.category,
       label: cat.category.charAt(0).toUpperCase() + cat.category.slice(1),
     })),
   ];
-
   const activeKey = selectedCategory || 'all';
 
   return (
     <View style={{ marginBottom: theme.spacing[1] }}>
-      <TabBar
-        tabs={tabs}
-        activeKey={activeKey}
-        onTabChange={key => onSelect(key === 'all' ? undefined : key)}
-        variant="segmented"
-        scrollable
-        size="sm"
-      />
+      <CompactFilterToolbar
+        activeCount={activeKey === 'all' ? 0 : 1}
+        onReset={() => onSelect(undefined)}
+        title="Analytics filters"
+      >
+        <CompactFilterGroup
+          label="Category"
+          options={options}
+          value={activeKey}
+          onChange={key => onSelect(key === 'all' ? undefined : key)}
+        />
+      </CompactFilterToolbar>
     </View>
   );
 }

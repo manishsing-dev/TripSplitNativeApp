@@ -35,7 +35,10 @@ import { safeFormatCurrency } from '../../utils/formatters';
 import { APP_NAME } from '../../config/branding';
 
 import { Card } from '../ui/Card';
-import { SegmentedTabs } from '../ui/SegmentedTabs';
+import {
+  CompactFilterToolbar,
+  CompactFilterGroup,
+} from '../ui/CompactFilterToolbar';
 import { Typography } from '../ui/Typography';
 import { AmountDisplay } from '../ui/AmountDisplay';
 import { Badge } from '../ui/Badge';
@@ -77,12 +80,21 @@ function FilterTabBar({
   onChange: (key: string) => void;
 }) {
   return (
-    <SegmentedTabs
-      tabs={options}
-      activeKey={activeKey}
-      onChange={onChange}
-      size="sm"
-    />
+    <CompactFilterToolbar
+      activeCount={activeKey === 'all' ? 0 : 1}
+      onReset={() => onChange('all')}
+      title="Debt record filters"
+    >
+      <CompactFilterGroup
+        label="Record type or status"
+        options={options.map(option => ({
+          id: option.key,
+          label: option.label,
+        }))}
+        value={activeKey}
+        onChange={onChange}
+      />
+    </CompactFilterToolbar>
   );
 }
 
@@ -1029,7 +1041,7 @@ export function FinanceDebts() {
             )}
 
             {/* Transactions */}
-            {rawTransactions.length > 0 && (
+            {(rawTransactions.length > 0 || selectedStatus !== 'all') && (
               <View style={{ gap: theme.spacing[3] }}>
                 <Typography
                   variant="h3"
@@ -1044,6 +1056,15 @@ export function FinanceDebts() {
                   activeKey={selectedStatus}
                   onChange={setSelectedStatus}
                 />
+                {transactions.length === 0 && (
+                  <EmptyState
+                    icon="filter"
+                    title="No matching debt records"
+                    description="Change or reset the record filter to see other records."
+                    actionLabel="Clear record filter"
+                    onAction={() => setSelectedStatus('all')}
+                  />
+                )}
                 <View style={{ gap: theme.spacing[3] }}>
                   {transactions.map((debt: any) => (
                     <TransactionCard

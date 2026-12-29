@@ -5,8 +5,11 @@ import {
   TouchableOpacity,
   Text,
   Platform,
-  ScrollView,
 } from 'react-native';
+import {
+  CompactFilterToolbar,
+  CompactFilterGroup,
+} from '../../../../../components/ui/CompactFilterToolbar';
 import { useTheme } from '../../../../../providers/ThemeProvider';
 import AppIcon from '../../../../../components/common/AppIcon';
 import { Badge } from '../../../../../components/ui/Badge';
@@ -120,64 +123,41 @@ export function OffersTab({
         </TouchableOpacity>
       </View>
 
-      {/* Filter Tabs Strip */}
       {safeOffers.length > 0 && (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.filterStrip}
+        <CompactFilterToolbar
+          activeCount={filter === 'ALL' ? 0 : 1}
+          onReset={() => setFilter('ALL')}
+          title="Offer filters"
         >
-          {(
-            [
-              { key: 'ALL', label: 'All' },
-              { key: 'ACTIVE', label: 'Active' },
-              { key: 'SCHEDULED', label: 'Scheduled' },
-              { key: 'PAUSED', label: 'Paused' },
-              { key: 'EXPIRED', label: 'Expired' },
-              { key: 'UNKNOWN', label: 'Needs review' },
-            ] as const
-          )
-            .filter(tab => tab.key !== 'UNKNOWN' || counts.UNKNOWN > 0)
-            .map(tab => {
-              const isSelected = filter === tab.key;
-              return (
-                <TouchableOpacity
-                  key={tab.key}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: isSelected }}
-                  activeOpacity={0.8}
-                  onPress={() => {
-                    haptics.selection();
-                    setFilter(tab.key);
-                  }}
-                  style={[
-                    styles.filterTab,
-                    {
-                      backgroundColor: isSelected
-                        ? theme.colors.primary
-                        : theme.colors.surface,
-                      borderColor: isSelected
-                        ? theme.colors.primary
-                        : theme.colors.borderLight,
-                    },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.filterTabText,
-                      {
-                        color: isSelected
-                          ? theme.colors.textInverse
-                          : theme.colors.textPrimary,
-                      },
-                    ]}
-                  >
-                    {tab.label} ({counts[tab.key]})
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-        </ScrollView>
+          <CompactFilterGroup<OfferStatusFilter>
+            label="Offer status"
+            value={filter}
+            options={(
+              [
+                { id: 'ALL', label: 'All' },
+                { id: 'ACTIVE', label: 'Active' },
+                { id: 'SCHEDULED', label: 'Scheduled' },
+                { id: 'PAUSED', label: 'Paused' },
+                { id: 'EXPIRED', label: 'Expired' },
+                { id: 'UNKNOWN', label: 'Needs review' },
+              ] as const
+            )
+              .filter(
+                option =>
+                  option.id !== 'UNKNOWN' ||
+                  counts.UNKNOWN > 0 ||
+                  filter === 'UNKNOWN',
+              )
+              .map(option => ({
+                id: option.id,
+                label: `${option.label} (${counts[option.id]})`,
+              }))}
+            onChange={value => {
+              haptics.selection();
+              setFilter(value);
+            }}
+          />
+        </CompactFilterToolbar>
       )}
 
       {/* Offers Feed */}
@@ -352,22 +332,6 @@ const styles = StyleSheet.create({
     borderRadius: 9,
   },
   addBtnText: {
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  filterStrip: {
-    flexDirection: 'row',
-    gap: 8,
-    paddingVertical: 2,
-    marginBottom: 4,
-  },
-  filterTab: {
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 16,
-    borderWidth: 1,
-  },
-  filterTabText: {
     fontSize: 12,
     fontWeight: '700',
   },

@@ -6,6 +6,10 @@ import {
   Text,
   Platform,
 } from 'react-native';
+import {
+  CompactFilterToolbar,
+  CompactFilterGroup,
+} from '../../../../../components/ui/CompactFilterToolbar';
 import { useTheme } from '../../../../../providers/ThemeProvider';
 import AppIcon from '../../../../../components/common/AppIcon';
 import { Badge } from '../../../../../components/ui/Badge';
@@ -80,146 +84,26 @@ export function ReservationsTab({
         </Text>
       </View>
 
-      {/* Filter Tabs Strip */}
-      <View style={styles.filterStrip}>
-        <TouchableOpacity
-          activeOpacity={0.8}
-          onPress={() => {
-            haptics.selection();
-            setFilter('ALL');
-          }}
-          style={[
-            styles.filterTab,
-            {
-              backgroundColor:
-                filter === 'ALL' ? theme.colors.primary : theme.colors.surface,
-              borderColor:
-                filter === 'ALL'
-                  ? theme.colors.primary
-                  : theme.colors.borderLight,
-            },
+      <CompactFilterToolbar
+        activeCount={filter === 'ALL' ? 0 : 1}
+        onReset={() => setFilter('ALL')}
+        title="Reservation filters"
+      >
+        <CompactFilterGroup<ReservationFilter>
+          label="Status"
+          value={filter}
+          options={[
+            { id: 'ALL', label: `All (${counts.all})` },
+            { id: 'CONFIRMED', label: `Active (${counts.confirmed})` },
+            { id: 'COMPLETED', label: `Completed (${counts.completed})` },
+            { id: 'CANCELLED', label: `Cancelled (${counts.cancelled})` },
           ]}
-        >
-          <Text
-            style={[
-              styles.filterTabText,
-              {
-                color:
-                  filter === 'ALL'
-                    ? theme.colors.textInverse
-                    : theme.colors.textPrimary,
-              },
-            ]}
-          >
-            All ({counts.all})
-          </Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          activeOpacity={0.8}
-          onPress={() => {
+          onChange={value => {
             haptics.selection();
-            setFilter('CONFIRMED');
+            setFilter(value);
           }}
-          style={[
-            styles.filterTab,
-            {
-              backgroundColor:
-                filter === 'CONFIRMED'
-                  ? theme.colors.primary
-                  : theme.colors.surface,
-              borderColor:
-                filter === 'CONFIRMED'
-                  ? theme.colors.primary
-                  : theme.colors.borderLight,
-            },
-          ]}
-        >
-          <Text
-            style={[
-              styles.filterTabText,
-              {
-                color:
-                  filter === 'CONFIRMED'
-                    ? theme.colors.textInverse
-                    : theme.colors.textPrimary,
-              },
-            ]}
-          >
-            Active ({counts.confirmed})
-          </Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          activeOpacity={0.8}
-          onPress={() => {
-            haptics.selection();
-            setFilter('COMPLETED');
-          }}
-          style={[
-            styles.filterTab,
-            {
-              backgroundColor:
-                filter === 'COMPLETED'
-                  ? theme.colors.primary
-                  : theme.colors.surface,
-              borderColor:
-                filter === 'COMPLETED'
-                  ? theme.colors.primary
-                  : theme.colors.borderLight,
-            },
-          ]}
-        >
-          <Text
-            style={[
-              styles.filterTabText,
-              {
-                color:
-                  filter === 'COMPLETED'
-                    ? theme.colors.textInverse
-                    : theme.colors.textPrimary,
-              },
-            ]}
-          >
-            Completed ({counts.completed})
-          </Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          activeOpacity={0.8}
-          onPress={() => {
-            haptics.selection();
-            setFilter('CANCELLED');
-          }}
-          style={[
-            styles.filterTab,
-            {
-              backgroundColor:
-                filter === 'CANCELLED'
-                  ? theme.colors.primary
-                  : theme.colors.surface,
-              borderColor:
-                filter === 'CANCELLED'
-                  ? theme.colors.primary
-                  : theme.colors.borderLight,
-            },
-          ]}
-        >
-          <Text
-            style={[
-              styles.filterTabText,
-              {
-                color:
-                  filter === 'CANCELLED'
-                    ? theme.colors.textInverse
-                    : theme.colors.textPrimary,
-              },
-            ]}
-          >
-            Cancelled ({counts.cancelled})
-          </Text>
-        </TouchableOpacity>
-      </View>
+        />
+      </CompactFilterToolbar>
 
       {/* Reservations Feed */}
       {filteredReservations.length === 0 ? (
@@ -514,22 +398,6 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
   completeBtnText: {
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  filterStrip: {
-    flexDirection: 'row',
-    gap: 8,
-    paddingVertical: 2,
-    marginBottom: 6,
-  },
-  filterTab: {
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 16,
-    borderWidth: 1,
-  },
-  filterTabText: {
     fontSize: 12,
     fontWeight: '700',
   },

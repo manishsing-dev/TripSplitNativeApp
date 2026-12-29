@@ -1,20 +1,18 @@
 import React, { useState, useMemo } from 'react';
-import {
-  View,
-  StyleSheet,
-  TouchableOpacity,
-  Text,
-  ScrollView,
-} from 'react-native';
+import { View, StyleSheet, TouchableOpacity, Text } from 'react-native';
 import { useTheme } from '../../../../../providers/ThemeProvider';
 import AppIcon from '../../../../../components/common/AppIcon';
 import { ServiceCard } from '../../../../../components/vendor/ServiceCard';
-import { EmptyState, SegmentedTabs } from '../../../../../components/ui';
+import { EmptyState } from '../../../../../components/ui';
 import {
   BusinessService,
   ServiceStatus,
 } from '../../../../../types/local.types';
 import { haptics } from '../../../../../utils/haptics';
+import {
+  CompactFilterToolbar,
+  CompactFilterGroup,
+} from '../../../../../components/ui/CompactFilterToolbar';
 
 interface ServicesTabProps {
   services: BusinessService[];
@@ -181,98 +179,53 @@ export function ServicesTab({
       </View>
 
       {safeServices.length > 0 && (
-        <SegmentedTabs<ServiceStatusFilter>
-          activeKey={statusFilter}
-          onChange={setStatusFilter}
-          tabs={[
-            { key: 'all', label: 'All', count: statusCounts.all },
-            {
-              key: 'published',
-              label: 'Published',
-              count: statusCounts.published,
-            },
-            {
-              key: 'pending_review',
-              label: 'Pending Review',
-              count: statusCounts.pending_review,
-            },
-            { key: 'draft', label: 'Drafts', count: statusCounts.draft },
-            { key: 'paused', label: 'Paused', count: statusCounts.paused },
-            {
-              key: 'rejected',
-              label: 'Changes Requested',
-              count: statusCounts.rejected,
-            },
-          ]}
-        />
-      )}
-
-      {safeServices.length > 0 && (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.filterStrip}
+        <CompactFilterToolbar
+          activeCount={
+            Number(statusFilter !== 'all') + Number(filter !== 'all')
+          }
+          onReset={() => {
+            setStatusFilter('all');
+            setFilter('all');
+          }}
         >
-          {[
-            { key: 'all' as const, label: 'All Types', count: counts.all },
-            {
-              key: 'rooms' as const,
-              label: 'Rooms & Stays',
-              count: counts.rooms,
-            },
-            {
-              key: 'dining' as const,
-              label: 'Dining & Food',
-              count: counts.dining,
-            },
-            {
-              key: 'packages' as const,
-              label: 'Packages',
-              count: counts.packages,
-            },
-            {
-              key: 'rentals' as const,
-              label: 'Rentals',
-              count: counts.rentals,
-            },
-          ].map(tab => {
-            const isSelected = filter === tab.key;
-            return (
-              <TouchableOpacity
-                key={tab.key}
-                activeOpacity={0.8}
-                onPress={() => {
-                  haptics.selection();
-                  setFilter(tab.key);
-                }}
-                style={[
-                  styles.filterTab,
-                  {
-                    backgroundColor: isSelected
-                      ? theme.colors.surfaceElevated
-                      : theme.colors.surface,
-                    borderColor: isSelected
-                      ? theme.colors.primary
-                      : theme.colors.borderLight,
-                  },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.filterTabText,
-                    {
-                      color: isSelected
-                        ? theme.colors.primary
-                        : theme.colors.textSecondary,
-                    },
-                  ]}
-                >
-                  {tab.label} ({tab.count})
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
+          <CompactFilterGroup<ServiceStatusFilter>
+            label="Service status"
+            value={statusFilter}
+            onChange={setStatusFilter}
+            options={[
+              { id: 'all', label: `All (${statusCounts.all})` },
+              {
+                id: 'published',
+                label: `Published (${statusCounts.published})`,
+              },
+              {
+                id: 'pending_review',
+                label: `Pending Review (${statusCounts.pending_review})`,
+              },
+              { id: 'draft', label: `Drafts (${statusCounts.draft})` },
+              { id: 'paused', label: `Paused (${statusCounts.paused})` },
+              {
+                id: 'rejected',
+                label: `Changes Requested (${statusCounts.rejected})`,
+              },
+            ]}
+          />
+          <CompactFilterGroup<ServiceCategoryFilter>
+            label="Service category"
+            value={filter}
+            onChange={value => {
+              haptics.selection();
+              setFilter(value);
+            }}
+            options={[
+              { id: 'all', label: `All Types (${counts.all})` },
+              { id: 'rooms', label: `Rooms & Stays (${counts.rooms})` },
+              { id: 'dining', label: `Dining & Food (${counts.dining})` },
+              { id: 'packages', label: `Packages (${counts.packages})` },
+              { id: 'rentals', label: `Rentals (${counts.rentals})` },
+            ]}
+          />
+        </CompactFilterToolbar>
       )}
 
       {filteredServices.length === 0 ? (

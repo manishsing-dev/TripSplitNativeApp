@@ -20,6 +20,10 @@ import { GlobalBackground } from '../../../components/ui/GlobalBackground';
 import { Card } from '../../../components/ui/Card';
 import { Badge } from '../../../components/ui/Badge';
 import { EmptyState } from '../../../components/ui/EmptyState';
+import {
+  CompactFilterToolbar,
+  CompactFilterGroup,
+} from '../../../components/ui/CompactFilterToolbar';
 import AppIcon from '../../../components/common/AppIcon';
 import GlobalLoader from '../../../components/common/GlobalLoader';
 
@@ -162,49 +166,25 @@ export default function ReceiptsGalleryScreen() {
           </Pressable>
         </View>
 
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={styles.filterScroll}
-          contentContainerStyle={styles.filterContent}
-        >
-          {STATUS_FILTERS.map(filter => {
-            const active = statusFilter === filter;
-            return (
-              <Pressable
-                key={filter}
-                onPress={() => {
-                  haptics.selection();
-                  setStatusFilter(filter);
-                }}
-                style={[
-                  styles.filterChip,
-                  {
-                    backgroundColor: active
-                      ? theme.colors.accent
-                      : theme.colors.surface,
-                    borderColor: active
-                      ? theme.colors.accent
-                      : theme.colors.borderLight,
-                  },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.filterText,
-                    {
-                      color: active
-                        ? theme.colors.accentOn
-                        : theme.colors.textSecondary,
-                    },
-                  ]}
-                >
-                  {filter}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
+        <View style={styles.filterContent}>
+          <CompactFilterToolbar
+            activeCount={Number(statusFilter !== 'ALL')}
+            onReset={() => setStatusFilter('ALL')}
+          >
+            <CompactFilterGroup<ReceiptStatusFilter>
+              label="Receipt status"
+              options={STATUS_FILTERS.map(id => ({
+                id,
+                label: id.charAt(0) + id.slice(1).toLowerCase(),
+              }))}
+              value={statusFilter}
+              onChange={value => {
+                haptics.selection();
+                setStatusFilter(value);
+              }}
+            />
+          </CompactFilterToolbar>
+        </View>
 
         <ScrollView
           contentContainerStyle={[
@@ -399,20 +379,11 @@ const styles = StyleSheet.create({
     borderRadius: 18,
   },
   uploadChipText: { fontSize: 13, fontWeight: '700' },
-  filterScroll: { maxHeight: 54 },
   filterContent: {
     paddingHorizontal: 16,
-    paddingVertical: 10,
-    gap: 8,
-    alignItems: 'center',
-  },
-  filterChip: {
-    paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 16,
-    borderWidth: 1,
+    alignItems: 'stretch',
   },
-  filterText: { fontSize: 12, fontWeight: '700' },
   scrollContent: { padding: 16 },
   desktopContent: {
     width: '100%',

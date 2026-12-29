@@ -12,7 +12,13 @@ jest.mock('../utils/haptics', () => ({
   haptics: { light: jest.fn(), selection: jest.fn() },
 }));
 jest.mock('../components/ui/BottomSheet', () => ({
-  BottomSheet: ({ children }: any) => children,
+  BottomSheet: ({ visible = true, children, footer }: any) =>
+    visible ? (
+      <>
+        {children}
+        {footer}
+      </>
+    ) : null,
 }));
 jest.mock('../components/ui/Typography', () => ({
   Typography: ({ children }: any) => {
@@ -131,7 +137,17 @@ it('does not confuse unavailable with a verified empty list or permit expired re
   expect(screen.getByText('EXPIRED')).toBeTruthy();
   expect(screen.queryByLabelText(/Activate offer/)).toBeNull();
   expect(screen.queryByLabelText(/Pause offer/)).toBeNull();
+  fireEvent.press(screen.getByLabelText('Filters'));
+  fireEvent.press(screen.getByLabelText('Active (0)'));
+  expect(screen.queryByText('Expired deal')).toBeNull();
+  expect(screen.getByText('No active offers')).toBeTruthy();
+  fireEvent.press(screen.getByLabelText('Reset filters'));
+  expect(screen.getByText('Expired deal')).toBeTruthy();
+  fireEvent.press(screen.getByLabelText('Done filtering'));
+  expect(screen.queryByLabelText('Active (0)')).toBeNull();
   expect(toggle).not.toHaveBeenCalled();
+  expect(props.onDeleteOffer).not.toHaveBeenCalled();
+  expect(props.onAddOffer).not.toHaveBeenCalled();
   screen.rerender(<OffersTab {...props} offers={[]} />);
   expect(screen.getByText('No promotional deals yet')).toBeTruthy();
 });

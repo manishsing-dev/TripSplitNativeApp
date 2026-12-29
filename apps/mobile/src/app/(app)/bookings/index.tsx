@@ -19,6 +19,10 @@ import { useTheme } from '../../../providers/ThemeProvider';
 import { Typography } from '../../../components/ui/Typography';
 import { GlobalBackground } from '../../../components/ui/GlobalBackground';
 import { EmptyState } from '../../../components/ui/EmptyState';
+import {
+  CompactFilterToolbar,
+  CompactFilterGroup,
+} from '../../../components/ui/CompactFilterToolbar';
 import AppIcon from '../../../components/common/AppIcon';
 import { BookingCard } from '../../../components/local';
 import {
@@ -279,77 +283,25 @@ export default function TravelerBookingsScreen() {
           </View>
         )}
 
-        {/* Luxury Segment Filter Strip */}
         <View style={styles.tabsRow}>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.tabsScrollContent}
+          <CompactFilterToolbar
+            activeCount={Number(activeTab !== 'ALL')}
+            onReset={() => setActiveTab('ALL')}
           >
-            {tabs.map(tab => {
-              const isSelected = activeTab === tab.key;
-              return (
-                <TouchableOpacity
-                  key={tab.key}
-                  activeOpacity={0.8}
-                  onPress={() => {
-                    haptics.selection();
-                    setActiveTab(tab.key);
-                  }}
-                  style={[
-                    styles.tabChip,
-                    {
-                      backgroundColor: isSelected
-                        ? theme.colors.primary
-                        : theme.colors.card,
-                      borderColor: isSelected
-                        ? theme.colors.primary
-                        : theme.colors.borderLight,
-                    },
-                  ]}
-                >
-                  <Typography
-                    variant="caption"
-                    weight={isSelected ? 'bold' : 'medium'}
-                    style={{
-                      color: isSelected
-                        ? theme.colors.textInverse
-                        : theme.colors.textPrimary,
-                      fontSize: 12,
-                    }}
-                  >
-                    {tab.label}
-                  </Typography>
-
-                  {tab.count > 0 && (
-                    <View
-                      style={[
-                        styles.countPill,
-                        {
-                          backgroundColor: isSelected
-                            ? 'rgba(255, 255, 255, 0.25)'
-                            : theme.colors.primaryBg,
-                        },
-                      ]}
-                    >
-                      <Typography
-                        variant="caption"
-                        weight="bold"
-                        style={{
-                          color: isSelected
-                            ? theme.colors.textInverse
-                            : theme.colors.textPrimary,
-                          fontSize: 10,
-                        }}
-                      >
-                        {tab.count}
-                      </Typography>
-                    </View>
-                  )}
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
+            <CompactFilterGroup<FilterTab>
+              label="Booking status"
+              options={tabs.map(tab => ({
+                id: tab.key,
+                label:
+                  tab.count > 0 ? `${tab.label} (${tab.count})` : tab.label,
+              }))}
+              value={activeTab}
+              onChange={key => {
+                haptics.selection();
+                setActiveTab(key);
+              }}
+            />
+          </CompactFilterToolbar>
         </View>
 
         {/* Bookings Feed */}

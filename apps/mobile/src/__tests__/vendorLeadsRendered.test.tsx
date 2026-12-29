@@ -6,6 +6,15 @@ jest.mock('../providers/ThemeProvider', () => ({
   useTheme: () => ({ colors: {} }),
 }));
 jest.mock('../components/common/AppIcon', () => () => null);
+jest.mock('../components/ui/BottomSheet', () => ({
+  BottomSheet: ({ visible, children, footer }: any) =>
+    visible ? (
+      <>
+        {children}
+        {footer}
+      </>
+    ) : null,
+}));
 jest.mock('../utils/haptics', () => ({ haptics: { selection: jest.fn() } }));
 jest.mock('../components/ui/Badge', () => ({
   Badge: ({ label }: any) => {
@@ -58,8 +67,16 @@ it('shows error/retry separately from empty, accurate total and page, channel fi
   expect(screen.getByText('Enquiry')).toBeTruthy();
   expect(screen.getByText('Other interaction')).toBeTruthy();
   expect(screen.queryByText('Directions tap')).toBeNull();
-  fireEvent.press(screen.getByText('Enquiries (1)'));
+  expect(screen.queryByLabelText('Enquiries (1)')).toBeNull();
+  fireEvent.press(screen.getByLabelText('Filters'));
+  fireEvent.press(screen.getByLabelText('Enquiries (1)'));
   expect(screen.queryByText('Other interaction')).toBeNull();
+  expect(onPageChange).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByLabelText('Reset filters'));
+  expect(screen.getByText('Other interaction')).toBeTruthy();
+  fireEvent.press(screen.getByLabelText('Enquiries (1)'));
+  fireEvent.press(screen.getByLabelText('Done filtering'));
+  expect(screen.queryByLabelText('Enquiries (1)')).toBeNull();
   fireEvent.press(screen.getByLabelText('Next activity page'));
   expect(onPageChange).toHaveBeenCalledWith(2);
   screen.rerender(<LeadsTab {...props} page={2} />);

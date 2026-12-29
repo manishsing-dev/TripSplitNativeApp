@@ -1,7 +1,9 @@
 import React, { useMemo } from 'react';
-import { View, StyleSheet, TouchableOpacity, ScrollView } from 'react-native';
-import { useTheme } from '../../providers/ThemeProvider';
-import { Typography } from '../ui/Typography';
+import { View, StyleSheet } from 'react-native';
+import {
+  CompactFilterToolbar,
+  CompactFilterGroup,
+} from '../ui/CompactFilterToolbar';
 import { BusinessCategory } from '../../types/local.types';
 import { useMasterBootstrap } from '../../hooks/useLocal';
 import { haptics } from '../../utils/haptics';
@@ -46,7 +48,6 @@ function CategoryFilterBarComponent({
   selectedCategory,
   onSelectCategory,
 }: CategoryFilterBarProps) {
-  const theme = useTheme();
   const { activeBusinessCategories, resolveLabel } = useMasterBootstrap();
 
   const categories = useMemo<FilterCategory[]>(() => {
@@ -76,61 +77,22 @@ function CategoryFilterBarComponent({
 
   return (
     <View style={styles.container}>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.scrollContent}
+      <CompactFilterToolbar
+        activeCount={Number(Boolean(selectedCategory))}
+        onReset={() => handleSelect(undefined)}
       >
-        {categories.map(cat => {
-          const isSelected = !selectedCategory
-            ? !cat.value
-            : (cat.value || '').toLowerCase() ===
-              selectedCategory.toLowerCase();
-          const emoji =
-            cat.emoji ||
-            CATEGORY_EMOJIS[(cat.value || 'all').toLowerCase()] ||
-            '📍';
-
-          return (
-            <TouchableOpacity
-              key={cat.label}
-              activeOpacity={0.82}
-              onPress={() => handleSelect(cat.value)}
-              style={[
-                styles.chip,
-                {
-                  backgroundColor: isSelected
-                    ? theme.colors.accent
-                    : theme.colors.surface,
-                  borderColor: isSelected
-                    ? theme.colors.accent
-                    : theme.colors.border,
-                  shadowColor: isSelected ? theme.colors.accent : '#000',
-                  shadowOpacity: isSelected ? 0.3 : 0.04,
-                  shadowRadius: isSelected ? 6 : 2,
-                  elevation: isSelected ? 3 : 1,
-                },
-              ]}
-            >
-              <Typography variant="caption" style={styles.chipEmoji}>
-                {emoji}
-              </Typography>
-              <Typography
-                variant="caption"
-                weight={isSelected ? 'bold' : 'medium'}
-                style={{
-                  color: isSelected
-                    ? theme.colors.accentOn
-                    : theme.colors.textPrimary,
-                  fontSize: 12,
-                }}
-              >
-                {cat.label}
-              </Typography>
-            </TouchableOpacity>
-          );
-        })}
-      </ScrollView>
+        <CompactFilterGroup
+          label="Place category"
+          options={categories.map(cat => ({
+            id: cat.value || '',
+            label: `${cat.emoji || '📍'} ${cat.label}`,
+          }))}
+          value={selectedCategory?.toLowerCase() || ''}
+          onChange={value =>
+            handleSelect(value ? (value as BusinessCategory) : undefined)
+          }
+        />
+      </CompactFilterToolbar>
     </View>
   );
 }
@@ -138,25 +100,5 @@ function CategoryFilterBarComponent({
 export const CategoryFilterBar = React.memo(CategoryFilterBarComponent);
 
 const styles = StyleSheet.create({
-  container: {
-    marginVertical: 10,
-  },
-  scrollContent: {
-    paddingHorizontal: 16,
-    gap: 8,
-    alignItems: 'center',
-  },
-  chip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 13,
-    paddingVertical: 7,
-    borderRadius: 20,
-    borderWidth: 1,
-    shadowOffset: { width: 0, height: 2 },
-  },
-  chipEmoji: {
-    fontSize: 13,
-    marginRight: 5,
-  },
+  container: { marginVertical: 10, paddingHorizontal: 16 },
 });

@@ -5,8 +5,11 @@ import {
   TouchableOpacity,
   Text,
   Platform,
-  ScrollView,
 } from 'react-native';
+import {
+  CompactFilterToolbar,
+  CompactFilterGroup,
+} from '../../../../../components/ui/CompactFilterToolbar';
 import { useTheme } from '../../../../../providers/ThemeProvider';
 import AppIcon from '../../../../../components/common/AppIcon';
 import { Badge } from '../../../../../components/ui/Badge';
@@ -103,53 +106,24 @@ export function LeadsTab({
               : `No activity on this page. ${total} total; choose a different page.`}
         </Text>
       </View>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.filterStrip}
+      <CompactFilterToolbar
+        activeCount={filter === 'all' ? 0 : 1}
+        onReset={() => setFilter('all')}
+        title="Activity filters"
       >
-        {filters.map(key => {
-          const count = data.leads.filter(
-            row => key === 'all' || row.channel === key,
-          ).length;
-          const selected = filter === key;
-          return (
-            <TouchableOpacity
-              key={key}
-              accessibilityRole="button"
-              accessibilityState={{ selected }}
-              onPress={() => {
-                haptics.selection();
-                setFilter(key);
-              }}
-              style={[
-                styles.filterTab,
-                {
-                  backgroundColor: selected
-                    ? theme.colors.primary
-                    : theme.colors.surface,
-                  borderColor: selected
-                    ? theme.colors.primary
-                    : theme.colors.borderLight,
-                },
-              ]}
-            >
-              <Text
-                style={[
-                  styles.filterTabText,
-                  {
-                    color: selected
-                      ? theme.colors.textInverse
-                      : theme.colors.textPrimary,
-                  },
-                ]}
-              >
-                {labels[key]} ({count})
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
-      </ScrollView>
+        <CompactFilterGroup<LeadFilter>
+          label="Channel on this page"
+          value={filter}
+          options={filters.map(key => ({
+            id: key,
+            label: `${labels[key]} (${data.leads.filter(row => key === 'all' || row.channel === key).length})`,
+          }))}
+          onChange={value => {
+            haptics.selection();
+            setFilter(value);
+          }}
+        />
+      </CompactFilterToolbar>
       {visible.length === 0 ? (
         <EmptyState
           icon="activity"
@@ -320,21 +294,11 @@ const styles = StyleSheet.create({
     fontSize: 11,
     marginTop: 2,
   },
-  filterStrip: {
-    flexDirection: 'row',
-    gap: 8,
-    paddingVertical: 2,
-    marginBottom: 6,
-  },
   filterTab: {
     paddingHorizontal: 14,
     paddingVertical: 7,
     borderRadius: 16,
     borderWidth: 1,
-  },
-  filterTabText: {
-    fontSize: 12,
-    fontWeight: '700',
   },
   leadCard: {
     borderRadius: 14,

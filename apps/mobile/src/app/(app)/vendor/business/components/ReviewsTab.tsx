@@ -1,12 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import { View, Text, Pressable, StyleSheet } from 'react-native';
+import {
+  CompactFilterToolbar,
+  CompactFilterGroup,
+} from '../../../../../components/ui/CompactFilterToolbar';
 import { useTheme } from '../../../../../providers/ThemeProvider';
 import AppIcon from '../../../../../components/common/AppIcon';
 import {
   Card,
   EmptyState,
   SectionHeader,
-  SegmentedTabs,
   StatusChip,
 } from '../../../../../components/ui';
 import { BusinessReview } from '../../../../../types/local.types';
@@ -146,22 +149,24 @@ export function ReviewsTab({ reviews, onReply }: ReviewsTabProps) {
         </View>
       </Card>
 
-      {/* Segmented Filter Tabs */}
       {safeReviews.length > 0 && (
-        <SegmentedTabs<ReviewFilterKey>
-          activeKey={filter}
-          onChange={setFilter}
-          tabs={[
-            { key: 'ALL', label: 'All', count: metrics.total },
-            {
-              key: 'UNREPLIED',
-              label: 'Needs Reply',
-              count: metrics.unreplied,
-            },
-            { key: 'REPLIED', label: 'Replied', count: metrics.replied },
-            { key: 'VERIFIED', label: 'Verified', count: metrics.verified },
-          ]}
-        />
+        <CompactFilterToolbar
+          activeCount={filter === 'ALL' ? 0 : 1}
+          onReset={() => setFilter('ALL')}
+          title="Review filters"
+        >
+          <CompactFilterGroup<ReviewFilterKey>
+            label="Review status"
+            value={filter}
+            onChange={setFilter}
+            options={[
+              { id: 'ALL', label: `All (${metrics.total})` },
+              { id: 'UNREPLIED', label: `Needs Reply (${metrics.unreplied})` },
+              { id: 'REPLIED', label: `Replied (${metrics.replied})` },
+              { id: 'VERIFIED', label: `Verified (${metrics.verified})` },
+            ]}
+          />
+        </CompactFilterToolbar>
       )}
 
       {/* Reviews List */}

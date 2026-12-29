@@ -1,11 +1,9 @@
-import React, { useState, useCallback, useEffect, useMemo } from 'react';
 import {
-  View,
-  StyleSheet,
-  ScrollView,
-  Platform,
-  Pressable,
-} from 'react-native';
+  CompactFilterToolbar,
+  CompactFilterGroup,
+} from '../ui/CompactFilterToolbar';
+import React, { useState, useCallback, useEffect, useMemo } from 'react';
+import { View, StyleSheet, Platform, Pressable } from 'react-native';
 import Animated, { FadeInDown, Layout } from 'react-native-reanimated';
 import { useTheme } from '../../providers/ThemeProvider';
 import { useResponsive } from '../../hooks/useResponsive';
@@ -135,6 +133,7 @@ export function FinanceBills() {
   const {
     data,
     isLoading,
+    isError,
     refetch,
     fetchNextPage,
     hasNextPage,
@@ -288,105 +287,91 @@ export function FinanceBills() {
     'Other',
   ];
 
-  if (isLoading) {
-    return (
-      <View style={styles.centerContainer}>
-        <GlobalLoader
-          variant="inline"
-          size="large"
-          color={theme.colors.accent}
-        />
-        <Typography
-          variant="bodySm"
-          color="textSecondary"
-          style={{ marginTop: theme.spacing[3] }}
-        >
-          Loading recurring bills…
-        </Typography>
-      </View>
-    );
-  }
-
   return (
     <View style={styles.container}>
       {/* ── 1. Summary row (fills the full width) ── */}
-      <View style={styles.kpiGrid}>
-        <KpiCard
-          icon="file-text"
-          tint="#06B6D4"
-          label="Total bills"
-          amount={totalMonthlyDue}
-          caption={`${bills.length} active recurring ${bills.length === 1 ? 'bill' : 'bills'}`}
-          ink={ink}
-          styles={styles}
-          isDark={theme.isDark}
-        />
-        <KpiCard
-          icon="clock"
-          tint="#F43F5E"
-          label="Pending"
-          amount={pendingTotal}
-          caption={`${pendingCount} ${pendingCount === 1 ? 'bill' : 'bills'} waiting for payment`}
-          amountColor={pendingTotal > 0 ? '#F43F5E' : undefined}
-          ink={ink}
-          styles={styles}
-          isDark={theme.isDark}
-        />
-        <KpiCard
-          icon="check-circle"
-          tint="#10B981"
-          label="Paid this cycle"
-          amount={paidTotal}
-          caption={`${paidCount} ${paidCount === 1 ? 'bill' : 'bills'} marked as paid`}
-          amountColor={paidTotal > 0 ? '#10B981' : undefined}
-          ink={ink}
-          styles={styles}
-          isDark={theme.isDark}
-        />
-      </View>
-
-      {/* ── 2. Status filter + add ── */}
-      <View style={styles.toolbarRow}>
-        <View
-          style={[
-            styles.segmentedPillGroup,
-            { backgroundColor: softFill, borderColor: hairline },
-          ]}
-        >
-          {(['all', 'upcoming', 'paid'] as const).map(st => {
-            const isActive = statusFilter === st;
-            return (
-              <Pressable
-                key={st}
-                onPress={() => {
-                  haptics.light();
-                  setStatusFilter(st);
-                }}
-                style={[
-                  styles.segmentBtn,
-                  isActive && { backgroundColor: theme.colors.accent },
-                ]}
-              >
-                <Typography
-                  variant="caption"
-                  weight={isActive ? 'bold' : 'semibold'}
-                  style={{
-                    color: isActive
-                      ? theme.colors.accentOn
-                      : theme.colors.textSecondary,
-                  }}
-                >
-                  {st === 'all'
-                    ? 'All bills'
-                    : st === 'upcoming'
-                      ? 'Pending'
-                      : 'Paid'}
-                </Typography>
-              </Pressable>
-            );
-          })}
+      {!isLoading && !isError ? (
+        <View style={styles.kpiGrid}>
+          <KpiCard
+            icon="file-text"
+            tint="#06B6D4"
+            label="Total bills"
+            amount={totalMonthlyDue}
+            caption={`${bills.length} active recurring ${bills.length === 1 ? 'bill' : 'bills'}`}
+            ink={ink}
+            styles={styles}
+            isDark={theme.isDark}
+          />
+          <KpiCard
+            icon="clock"
+            tint="#F43F5E"
+            label="Pending"
+            amount={pendingTotal}
+            caption={`${pendingCount} ${pendingCount === 1 ? 'bill' : 'bills'} waiting for payment`}
+            amountColor={pendingTotal > 0 ? '#F43F5E' : undefined}
+            ink={ink}
+            styles={styles}
+            isDark={theme.isDark}
+          />
+          <KpiCard
+            icon="check-circle"
+            tint="#10B981"
+            label="Paid this cycle"
+            amount={paidTotal}
+            caption={`${paidCount} ${paidCount === 1 ? 'bill' : 'bills'} marked as paid`}
+            amountColor={paidTotal > 0 ? '#10B981' : undefined}
+            ink={ink}
+            styles={styles}
+            isDark={theme.isDark}
+          />
         </View>
+      ) : null}
 
+      <View style={[styles.toolbarRow, !isDesktop && { flexWrap: 'wrap' }]}>
+        <View style={{ flex: 1, minWidth: isDesktop ? 0 : '100%' }}>
+          <CompactFilterToolbar
+            search={
+              <SearchBar
+                value={searchQuery}
+                onChangeText={setSearchQuery}
+                onClear={() => setSearchQuery('')}
+                placeholder="Search by bill name or category"
+              />
+            }
+            activeCount={
+              Number(statusFilter !== 'all') + Number(categoryFilter !== 'All')
+            }
+            onReset={() => {
+              setStatusFilter('all');
+              setCategoryFilter('All');
+            }}
+          >
+            <CompactFilterGroup
+              label="Bill status"
+              options={
+                [
+                  { id: 'all', label: 'All bills' },
+                  { id: 'upcoming', label: 'Pending' },
+                  { id: 'paid', label: 'Paid' },
+                ] as const
+              }
+              value={statusFilter}
+              onChange={value => {
+                haptics.light();
+                setStatusFilter(value);
+              }}
+            />
+            <CompactFilterGroup
+              label="Category"
+              options={categories.map(id => ({ id, label: id }))}
+              value={categoryFilter}
+              onChange={value => {
+                haptics.light();
+                setCategoryFilter(value);
+              }}
+            />
+          </CompactFilterToolbar>
+        </View>
         <Pressable
           onPress={handleAdd}
           style={[styles.addBtn, { backgroundColor: theme.colors.accent }]}
@@ -402,65 +387,41 @@ export function FinanceBills() {
         </Pressable>
       </View>
 
-      {/* ── 3. Category chips ── */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.categoryScroll}
-      >
-        {categories.map(cat => {
-          const selected = categoryFilter === cat;
-          const meta = getCategoryMeta(cat);
-          return (
-            <Pressable
-              key={cat}
-              onPress={() => {
-                haptics.light();
-                setCategoryFilter(cat);
-              }}
-              style={[
-                styles.categoryChip,
-                selected
-                  ? {
-                      backgroundColor: theme.colors.accent,
-                      borderColor: theme.colors.accent,
-                    }
-                  : { backgroundColor: softFill, borderColor: hairline },
-              ]}
-            >
-              {cat !== 'All' && (
-                <AppIcon
-                  name={meta.icon as any}
-                  size={12}
-                  color={selected ? theme.colors.accentOn : meta.color}
-                />
-              )}
-              <Typography
-                variant="caption"
-                weight={selected ? 'bold' : 'semibold'}
-                style={{
-                  color: selected
-                    ? theme.colors.accentOn
-                    : theme.colors.textSecondary,
-                }}
-              >
-                {cat}
-              </Typography>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
-
-      {/* ── 4. Search ── */}
-      <SearchBar
-        value={searchQuery}
-        onChangeText={setSearchQuery}
-        onClear={() => setSearchQuery('')}
-        placeholder="Search by bill name or category"
-      />
-
       {/* ── 5. Bills ── */}
-      {bills.length === 0 ? (
+      {isLoading ? (
+        <View style={styles.centerContainer}>
+          <GlobalLoader
+            variant="inline"
+            size="large"
+            color={theme.colors.accent}
+          />
+          <Typography variant="bodySm" color="textSecondary">
+            Loading recurring bills…
+          </Typography>
+        </View>
+      ) : isError ? (
+        <View style={styles.centerContainer}>
+          <Typography variant="bodySm" color="textSecondary">
+            Recurring bills unavailable.
+          </Typography>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Retry recurring bills"
+            onPress={() => {
+              refetch();
+            }}
+            style={[styles.addBtn, { backgroundColor: theme.colors.accent }]}
+          >
+            <Typography
+              variant="caption"
+              weight="bold"
+              style={{ color: theme.colors.accentOn }}
+            >
+              Retry
+            </Typography>
+          </Pressable>
+        </View>
+      ) : bills.length === 0 ? (
         <View style={[styles.emptyCard, { borderColor: hairline }]}>
           <View
             style={[
