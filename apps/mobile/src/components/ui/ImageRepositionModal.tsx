@@ -83,7 +83,11 @@ export function ImageRepositionModal({
     let active = true;
     setNaturalSize(null);
     const resolved = Image.resolveAssetSource(imageSource);
-    if (typeof imageSource === 'number' && resolved?.width && resolved?.height) {
+    if (
+      typeof imageSource === 'number' &&
+      resolved?.width &&
+      resolved?.height
+    ) {
       setNaturalSize({ w: resolved.width, h: resolved.height });
     } else if (resolved?.uri) {
       Image.getSize(
@@ -92,7 +96,9 @@ export function ImageRepositionModal({
         () => active && setNaturalSize({ w: SCREEN_WIDTH, h: SCREEN_HEIGHT }),
       );
     }
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, [imageSource]);
 
   const baseSize = useMemo(() => {

@@ -79,8 +79,6 @@ function GeometricOrbitOverlay({ isDark }: { isDark: boolean }) {
   );
 }
 
-
-
 export const videoMap: Record<string, string> = {
   video_1:
     'https://videos.pexels.com/video-files/853879/853879-hd_1920_1080_25fps.mp4',

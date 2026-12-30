@@ -41,10 +41,14 @@ import {
 } from '../../theme';
 import { ThemePreset, themePresets } from '../../theme/presets';
 import { TripTabs } from '../../components/ui/TripTabs';
-import { imageMap, isCuratedWallpaper, resolveWallpaperSource, wallpaperLabel } from '../../theme/wallpapers';
+import {
+  imageMap,
+  isCuratedWallpaper,
+  resolveWallpaperSource,
+  wallpaperLabel,
+} from '../../theme/wallpapers';
 
 // ─── Image Repositories ──────────────────────────────────────────
-
 
 const imageKeys = Object.keys(imageMap);
 
@@ -376,7 +380,11 @@ export default function AppearanceScreen() {
   }, [backgroundColor]);
 
   useEffect(() => {
-    setImageUrl(backgroundImage && !isCuratedWallpaper(backgroundImage) ? backgroundImage : '');
+    setImageUrl(
+      backgroundImage && !isCuratedWallpaper(backgroundImage)
+        ? backgroundImage
+        : '',
+    );
   }, [backgroundImage]);
 
   const loadCustomColors = async () => {
@@ -431,7 +439,7 @@ export default function AppearanceScreen() {
 
   const isImageMode = backgroundType === 'image';
   const previewSource = useMemo(
-    () => isImageMode ? resolveWallpaperSource(backgroundImage) : null,
+    () => (isImageMode ? resolveWallpaperSource(backgroundImage) : null),
     [isImageMode, backgroundImage],
   );
 

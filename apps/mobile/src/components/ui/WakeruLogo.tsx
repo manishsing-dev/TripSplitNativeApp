@@ -8,12 +8,26 @@ export interface WakeruLogoProps {
   color?: 'light' | 'dark';
 }
 
-export function WakeruLogo({ size = 48, showText = true, color = 'light' }: WakeruLogoProps) {
+export function WakeruLogo({
+  size = 48,
+  showText = true,
+  color = 'light',
+}: WakeruLogoProps) {
   return (
     <View style={styles.container}>
       <AppLogo size={size} borderRadius={0} />
       {showText && (
-        <Text style={[styles.text, { fontSize: size * 0.5, color: color === 'light' ? '#F8FAFC' : '#0F172A' }]}>Wakeru</Text>
+        <Text
+          style={[
+            styles.text,
+            {
+              fontSize: size * 0.5,
+              color: color === 'light' ? '#F8FAFC' : '#0F172A',
+            },
+          ]}
+        >
+          Wakeru
+        </Text>
       )}
     </View>
   );

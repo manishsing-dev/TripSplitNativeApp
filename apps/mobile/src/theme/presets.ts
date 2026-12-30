@@ -806,8 +806,18 @@ export const themeMeta: Record<
   ThemePreset,
   { name: string; emoji: string; description: string; isDark: boolean }
 > = {
-  retreat: { name: 'Emerald Retreat', emoji: '🌿', description: 'Botanical green, sage, ivory and brushed gold', isDark: false },
-  'retreat-dark': { name: 'Emerald Retreat · Night', emoji: '🌙', description: 'Deep evergreen, muted sage and warm gold', isDark: true },
+  retreat: {
+    name: 'Emerald Retreat',
+    emoji: '🌿',
+    description: 'Botanical green, sage, ivory and brushed gold',
+    isDark: false,
+  },
+  'retreat-dark': {
+    name: 'Emerald Retreat · Night',
+    emoji: '🌙',
+    description: 'Deep evergreen, muted sage and warm gold',
+    isDark: true,
+  },
   light: {
     name: 'Light',
     emoji: '☀️',
