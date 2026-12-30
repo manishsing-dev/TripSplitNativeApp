@@ -39,7 +39,7 @@ import {
   resolveFontStyle,
   type Theme,
 } from '../../theme';
-import { ThemePreset } from '../../theme/presets';
+import { ThemePreset, themePresets } from '../../theme/presets';
 import { TripTabs } from '../../components/ui/TripTabs';
 
 // ─── Image Repositories ──────────────────────────────────────────
@@ -159,6 +159,15 @@ const THEME_PALETTES: PaletteItem[] = [
     isDark: true,
   },
   {
+    id: 'retreat-dark',
+    label: 'Emerald Retreat · Night',
+    sub: 'Deep evergreen, muted sage and warm gold',
+    accentColor: themePresets['retreat-dark'].colors.primary,
+    surfaceColor: themePresets['retreat-dark'].colors.surface,
+    bgColor: themePresets['retreat-dark'].colors.background,
+    isDark: true,
+  },
+  {
     id: 'emerald',
     label: 'Cyber Emerald',
     sub: 'Alpine shadow with luminous mint glow',
@@ -223,6 +232,15 @@ const THEME_PALETTES: PaletteItem[] = [
     accentColor: '#EA580C',
     surfaceColor: '#FFFFFF',
     bgColor: '#FFF7ED',
+    isDark: false,
+  },
+  {
+    id: 'retreat',
+    label: 'Emerald Retreat',
+    sub: 'Botanical green, sage, ivory and brushed gold',
+    accentColor: themePresets['retreat'].colors.primary,
+    surfaceColor: themePresets['retreat'].colors.surface,
+    bgColor: themePresets['retreat'].colors.background,
     isDark: false,
   },
   {

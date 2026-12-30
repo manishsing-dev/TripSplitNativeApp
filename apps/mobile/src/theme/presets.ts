@@ -1,5 +1,6 @@
 // theme/presets.ts
 import { lightTheme, darkThemeObj, Theme } from './index';
+import { themePresets as sharedPresets } from '@tripsplit/design-system';
 
 export type ThemePreset =
   | 'light'
@@ -15,7 +16,9 @@ export type ThemePreset =
   | 'obsidian'
   | 'emerald'
   | 'amethyst'
-  | 'titanium';
+  | 'titanium'
+  | 'retreat'
+  | 'retreat-dark';
 
 // ============================================================
 // Design rule for every preset below:
@@ -48,6 +51,9 @@ const auraOverrides = {
 } as const;
 
 export const themePresets: Record<ThemePreset, Theme> = {
+  retreat: sharedPresets.retreat,
+  'retreat-dark': sharedPresets['retreat-dark'],
+
   // ── Light — neutral chrome, gold accent ─────────────────
   light: {
     ...lightTheme,
@@ -800,6 +806,8 @@ export const themeMeta: Record<
   ThemePreset,
   { name: string; emoji: string; description: string; isDark: boolean }
 > = {
+  retreat: { name: 'Emerald Retreat', emoji: '🌿', description: 'Botanical green, sage, ivory and brushed gold', isDark: false },
+  'retreat-dark': { name: 'Emerald Retreat · Night', emoji: '🌙', description: 'Deep evergreen, muted sage and warm gold', isDark: true },
   light: {
     name: 'Light',
     emoji: '☀️',

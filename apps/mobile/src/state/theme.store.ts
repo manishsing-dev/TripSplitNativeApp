@@ -86,6 +86,8 @@ const PRESETS: ThemePreset[] = [
   'emerald',
   'amethyst',
   'titanium',
+  'retreat',
+  'retreat-dark',
   'midnight',
   'aurora',
   'ocean',
