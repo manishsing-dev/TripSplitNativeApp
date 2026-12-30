@@ -17,6 +17,7 @@ import { useTheme } from '../../providers/ThemeProvider';
 import { Typography } from '../ui/Typography';
 import { Card } from '../ui/Card';
 import AppIcon from './AppIcon';
+import AppLogo from './AppLogo';
 
 import type { Theme } from '../../theme';
 
@@ -207,11 +208,7 @@ function LogoMark({
             theme.shadows.xl,
           ]}
         >
-          <AppIcon
-            name="map"
-            size={theme.icon['2xl']}
-            color={theme.colors.accentOn}
-          />
+          <AppLogo size={78} borderRadius={0} />
         </View>
       </Animated.View>
     </View>

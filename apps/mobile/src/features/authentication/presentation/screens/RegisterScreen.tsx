@@ -131,7 +131,7 @@ export default function RegisterScreen() {
         {/* Brand Badge */}
         <View style={styles.heroBrandRow}>
           <View style={styles.heroLogoWrap}>
-            <AppIcon name="plane" size={36} color="#FFFFFF" />
+            <AppLogo size={36} borderRadius={0} />
           </View>
           <Text style={styles.heroBrandTitle}>TRIPSPLIT</Text>
           <View style={styles.heroProBadge}>
@@ -583,7 +583,7 @@ export default function RegisterScreen() {
                         },
                       ]}
                     >
-                      <AppIcon name="plane" size={34} color="#FFFFFF" />
+                      <AppLogo size={34} borderRadius={0} />
                     </View>
                     <View>
                       <View style={styles.brandTitleRow}>

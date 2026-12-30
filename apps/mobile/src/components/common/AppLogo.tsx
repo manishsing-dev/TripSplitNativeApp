@@ -26,7 +26,7 @@ export default function AppLogo({
 
   return (
     <Image
-      source={require('../../../assets/tripsplitImage.png')}
+      source={require('../../../assets/brand/wakeru-mark.png')}
       style={[
         {
           width: w,
@@ -55,6 +55,7 @@ export default function AppLogo({
         style,
       ]}
       resizeMode="contain"
+      accessibilityIgnoresInvertColors
     />
   );
 }

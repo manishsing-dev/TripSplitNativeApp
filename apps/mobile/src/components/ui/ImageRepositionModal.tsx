@@ -13,6 +13,7 @@ import {
   Text,
   StyleSheet,
   Image,
+  type ImageSourcePropType,
   Animated,
   PanResponder,
   TouchableOpacity,
@@ -32,7 +33,7 @@ const MAX_SCALE = 2.5;
 
 interface Props {
   visible: boolean;
-  imageUri: string | null;
+  imageSource: ImageSourcePropType | null;
   initialPosition?: ImagePosition;
   onCancel: () => void;
   onSave: (position: ImagePosition) => void;
@@ -41,7 +42,7 @@ interface Props {
 
 export function ImageRepositionModal({
   visible,
-  imageUri,
+  imageSource,
   initialPosition = DEFAULT_IMAGE_POSITION,
   onCancel,
   onSave,
@@ -74,17 +75,25 @@ export function ImageRepositionModal({
     pan.setValue({ x: initialPosition.x, y: initialPosition.y });
     currentPan.current = { x: initialPosition.x, y: initialPosition.y };
     dragStart.current = { x: initialPosition.x, y: initialPosition.y };
-  }, [visible, imageUri]);
+  }, [visible, imageSource]);
 
   // Load image size
   useEffect(() => {
-    if (!imageUri) return;
-    Image.getSize(
-      imageUri,
-      (w, h) => setNaturalSize({ w, h }),
-      () => setNaturalSize({ w: SCREEN_WIDTH, h: SCREEN_HEIGHT }),
-    );
-  }, [imageUri]);
+    if (!imageSource) return;
+    let active = true;
+    setNaturalSize(null);
+    const resolved = Image.resolveAssetSource(imageSource);
+    if (typeof imageSource === 'number' && resolved?.width && resolved?.height) {
+      setNaturalSize({ w: resolved.width, h: resolved.height });
+    } else if (resolved?.uri) {
+      Image.getSize(
+        resolved.uri,
+        (w, h) => active && setNaturalSize({ w, h }),
+        () => active && setNaturalSize({ w: SCREEN_WIDTH, h: SCREEN_HEIGHT }),
+      );
+    }
+    return () => { active = false; };
+  }, [imageSource]);
 
   const baseSize = useMemo(() => {
     if (!naturalSize) return { w: SCREEN_WIDTH, h: SCREEN_HEIGHT };
@@ -150,13 +159,13 @@ export function ImageRepositionModal({
   const handleSave = () =>
     onSave({ x: currentPan.current.x, y: currentPan.current.y, scale });
 
-  if (!imageUri) return null;
+  if (!imageSource) return null;
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onCancel}>
       <View style={styles.frame}>
         <Animated.Image
-          source={{ uri: imageUri }}
+          source={imageSource}
           style={[
             styles.image,
             {
